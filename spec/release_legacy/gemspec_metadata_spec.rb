@@ -4,7 +4,7 @@ require 'spec_helper'
 require 'open3'
 
 RSpec.describe 'Maintenance package metadata' do
-  { '1.6.4.alpha' => 'release/1.6.4', '1.6.4' => 'v1.6.4' }.each do |version, ref|
+  { '1.6.5.alpha' => 'release/1.6.5', '1.6.5' => 'v1.6.5' }.each do |version, ref|
     it "links #{version} to its own maintenance source" do
       root = File.expand_path('../..', __dir__)
       script = <<~RUBY

@@ -128,18 +128,18 @@ By contributing, you agree that your contributions will be licensed under the MI
 
 ## Maintenance release
 
-This tree has a one-off, no-publish preparation adapter for the reviewed 1.6.4
+This tree has a one-off, no-publish preparation adapter for the reviewed 1.6.5
 security patch while `main` carries the newer 2.1 development line. It does not
 establish a permanent stable branch or authorize another maintenance version.
-The approved target is `release/1.6.4`, based on immutable `v1.6.3`. Create that
+The approved target is `release/1.6.5`, based on immutable `v1.6.4`. Create that
 remote target only after the trusted main maintenance policy is reviewed.
 
 From a clean checkout, the only supported transitions are:
 
 ```sh
-bin/rake "release:reopen[1.6.4.alpha]"
+bin/rake "release:reopen[1.6.5.alpha]"
 # Review and commit the generated development-state diff.
-bin/rake "release:prepare[1.6.4]"
+bin/rake "release:prepare[1.6.5]"
 ```
 
 The tasks never commit, tag, push, dispatch or publish. Never edit VERSION or the
@@ -152,7 +152,7 @@ nonempty Markdown without headings; supported types include `fixed`, `security`,
 and missing/duplicate/unknown fences refuse before writes. This legacy profile
 has no v2 migration guide or v2 surface inventory requirement.
 
-CI also runs on pushes to the exact `release/1.6.4` branch, so a private-advisory
+CI also runs on pushes to the exact `release/1.6.5` branch, so a private-advisory
 merge receives upstream validation before the trusted-main SHA pin. Publication
 still requires a separate green tag-push run. This legacy matrix intentionally
 has no C-locale artifact-reader lane. Its installed maintenance-package and
@@ -173,12 +173,12 @@ ruby -rrubygems -e 'load Gem.bin_path("rspec-core", "rspec")' -- \
   --options /dev/null spec/integration/maintenance_packaged_gem_spec.rb
 ```
 
-Preparation is not publication; check RubyGems before describing 1.6.4 as released.
+Preparation is not publication; check RubyGems before describing 1.6.5 as released.
 The legacy automatic tag publisher is disabled, and Bundler's `release`,
 `release:rubygem_push`, and `release:source_control_push` tasks abort. Only a
 maintainer may later tag the reviewed merge commit and dispatch the trusted
 **main** workflow. That workflow must explicitly allow the exact tag, protected
-maintenance branch, immutable 1.6.3 base, reviewed final candidate SHA, required
+maintenance branch, immutable 1.6.4 base, reviewed final candidate SHA, required
 CI jobs, and immutable artifact. An unpinned candidate remains blocked. First merge a reviewed trusted-main profile update pinning `approved_sha` to that
 exact maintenance merge SHA; only then may the maintainer tag it. The
 workflow publishes the already tested gem bytes; never rebuild or publish locally.
