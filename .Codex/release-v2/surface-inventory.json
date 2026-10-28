@@ -27,6 +27,10 @@
     "console_disabled_scanner_patterns=",
     "console_embedded_read_tools",
     "console_embedded_read_tools=",
+    "console_max_response_bytes",
+    "console_max_response_bytes=",
+    "console_max_value_bytes",
+    "console_max_value_bytes=",
     "console_mcp_allowed_origins",
     "console_mcp_allowed_origins=",
     "console_mcp_enabled",
@@ -41,6 +45,8 @@
     "console_redacted_columns=",
     "console_redacted_key_values",
     "console_redacted_key_values=",
+    "console_sql_default_limit",
+    "console_sql_default_limit=",
     "console_unsafe_eval_audit_log_path",
     "console_unsafe_eval_audit_log_path=",
     "console_unsafe_eval_confirmation",
@@ -1017,7 +1023,7 @@
     "retrieve"
   ],
   "counts": {
-    "configuration_attributes": 115,
+    "configuration_attributes": 121,
     "console_mcp_default_tools": 9,
     "console_mcp_read_tools": 11,
     "console_mcp_schemas": 31,

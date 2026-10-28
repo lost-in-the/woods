@@ -657,13 +657,14 @@ module Woods
             'Requires embedded_read_tools: true on the rack middleware, or ' \
             'config.console_embedded_read_tools = true for the stdio server ' \
             '(see docs/CONSOLE_MCP_SETUP.md).',
+            'Results include limit and truncated; only literal outer row-count clauses can be capped.',
             'Use console_query instead when you want ActiveRecord query builder rather than raw SQL.'
           ].join(' '),
           properties: {
             sql: { type: 'string', pattern: NON_WHITESPACE_SCHEMA_PATTERN,
                    description: 'SQL query (SELECT or WITH...SELECT only)' },
             limit: { type: 'integer', minimum: MIN_INTEGER_INPUT, maximum: 10_000,
-                     description: 'Max rows returned (default unlimited, max 10000)' }
+                     description: 'Rows (configured default 1000, max 10000; EXPLAIN is not row-capped)' }
           },
           required: ['sql'],
           tier: 4,
@@ -811,7 +812,8 @@ module Woods
         'console_cache_stats' => { stats: :cache_statistics },
         'console_channel_status' => { channels: :channel_status_rows },
         'console_eval' => { value: :ruby_value },
-        'console_sql' => { columns: :array_of_strings, rows: :array_of_arrays, count: :integer },
+        'console_sql' => { columns: :array_of_strings, rows: :array_of_arrays, count: :integer,
+                           row_limit_applied: :boolean, limit: :integer, truncated: :boolean },
         'console_query' => { columns: :array_of_strings, rows: :array_of_arrays, count: :integer }
       }.transform_values(&:freeze).freeze
 

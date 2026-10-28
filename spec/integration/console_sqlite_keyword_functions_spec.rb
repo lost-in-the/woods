@@ -45,13 +45,23 @@ RSpec.describe 'Console SQLite keyword function policy', :booted_app do
   [
     'SELECT row_number() OVER () AS value',
     'SELECT sum(1) FILTER (WHERE 1 IN (1, 2)) OVER () AS value',
-    'SELECT 1 AS value LIMIT (1) OFFSET (0)',
-    'SELECT 1 AS value LIMIT 1 OFFSET (0)',
+    'SELECT 1 AS value LIMIT 1 OFFSET 0',
     'SELECT 1 AS value WHERE EXISTS (SELECT 1) AND (1 IN (1, 2))',
     'SELECT 1 AS value ORDER BY (1)'
   ].each do |sql|
     it "preserves ordinary read grammar: #{sql}" do
       expect(request(sql).fetch('isError')).to be(false)
+    end
+  end
+
+  ['SELECT 1 AS value LIMIT (1) OFFSET (0)', 'SELECT 1 AS value LIMIT 1 OFFSET (0)'].each do |sql|
+    it "refuses row-count expressions outside the literal cap contract: #{sql}" do
+      expect(@connection.select_value(sql)).to eq(1)
+      allow(@connection).to receive(:select_all).and_call_original
+      result = request(sql)
+      expect(result.fetch('isError')).to be(true)
+      expect(result.to_json).to include('cannot safely cap')
+      expect(@connection).not_to have_received(:select_all)
     end
   end
 

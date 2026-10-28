@@ -57,8 +57,8 @@ RSpec.describe 'release workflow contract' do
     dispatch = release_trigger['repository_dispatch']
 
     expect(ci_trigger.dig('push', 'tags')).to contain_exactly('v*')
-    expect(ci_trigger.dig('push', 'branches')).to contain_exactly('main', 'release/1.6.4', 'release/2.0.1')
-    expect(ci_trigger.dig('pull_request', 'branches')).to contain_exactly('main', 'release/1.6.4', 'release/2.0.1')
+    expect(ci_trigger.dig('push', 'branches')).to contain_exactly('main', 'release/1.6.4', 'release/2.0.1', 'release/2.1.1')
+    expect(ci_trigger.dig('pull_request', 'branches')).to contain_exactly('main', 'release/1.6.4', 'release/2.0.1', 'release/2.1.1')
     expect(release_trigger.keys).to contain_exactly('repository_dispatch')
     expect(dispatch.fetch('types')).to contain_exactly('release')
     expect(release_source).not_to include('workflow_dispatch:')

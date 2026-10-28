@@ -51,15 +51,15 @@ RSpec.describe 'Console SQL policy boundaries' do
     allow(connection).to receive(:select_all) do |executed_sql|
       expect(executor).to have_received(:validate_sql_policy!).with(submitted_sql)
       expect(executor).to have_received(:validate_sql_policy!).with(executed_sql)
-      expect(executed_sql).to end_with('AS _limited LIMIT 5')
+      expect(executed_sql).to end_with('LIMIT 6')
       double(columns: ['id'], rows: [[1]], column_types: { 'id' => double(type: :integer) })
     end
     expect(request(submitted_sql, limit: 5)['ok']).to be true
   end
 
-  it 'keeps trailing line comments inside the limited subquery' do
+  it 'ends trailing line comments before the appended limit' do
     expect(request('SELECT id FROM users -- note', limit: 5)['ok']).to be true
-    expect(connection).to have_received(:select_all).with(/-- note\n\) AS _limited LIMIT 5\z/)
+    expect(connection).to have_received(:select_all).with(/-- note\nLIMIT 6\z/)
   end
 
   it 'keeps directly selected protected columns available with a limit' do
@@ -164,6 +164,25 @@ RSpec.describe 'Console SQL policy boundaries' do
       before { allow(connection).to receive(:adapter_name).and_return(adapter) }
 
       [
+        'SELECT u.id FROM users u JOIN users ON users.id = u.id',
+        'SELECT users.id FROM users JOIN ordinary ON ordinary.id = users.id',
+        'SELECT users.id FROM users JOIN ordinary ON ordinary.id = users.id LIMIT 3',
+        'SELECT users.id FROM users JOIN ordinary USING (id) LIMIT 3',
+        'SELECT users.id FROM users LEFT JOIN ordinary ON ordinary.id = users.id LIMIT 3'
+      ].each_with_index do |sql, index|
+        it "keeps an unaliased join available in case #{index + 1}" do
+          expect(request(sql)['ok']).to be(true)
+          expected = sql.end_with?('LIMIT 3') ? sql.sub('LIMIT 3', "\nLIMIT 3") : "#{sql}\nLIMIT 1001"
+          expect(connection).to have_received(:select_all).with(expected)
+        end
+      end
+
+      it 'does not collect relation aliases from later predicate parentheses' do
+        factor = 'users u ON (u.id = other.id) AND (other.id > 0)'
+        expect(executor.send(:sql_relation_names, factor)).to eq(%w[users u])
+      end
+
+      [
         ['(SELECT id FROM users LIMIT 1)', 'u::text'],
         ['(SELECT id FROM users LIMIT 1)', 'CAST(u AS text)'],
         ['(SELECT (SELECT id FROM users LIMIT 1))', 'CAST(u AS text)']
@@ -172,7 +191,7 @@ RSpec.describe 'Console SQL policy boundaries' do
           sql = ['SELECT', items.join(', '), 'FROM users u'].join(' ')
           result = request(sql)
           expect(result).to include('ok' => false, 'error_type' => 'validation')
-          expect(result['error']).to include('whole-row')
+          expect(result['error']).to match(/whole-row|unsupported SQLite/)
           expect(connection).not_to have_received(:select_all)
         end
       end
@@ -295,9 +314,11 @@ RSpec.describe 'Console SQL policy boundaries' do
     expect(Woods::Console::SqlTableScanner.identifiers_in(sql, dialect: :mysql)).to include('blocked')
   end
 
-  it 'keeps simple executable-comment expressions and comment markers in literals supported' do
+  it 'refuses executable comments while retaining literal comment markers' do
     allow(connection).to receive(:adapter_name).and_return('Mysql2')
-    expect(request('SELECT /*! 1 + */ 1 AS total')['ok']).to be true
+    result = request('SELECT /*! 1 + */ 1 AS total')
+    expect(result).to include('ok' => false, 'error_type' => 'validation')
+    expect(result['error']).to include('cannot safely cap')
     expect(request("SELECT '/*!99999 quoted */' AS note")['ok']).to be true
   end
 

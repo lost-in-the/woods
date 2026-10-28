@@ -4,7 +4,8 @@
 
 | Version | Supported | Until |
 |---------|-----------|-------|
-| 2.0.x   | Yes, all fixes | Current release line |
+| 2.1.x   | Yes, all fixes | Current release line |
+| 2.0.x   | Yes, all fixes | Existing support retained |
 | 1.6.x   | Security fixes only | 2027-02-20 |
 | < 1.6   | No | n/a |
 | 0.x     | No | n/a |
@@ -69,7 +70,22 @@ Extracted data is written to `tmp/woods/` by default. This directory contains yo
 
 ### Console Server
 
+The 2.1.1 transaction-isolation repair gives Console work its own
+transaction or savepoint on the leased connection, including inside a caller's
+joinable transaction. This preserves the caller's own work while rolling back
+Console reads' synchronous database side effects on that connection. It does
+not extend rollback to other connections, rollback callbacks, or external
+effects. Published Woods 2.1.0, 2.0.1 and 1.6.4 do not contain this repair.
+
 The Console MCP Server provides live database access through a five-layer defense-in-depth stack (feature gate, blocked tables, credential scanner, column redaction, and SqlValidator + rolled-back transactions). Only 9 read-only tools register by default; the optional Tier 4 read tools (`console_sql`, `console_query`) require explicit opt-in via `console_embedded_read_tools` and are constrained by `SqlValidator`'s read-only function allowlist plus rolled-back transactions. No executable tool requires confirmation or writes a privileged audit log, the confirmation/audit contracts belong to Tier 2/3 and `console_eval`, which are inventory-only and never registered. Rolled-back transactions do not undo async side effects (`perform_later`, `deliver_later`, HTTP egress), so treat the Console Server as an admin-trust boundary, not a sandbox: use it in development/staging only, never in production. See [docs/CONSOLE_MCP_SETUP.md. Safety Model](docs/CONSOLE_MCP_SETUP.md#safety-model) for the full breakdown.
+
+The 2.1.1 diagnostic-scanning repair also protects Woods-owned Console
+error logs with the active credential index and a bounded message policy. Host
+application and database logging remain outside that protection. Credential
+refresh retains the current and immediately preceding credential sets until
+the next changed snapshot. Repeated unchanged refreshes do not advance the
+window. Restarting starts a fresh window; older stored secrets need persistent
+column/EAV redaction beyond that window.
 
 ### MCP Transport
 

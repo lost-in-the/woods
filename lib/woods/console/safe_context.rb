@@ -245,7 +245,10 @@ module Woods
         previous_lease = Thread.current[LEASED_CONNECTION_KEY]
         Thread.current[LEASED_CONNECTION_KEY] = connection
         result = nil
-        connection.transaction do
+        # A joined transaction swallows Rollback without undoing this block.
+        # Isolate Console work in a savepoint when the caller already owns a
+        # transaction, preserving its writes and transaction-local settings.
+        connection.transaction(requires_new: true) do
           restore_timeout = set_timeout(connection)
           begin
             result = yield(connection)
@@ -353,7 +356,7 @@ module Woods
         @warned_adapters[adapter] = true
         Rails.logger.warn(
           '[Woods::Console::SafeContext] statement timeout not supported on ' \
-          "adapter #{adapter.inspect}: #{error.class}: #{error.message}. " \
+          "adapter #{adapter.inspect}: #{error.class}. " \
           'Queries will run without a per-statement time limit.'
         )
       rescue StandardError

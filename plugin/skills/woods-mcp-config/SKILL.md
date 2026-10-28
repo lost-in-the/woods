@@ -200,6 +200,15 @@ Require `console_mcp_enabled`, a strong token, allowed origins, TLS, and the Con
 
 ## Verify
 
+For the prepared security maintenance builds, verify the loaded gem revision
+before expecting response budgets or the additional SQL identity refusals.
+Do not infer publication or availability from this plugin's version. An
+ambiguous-column, positional-order, parameter-token, or rowid refusal should
+be addressed with declared unaliased columns or structured tools; never disable
+redaction to retry. Limits are per request and do not establish isolation or
+cumulative agent quotas. See the matching installed version's
+[Console guide](https://github.com/lost-in-the/woods/blob/main/docs/CONSOLE_MCP_SETUP.md).
+
 Reconnect through the client so it performs its supported MCP negotiation. Clients on current MCP protocol revisions use per-request metadata/discovery; older clients initialize first — the server supports both. Call `woods_status`, `search`, and `lookup`. For Console, inspect the registered list and call `console_status` only in the authorized environment.
 
 Do not use an isolated raw JSON-RPC request as proof of MCP health. Do not claim conditional Index or inventory-only Console schemas are callable.
@@ -300,3 +309,11 @@ For applications staying on 1.6, use `1.6.4` and its
 [HTTP compatibility guide](https://github.com/lost-in-the/woods/blob/v1.6.4/docs/MCP_HTTP_TRANSPORT.md#origin-configuration-compatibility);
 configuration normalization differs between the two lines. A plugin update does
 not update either server's installed gem.
+
+## Unreleased Console row-cap follow-up
+
+Only on a reviewed revision containing this change: SQL reports `limit` and
+`truncated`, preserves duplicate output column names, and accepts literal outer
+row-count clauses. Use the installed Console guide for supported forms; do not
+infer availability from the plugin version. EXPLAIN ignores an otherwise valid
+row limit and remains bounded by bytes. Never relax redaction to recover omitted data.

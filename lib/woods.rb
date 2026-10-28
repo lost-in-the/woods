@@ -136,7 +136,8 @@ module Woods
                   :session_tracer_enabled, :session_tracer_allow_production,
                   :session_store, :session_id_proc, :session_exclude_paths,
                   :console_mcp_enabled, :console_mcp_http_enabled, :console_mcp_path, :console_mcp_token,
-                  :console_mcp_allowed_origins,
+                  :console_mcp_allowed_origins, :console_sql_default_limit,
+                  :console_max_value_bytes, :console_max_response_bytes,
                   :console_redacted_columns,
                   :console_redacted_key_values, :console_embedded_read_tools,
                   :console_blocked_tables, :console_disabled_scanner_patterns,
@@ -191,6 +192,9 @@ module Woods
         http://127.0.0.1
         http://[::1]
       ]
+      @console_sql_default_limit = 1000
+      @console_max_value_bytes = 64 * 1024
+      @console_max_response_bytes = 4 * 1024 * 1024
       @console_redacted_columns = DEFAULT_CONSOLE_REDACTED_COLUMNS.dup
       @console_redacted_key_values = []
       @console_embedded_read_tools = false

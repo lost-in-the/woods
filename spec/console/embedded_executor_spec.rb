@@ -1154,6 +1154,20 @@ RSpec.describe Woods::Console::EmbeddedExecutor do
           expect(response['result']['rows']).to eq([[1], [2]])
         end
 
+        it 'reports truncation using an extra row and never returns that row' do
+          allow(connection).to receive(:select_all).and_return(select_result)
+          response = executor_with_read.send_request(
+            'tool' => 'sql', 'params' => { 'sql' => 'SELECT id FROM users', 'limit' => 1 }
+          )
+          expect(response.fetch('result')).to include(
+            'rows' => [[1]], 'count' => 1, 'limit' => 1, 'truncated' => true, 'row_limit_applied' => true
+          )
+          response = executor_with_read.send_request(
+            'tool' => 'sql', 'params' => { 'sql' => 'SELECT id FROM users', 'limit' => 2 }
+          )
+          expect(response.fetch('result')).to include('rows' => [[1], [2]], 'truncated' => false)
+        end
+
         it 'rejects DML statements' do
           response = executor_with_read.send_request({
                                                        'tool' => 'sql',
@@ -1174,7 +1188,7 @@ RSpec.describe Woods::Console::EmbeddedExecutor do
                                           })
 
           expect(connection).to have_received(:select_all).with(
-            a_string_matching(/LIMIT 5/)
+            a_string_matching(/LIMIT 6/)
           )
         end
 
@@ -1194,20 +1208,36 @@ RSpec.describe Woods::Console::EmbeddedExecutor do
           expect(connection).not_to have_received(:select_all)
         end
 
-        it 'rejects EXPLAIN combined with limit as a typed validation error instead of a broken query' do
-          allow(connection).to receive(:select_all)
+        it 'executes EXPLAIN without wrapping and explicitly reports the unapplied cap' do
+          allow(connection).to receive(:select_all).and_return(select_result)
+          response = executor_with_read.send_request(
+            'tool' => 'sql', 'params' => { 'sql' => 'EXPLAIN SELECT id FROM users', 'limit' => 5 }
+          )
+          expect(response['ok']).to be true
+          expect(response['result']['row_limit_applied']).to be false
+          expect(connection).to have_received(:select_all).with('EXPLAIN SELECT id FROM users')
+        end
 
-          response = executor_with_read.send_request({
-                                                       'tool' => 'sql',
-                                                       'params' => {
-                                                         'sql' => 'EXPLAIN SELECT id FROM users',
-                                                         'limit' => 5
-                                                       }
-                                                     })
+        it 'caps ordinary SQL before the database materializes rows when limit is omitted' do
+          allow(connection).to receive(:select_all).and_return(select_result)
+          executor_with_read.send_request('tool' => 'sql', 'params' => { 'sql' => 'SELECT id FROM users' })
+          expect(connection).to have_received(:select_all).with(
+            "SELECT id FROM users\nLIMIT 1001"
+          )
+        end
 
-          expect(response).to include('ok' => false, 'error_type' => 'validation')
-          expect(response['error']).to match(/EXPLAIN/)
-          expect(connection).not_to have_received(:select_all)
+        it 'honors a configured default while explicit limits still win' do
+          config = Woods::Configuration.new
+          config.console_sql_default_limit = 7
+          allow(Woods).to receive(:configuration).and_return(config)
+          allow(connection).to receive(:select_all).and_return(select_result)
+          executor_with_read.send_request('tool' => 'sql', 'params' => { 'sql' => 'SELECT id FROM users' })
+          executor_with_read.send_request('tool' => 'sql',
+                                          'params' => {
+                                            'sql' => 'SELECT id FROM users', 'limit' => 3
+                                          })
+          expect(connection).to have_received(:select_all).with(a_string_ending_with('LIMIT 8'))
+          expect(connection).to have_received(:select_all).with(a_string_ending_with('LIMIT 4'))
         end
 
         it 'still executes EXPLAIN without a limit' do
@@ -1387,7 +1417,9 @@ RSpec.describe Woods::Console::EmbeddedExecutor do
                                               })
 
         expect(response['ok']).to be true
-        expect(connection).to have_received(:select_all).with('SELECT email FROM users WHERE id = 1')
+        expect(connection).to have_received(:select_all).with(
+          "SELECT email FROM users WHERE id = 1\nLIMIT 1001"
+        )
       end
 
       it 'refuses a redacted column as a console_aggregate column' do

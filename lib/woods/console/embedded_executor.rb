@@ -2,10 +2,11 @@
 
 require 'timeout'
 
+require_relative 'response_budget'
 require_relative 'audit_logger'
 require_relative 'bridge_protocol'
 require_relative 'confirmation'
-require_relative 'credential_scanner'
+require_relative 'diagnostic_sanitizer'
 require_relative 'eval_guard'
 require_relative 'input_contract'
 require_relative 'model_validator'
@@ -14,6 +15,7 @@ require_relative 'redactor'
 require_relative 'scope_predicate_parser'
 require_relative 'sql_validator'
 require_relative 'sql_noise_stripper'
+require_relative 'sql_row_limit'
 require_relative 'table_gate'
 require_relative 'tool_specs'
 
@@ -48,6 +50,7 @@ module Woods
       #   configured as blocked. Callers should pass the live gate from
       #   {Server#build_response_context} so embedded mode matches the bridge's
       #   defense-in-depth posture.
+      # @param error_log_scanner [CredentialScanner, nil] Registered diagnostic scanner.
       # @param eval_guard [#check!, nil] EvalGuard for the `console_eval` opt-in
       #   path. Required when `unsafe_eval_enabled` is true; nil otherwise.
       # @param confirmation [Confirmation, nil] Human-in-the-loop approval for
@@ -62,7 +65,8 @@ module Woods
       #   refusal as before.
       def initialize(model_validator:, safe_context:, connection: nil, read_tools_enabled: false, # rubocop:disable Metrics/ParameterLists
                      table_gate: nil, eval_guard: nil, confirmation: nil, audit_logger: nil,
-                     unsafe_eval_enabled: false)
+                     unsafe_eval_enabled: false, error_log_scanner: nil)
+        @response_budget = ResponseBudget.new
         @model_validator = model_validator
         @safe_context = safe_context
         @connection = connection
@@ -72,6 +76,7 @@ module Woods
         @confirmation = confirmation
         @audit_logger = audit_logger
         @unsafe_eval_enabled = unsafe_eval_enabled
+        @diagnostics = DiagnosticSanitizer.new(scanner: error_log_scanner)
       end
 
       # Execute a tool request and return a response hash.
@@ -177,7 +182,7 @@ module Woods
         return unless defined?(Rails) && Rails.respond_to?(:logger) && Rails.logger
 
         Rails.logger.warn(
-          "[Woods::Console] execution error: #{error.class}: #{scan_log_text(error.message)}"
+          "[Woods::Console] execution error: #{scan_log_text(error.class.name)}: #{scan_log_text(error.message)}"
         )
       rescue StandardError
         # Never let logging break the request path.
@@ -191,14 +196,7 @@ module Woods
       # server log while the response path was scanned. Failure falls back to a
       # sentinel rather than raw text, mirroring {AuditLogger#redact}.
       def scan_log_text(text)
-        scanned, = error_log_scanner.scan(text.to_s)
-        scanned
-      rescue StandardError
-        '[REDACTION_FAILED]'
-      end
-
-      def error_log_scanner
-        @error_log_scanner ||= CredentialScanner.new
+        @diagnostics.text(text)
       end
 
       # Return a pre-dispatch refusal hash for tools the executor cannot or
@@ -856,32 +854,32 @@ module Woods
       #
       # @param params [Hash] Must contain 'sql'; optional 'limit'
       # @return [Hash] Columns and rows
-      def handle_sql(params)
+      def handle_sql(params) # rubocop:disable Metrics/CyclomaticComplexity
         sql = params['sql']
         raise ValidationError, 'Missing required parameter: sql' unless sql
 
         require_sql_dialect!
         validate_sql_policy!(sql)
 
-        limit = params['limit']
-        # EXPLAIN's output is plan rows, not the query's own row set: wrapping
-        # it as `SELECT * FROM (EXPLAIN ...) AS _limited LIMIT n` is invalid
-        # SQL that fails as a generic adapter error. Reject the combination
-        # with a typed error instead of advertising a limit EXPLAIN can't honor.
-        if limit && explain_statement?(sql)
-          raise ValidationError, 'limit is not supported with EXPLAIN (EXPLAIN output is plan rows, ' \
-                                 'not the query result set, so it cannot be wrapped and limited). ' \
-                                 'Resubmit without limit.'
-        end
-
-        query_sql = limit ? "SELECT * FROM (\n#{sql}\n) AS _limited LIMIT #{limit}" : sql
+        cap = SqlRowLimit.new(sql, limit: params['limit'] || @response_budget.sql_default_limit,
+                                   dialect: sql_dialect, mysql_modes: mysql_quote_modes)
+        limit = explain_statement?(sql) ? nil : (params['limit'] || @response_budget.sql_default_limit)
+        query_sql = limit ? cap.statement : sql
         validate_sql_policy!(query_sql) if limit
         result = active_connection.select_all(query_sql)
         validate_sql_result_types!(result)
 
-        { 'columns' => result.columns, 'rows' => result.rows, 'count' => result.rows.size }
+        limited_sql_result(result, limit)
       rescue SqlValidationError => e
         raise ValidationError, e.message
+      end
+
+      def limited_sql_result(result, limit)
+        rows = limit ? result.rows.first(limit) : result.rows
+        output = { 'columns' => result.columns, 'rows' => rows, 'count' => rows.size,
+                   'row_limit_applied' => !limit.nil? }
+        output.merge!('limit' => limit, 'truncated' => result.rows.size > limit) if limit
+        output
       end
 
       def require_sql_dialect!
@@ -908,8 +906,13 @@ module Woods
       # complements pre-execution checks without relying on alias spelling.
       # Legitimate custom types can also refuse while redaction is active.
       def validate_sql_result_types!(result)
+        protected_columns = @safe_context.redacted_columns + redacted_kv_columns
+        return if protected_columns.empty?
+        if sql_dialect == :sqlite
+          return SqlRowLimit.validate_headers!(result.columns,
+                                               protected_columns: protected_columns)
+        end
         return unless sql_dialect == :postgres
-        return if @safe_context.redacted_columns.empty? && redacted_kv_columns.empty?
 
         return if recognized_sql_result_types?(result)
 
@@ -1688,18 +1691,11 @@ module Woods
       # predicates, CTEs, and other result shapes can rename a protected
       # value or turn it into an oracle, so they fail closed before execution.
       def validate_protected_sql_usage!(sql)
-        # This exact wrapper only preserves the inner statement's output
-        # headers. SqlValidator has already checked balanced delimiters.
-        limited = /\ASELECT \* FROM \(\n(.*)\n\) AS _limited LIMIT \d+\z/m.match(sql)
-        if limited
-          SqlValidator.new(dialect: sql_dialect, mysql_modes: mysql_quote_modes).validate!(limited[1])
-          return validate_protected_sql_usage!(limited[1])
-        end
-
         sql_security_views(sql).each { |stripped| validate_protected_sql_view!(stripped) }
       end
 
       def validate_protected_sql_view!(stripped)
+        refuse_sqlite_rowid_references!(stripped)
         refuse_sql_column_alias_lists!(stripped)
         refuse_composite_sql_projection!(stripped)
         refuse_ambiguous_eav_sql!(stripped)
@@ -1719,6 +1715,18 @@ module Woods
               'and unaliased, or use a structured Console tool.'
       end
 
+      # Resolving pseudo-columns needs table provenance and schema state.
+      # Until that exists, refuse their use whenever a read policy is active,
+      # including physical columns that happen to shadow a pseudo-column.
+      def refuse_sqlite_rowid_references!(stripped)
+        return unless sql_dialect == :sqlite
+        return if @safe_context.redacted_columns.empty? && redacted_kv_columns.empty?
+        return unless %w[rowid _rowid_ oid].any? { |name| sql_identifier_referenced?(stripped, name) }
+
+        raise ValidationError,
+              'Rejected: SQLite rowid aliases cannot preserve protected column identity. Use declared columns.'
+      end
+
       # Relation/CTE column lists rename fields by position, before output
       # headers are available. Refuse them whenever either policy is active,
       # independently of protected-name references or function validation.
@@ -1730,7 +1738,7 @@ module Woods
         cte = /#{list}\s*AS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(/i
         relation = /\A\s*(?:AS\s+)?#{list}/i
         renamed = stripped.match?(cte) || SqlTableScanner.relation_factors(stripped).any? do |factor|
-          sql_relation_alias_tail(factor).match?(relation)
+          sql_relation_alias(factor) && sql_relation_alias_tail(factor).match?(relation)
         end
         return unless renamed
 
@@ -1903,16 +1911,43 @@ module Woods
       end
 
       def protected_sql_ordinal?(item, expressions)
-        ordinal = /\A\s*\(*\s*([0-9]+)\s*\)*(?:\s|\z)/.match(item)
-        return false unless ordinal && ordinal[1].to_i.positive?
+        position = sql_ordinal_position(item)
+        return false unless position&.positive?
 
-        expression = expressions[ordinal[1].to_i - 1]
+        protected = @safe_context.redacted_columns + redacted_eav_value_columns
+        return true if protected.any? && sql_star_before_position?(expressions, position)
+
+        expression = expressions[position - 1]
         return false unless expression
-        return true if expression.include?('*')
 
-        (@safe_context.redacted_columns + redacted_eav_value_columns).any? do |column|
+        protected.any? do |column|
           sql_identifier_referenced?(expression, column)
         end
+      end
+
+      def sql_star_before_position?(expressions, position)
+        expressions.take(position).any? { |expression| expression.include?('*') }
+      end
+
+      def sql_ordinal_position(item)
+        # SQLite folds nested unary signs and parentheses into integer
+        # positions. Parse only that grammar, without evaluating SQL or Ruby.
+        ordinal = /\A\s*([(+\-\s]*)(0x[0-9a-f_]+|[0-9][0-9_]*)/i.match(item)
+        return unless ordinal
+
+        tail = item[ordinal.end(0)..]
+        ordinal[1].count('(').times do
+          closing = /\A\s*\)/.match(tail)
+          return unless closing
+
+          tail = tail[closing.end(0)..]
+        end
+        # A closing parenthesis can belong to an enclosing SELECT.
+        return unless tail.match?(/\A(?:\s|\)|\z)/)
+
+        number = ordinal[2].delete('_')
+        position = number.to_i(number.match?(/\A0x/i) ? 16 : 10)
+        ordinal[1].count('-').odd? ? -position : position
       end
 
       def sql_relation_names(factor)
@@ -1920,11 +1955,24 @@ module Woods
         source = /\A\s*(?:ONLY\b\s*\(?\s*)?(#{identifier})(?:\s*\.\s*(#{identifier}))?/i
         match = source.match(factor)
         names = match ? [match[2] || match[1]] : []
-        rest = match ? factor[match.end(0)..].sub(/\A\s*\*/, '') : factor
-        aliases = /(?:\A|\))\s*(?:AS\s+)?(#{identifier})/i
-        names.concat(rest.scan(aliases).flatten)
+        name = sql_relation_alias(factor)
+        names << name if name
 
         names.map { |name| sql_unquote(name) }
+      end
+
+      # Only the token immediately after the source can declare its alias.
+      # JOIN predicates and later parentheses cannot introduce relation names.
+      # Quoted identifiers remain identifiers even when they spell a keyword.
+      def sql_relation_alias(factor)
+        tokens = sql_policy_tokens(sql_relation_alias_tail(factor))
+        index = sql_token_text(tokens, 0) == 'AS' ? 1 : 0
+        name = tokens[index]&.fetch(:text)
+        return unless name&.match?(/\A[A-Za-z_"`\u0080-\u{10ffff}]/u)
+        return if %w[ON USING WHERE JOIN STRAIGHT_JOIN INNER OUTER LEFT RIGHT FULL CROSS NATURAL
+                     GROUP HAVING ORDER LIMIT OFFSET UNION INTERSECT EXCEPT FOR].include?(name.upcase)
+
+        name
       end
 
       def unsafe_protected_sql_column(referenced, expressions, selected, tail, stripped)

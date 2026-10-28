@@ -287,7 +287,7 @@ RSpec.describe Woods::Console::SqlValidator do
 
     context 'with benign statements that must not trip the WITH-attached DML check' do
       it 'accepts WITH ... SELECT with a WHERE on updated_at' do
-        sql = 'WITH a AS (SELECT 1) SELECT * FROM a WHERE updated_at > ?'
+        sql = "WITH a AS (SELECT 1) SELECT * FROM a WHERE updated_at > '2026-01-01'"
         expect { validator.validate!(sql) }.not_to raise_error
       end
 

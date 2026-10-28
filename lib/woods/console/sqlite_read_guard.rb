@@ -11,13 +11,23 @@ module Woods
       SIMPLE_IDENTIFIER = /\A[A-Za-z_][A-Za-z0-9_]*\z/
       UNSUPPORTED_SYNTAX = /[^\x00-\x7F]|\$|\[|''\s*\(|\b(?:FROM|JOIN)(?=['"`(])/i
       QUOTED_IDENTIFIER = /"(?:[^"]|"")*"|`(?:[^`]|``)*`/
+      # Consume genuine quoted spans/comments before examining punctuation.
+      # SQLite parameter names can contain comment markers, so parameters must
+      # be refused before the ordinary comment stripper changes their meaning.
+      RAW_TOKEN = %r{'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|--[^\n]*|/\*.*?(?:\*/|\z)|[$:@#?]}m
+      private_constant :RAW_TOKEN
 
       # @param sql [String] SQL to execute on SQLite
       # @raise [SqlValidationError] when an identifier or table factor cannot be checked
       # @return [void]
       def self.validate!(sql)
+        sql.scan(RAW_TOKEN) { |token| refuse! if token.length == 1 }
         view = SqlNoiseStripper.strip_noise(sql, dialect: :sqlite)
         refuse! if view.match?(UNSUPPORTED_SYNTAX)
+        # SQLite treats single quotes as identifiers beside a qualification
+        # dot. Literal stripping retains both the dot and an empty quoted
+        # placeholder, including when comments separate the original tokens.
+        refuse! if view.match?(/\.\s*''|''\s*\./)
         view.scan(QUOTED_IDENTIFIER) { |quoted| refuse! unless quoted[1...-1].match?(SIMPLE_IDENTIFIER) }
         SqlTableScanner.relation_factors(view).each do |factor|
           refuse! unless supported_factor?(factor.strip)
