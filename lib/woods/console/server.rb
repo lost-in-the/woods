@@ -69,6 +69,14 @@ module Woods
           SCANNERS.rebuild { CredentialIndex.refresh(rails_app: target_app) }
         end
 
+        # Build a log scanner before introspection/response setup. Diagnostics
+        # retain pattern protection even when response scanning is disabled.
+        # @return [CredentialScanner] Registered for credential refresh.
+        def build_diagnostic_scanner
+          config = Woods.configuration if Woods.respond_to?(:configuration)
+          SCANNERS.register { CredentialScanner.new(secret_index: build_credential_index(config)) }
+        end
+
         # True when Woods is configured and credential defense is on.
         def credential_defense_enabled?
           config = Woods.configuration if Woods.respond_to?(:configuration)
@@ -199,18 +207,19 @@ module Woods
           # was only consulted on the render path, leaving the defense inert
           # for the sql and query tools).
           table_gate = ctx&.table_gate
+          diagnostic_scanner = build_diagnostic_scanner
           executor = EmbeddedExecutor.new(
             model_validator: model_validator, safe_context: safe_context,
             redaction_context: safe_ctx,
             connection: connection, read_tools_enabled: read_tools_enabled,
-            table_gate: table_gate,
+            table_gate: table_gate, error_log_scanner: diagnostic_scanner,
             eval_guard: eval_wiring[:eval_guard],
             confirmation: eval_wiring[:confirmation],
             audit_logger: eval_wiring[:audit_logger],
             unsafe_eval_enabled: eval_wiring[:unsafe_eval_enabled]
           )
 
-          build_server(executor, ctx)
+          build_server(executor, ctx, diagnostic_scanner: diagnostic_scanner)
         end
 
         # Resolve the three-collaborator eval wiring for the current config.
@@ -276,9 +285,9 @@ module Woods
         # @param tier [Integer] Tier number (1-4)
         # @param renderer [ConsoleResponseRenderer, nil] Optional response renderer
         # @return [void]
-        def register_tier_tools(server, conn_mgr, ctx, tier:, renderer: nil)
+        def register_tier_tools(server, conn_mgr, ctx, tier:, renderer: nil, diagnostic_scanner: nil) # rubocop:disable Metrics/ParameterLists
           TOOL_SPECS.select { |spec| spec.tier == tier }.each do |spec|
-            register(spec, server, conn_mgr, ctx, renderer: renderer)
+            register(spec, server, conn_mgr, ctx, renderer: renderer, diagnostic_scanner: diagnostic_scanner)
           end
         end
 
@@ -288,8 +297,9 @@ module Woods
         # @param conn_mgr [ConnectionManager, EmbeddedExecutor] Request executor
         # @param ctx [ResponseContext, nil] Optional context for column redaction
         # @return [void]
-        def register_tier1_tools(server, conn_mgr, ctx = nil, renderer: nil)
-          register_tier_tools(server, conn_mgr, ctx, tier: 1, renderer: renderer)
+        def register_tier1_tools(server, conn_mgr, ctx = nil, renderer: nil, diagnostic_scanner: nil)
+          register_tier_tools(server, conn_mgr, ctx, tier: 1, renderer: renderer,
+                                                     diagnostic_scanner: diagnostic_scanner)
         end
 
         # Register Tier 2 domain-aware tools on the server.
@@ -298,8 +308,9 @@ module Woods
         # @param conn_mgr [ConnectionManager, EmbeddedExecutor] Request executor
         # @param ctx [ResponseContext, nil] Optional context for column redaction
         # @return [void]
-        def register_tier2_tools(server, conn_mgr, ctx = nil, renderer: nil)
-          register_tier_tools(server, conn_mgr, ctx, tier: 2, renderer: renderer)
+        def register_tier2_tools(server, conn_mgr, ctx = nil, renderer: nil, diagnostic_scanner: nil)
+          register_tier_tools(server, conn_mgr, ctx, tier: 2, renderer: renderer,
+                                                     diagnostic_scanner: diagnostic_scanner)
         end
 
         # Register Tier 3 analytics tools on the server.
@@ -308,8 +319,9 @@ module Woods
         # @param conn_mgr [ConnectionManager, EmbeddedExecutor] Request executor
         # @param ctx [ResponseContext, nil] Optional context for column redaction
         # @return [void]
-        def register_tier3_tools(server, conn_mgr, ctx = nil, renderer: nil)
-          register_tier_tools(server, conn_mgr, ctx, tier: 3, renderer: renderer)
+        def register_tier3_tools(server, conn_mgr, ctx = nil, renderer: nil, diagnostic_scanner: nil)
+          register_tier_tools(server, conn_mgr, ctx, tier: 3, renderer: renderer,
+                                                     diagnostic_scanner: diagnostic_scanner)
         end
 
         # Register Tier 4 guarded tools on the server.
@@ -318,8 +330,9 @@ module Woods
         # @param conn_mgr [ConnectionManager, EmbeddedExecutor] Request executor
         # @param ctx [ResponseContext, nil] Optional context for column redaction
         # @return [void]
-        def register_tier4_tools(server, conn_mgr, ctx = nil, renderer: nil)
-          register_tier_tools(server, conn_mgr, ctx, tier: 4, renderer: renderer)
+        def register_tier4_tools(server, conn_mgr, ctx = nil, renderer: nil, diagnostic_scanner: nil)
+          register_tier_tools(server, conn_mgr, ctx, tier: 4, renderer: renderer,
+                                                     diagnostic_scanner: diagnostic_scanner)
         end
 
         private
@@ -336,7 +349,7 @@ module Woods
         # @param ctx [ResponseContext, nil] Response context (table gate, scanner, safe_ctx)
         # @param renderer [ConsoleResponseRenderer, nil] Optional response renderer
         # @return [void]
-        def register(spec, server, conn_mgr, ctx, renderer: nil)
+        def register(spec, server, conn_mgr, ctx, renderer: nil, diagnostic_scanner: nil) # rubocop:disable Metrics/ParameterLists
           pipeline = DispatchPipeline.new(
             tool_name: spec.name,
             handler: spec.handler,
@@ -344,7 +357,7 @@ module Woods
             conn_mgr: conn_mgr,
             ctx: ctx || NullResponseContext.instance,
             renderer: renderer,
-            logger: structured_logger
+            logger: structured_logger, diagnostic_scanner: diagnostic_scanner
           )
 
           server.define_tool(name: spec.name, description: spec.description,
@@ -472,7 +485,7 @@ module Woods
         # @param conn_mgr [ConnectionManager, EmbeddedExecutor] Any object with send_request(Hash) -> Hash
         # @param ctx [ResponseContext, nil] Optional context bundling response-safety layers
         # @return [MCP::Server]
-        def build_server(conn_mgr, ctx)
+        def build_server(conn_mgr, ctx, diagnostic_scanner: build_diagnostic_scanner)
           server = ::MCP::Server.new(
             name: 'woods-console',
             version: defined?(Woods::VERSION) ? Woods::VERSION : '0.1.0'
@@ -480,10 +493,10 @@ module Woods
 
           renderer = build_console_renderer
 
-          register_tier1_tools(server, conn_mgr, ctx, renderer: renderer)
-          register_tier2_tools(server, conn_mgr, ctx, renderer: renderer)
-          register_tier3_tools(server, conn_mgr, ctx, renderer: renderer)
-          register_tier4_tools(server, conn_mgr, ctx, renderer: renderer)
+          register_tier1_tools(server, conn_mgr, ctx, renderer: renderer, diagnostic_scanner: diagnostic_scanner)
+          register_tier2_tools(server, conn_mgr, ctx, renderer: renderer, diagnostic_scanner: diagnostic_scanner)
+          register_tier3_tools(server, conn_mgr, ctx, renderer: renderer, diagnostic_scanner: diagnostic_scanner)
+          register_tier4_tools(server, conn_mgr, ctx, renderer: renderer, diagnostic_scanner: diagnostic_scanner)
           server
         end
 
@@ -521,7 +534,7 @@ module Woods
 
           @observability_failure_reported = true
           warn '[woods-console] structured logger failed ' \
-               "(#{error.class}: #{error.message}); further failures will be silent."
+               "(#{error.class}); further failures will be silent."
         rescue StandardError
           nil
         end

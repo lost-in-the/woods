@@ -373,3 +373,16 @@ All storage options work with both MySQL and PostgreSQL, except:
 - **SQLite metadata store** — uses a standalone SQLite database file, independent of your app's database
 
 See [BACKEND_MATRIX.md](BACKEND_MATRIX.md) for the full compatibility matrix.
+
+
+### Unreleased Console response limits
+
+All three limits are positive integers, captured when the Console server is constructed.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `console_sql_default_limit` | 1000 | SQL rows, maximum 10000; EXPLAIN is not row-capped. |
+| `console_max_value_bytes` | 65536 | Whole-value omission threshold. |
+| `console_max_response_bytes` | 4194304 | Encoded tool-result budget; small refusal responses exempt. |
+
+See [Console response budgets](CONSOLE_MCP_SETUP.md#response-budgets-165) for limits on allocation guarantees.

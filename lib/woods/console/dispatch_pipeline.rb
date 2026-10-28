@@ -2,6 +2,8 @@
 
 require 'json'
 require_relative 'response_context'
+require_relative 'diagnostic_sanitizer'
+require_relative 'response_budget'
 
 module Woods
   module Console
@@ -10,8 +12,7 @@ module Woods
     # Encapsulates everything that happens between MCP's `define_tool` block
     # firing and the `MCP::Tool::Response` returning to the client:
     #
-    #   1. Coerce integer-typed args from strings. MCP clients sometimes send
-    #      `"10"` for an `integer` property — we normalize before dispatch.
+    #   1. Coerce integer strings using the legacy Console contract.
     #   2. Run the Layer 1 table gate ({ResponseContext#enforce!}).
     #   3. Translate the tool args into a bridge/executor request via the
     #      handler proc supplied in the {ToolSpec}.
@@ -28,20 +29,21 @@ module Woods
     # into a first-class object collapses that wiring, removes the need for
     # the captures, and makes the pipeline directly testable without going
     # through the full server build path.
-    class DispatchPipeline
+    class DispatchPipeline # rubocop:disable Metrics/ClassLength
       # @param tool_name [String]
       # @param handler [#call] Maps a Hash of tool args to a bridge request Hash.
-      # @param integer_keys [Array<Symbol>] Property keys declared as `integer`
-      #   in the tool schema.
+      # @param integer_keys [Array<Symbol>] Integer-valued tool properties.
       # @param conn_mgr [#send_request] ConnectionManager or EmbeddedExecutor.
       # @param ctx [ResponseContext] Bundles the three response-safety layers.
       #   Defaults to the Null context so tests can stub minimally.
+      # @param diagnostic_scanner [CredentialScanner, nil] Registered log-only scanner.
       # @param renderer [#render_default, nil] Optional response renderer.
       # @param logger [#warn, nil] Structured logger used for credential-scan
       #   and table-gate telemetry. Failures are swallowed so observability
       #   issues never break a tool response.
       def initialize(tool_name:, handler:, integer_keys:, conn_mgr:, # rubocop:disable Metrics/ParameterLists
-                     ctx: NullResponseContext.instance, renderer: nil, logger: nil)
+                     ctx: NullResponseContext.instance, renderer: nil, logger: nil, diagnostic_scanner: nil)
+        @budget = ResponseBudget.new
         @tool_name = tool_name
         @handler = handler
         @integer_keys = integer_keys
@@ -49,6 +51,7 @@ module Woods
         @ctx = ctx
         @renderer = renderer
         @logger = logger
+        @diagnostics = DiagnosticSanitizer.new(scanner: diagnostic_scanner || ctx.credential_scanner)
       end
 
       # Run the full dispatch pipeline for a single tool call.
@@ -60,11 +63,24 @@ module Woods
         @ctx.enforce!(args)
         request = @handler.call(args).transform_keys(&:to_s)
         send_to_bridge(request)
+      rescue ResponseBudget::Exceeded
+        budget_refusal
       rescue TableGateError => e
         log_table_gate_rejection(args, e)
-        error_response(e.message)
+        error_response(scan_early_error(e.message))
       rescue SqlValidationError, ForbiddenExpressionError => e
-        error_response(e.message)
+        error_response(scan_early_error(e.message))
+      rescue StandardError => e
+        # Catch-all for pipeline bugs — a renderer NoMethodError, an encoding
+        # oddity, a handler defect (L9). Without it the exception escaped into
+        # the `mcp` gem's own handling of a raising tool block, which can echo
+        # `Class: message` to the client: a leak channel the executor's
+        # responses are already sanitized against. Answer with the same
+        # sanitized shape the executor uses (class name only, details logged
+        # server-side), still routed through the credential scan so nothing an
+        # exception message picked up reaches the client either.
+        log_unexpected_error(e)
+        error_response(scan_early_error(sanitized_unexpected_error(e)))
       end
 
       private
@@ -73,35 +89,55 @@ module Woods
         @integer_keys.each { |k| args[k] = args[k].to_i if args[k].is_a?(String) }
       end
 
+      # Client-safe stand-in for an unexpected exception. Names the tool so an
+      # agent can retry or report, and nothing else — the class and message
+      # go to the log instead.
+      def sanitized_unexpected_error(_error)
+        "Internal error in #{@tool_name} (details logged server-side)"
+      end
+
+      def log_unexpected_error(error)
+        return unless @logger
+
+        @logger.warn(
+          'console.dispatch.unexpected_error',
+          tool: @tool_name,
+          error_class: @diagnostics.text(error.class.name),
+          message: @diagnostics.text(error.message)
+        )
+      rescue StandardError
+        nil
+      end
+
       def send_to_bridge(request)
         response = @conn_mgr.send_request(request)
         return error_from_response(response, request) unless response['ok']
 
         render_response(response['result'], request)
       rescue ConnectionError => e
-        scanned = scan_for_credentials("Connection error: #{e.message}", request)
-        error_response(scanned)
+        error_response(scan_for_credentials("Connection error: #{e.message}", request))
       end
 
       def render_response(result, request)
-        # Remove protected values before custom serializers run, then scan
-        # the materialized representation consumed by both response renderers.
+        # Materialize the wire representation before policy checks. Otherwise
+        # Symbols and custom serializers can introduce unscanned strings later.
+        # Redact first so protected serializers never run; redact again after
+        # normalization to cover fields introduced by a custom serializer.
+        # Both renderers consume this same JSON-compatible data tree.
+        @budget.verify_shape!(result)
         result = @ctx.redact(result)
-        result = JSON.parse(JSON.generate(result))
+        result = @budget.apply(result)
+        result = JSON.parse(@budget.check_encoded!(JSON.generate(result)))
         result = @ctx.redact(result)
-        result = scan_for_credentials(result, request)
+        result = scan_for_credentials(@budget.apply(result), request)
+        @budget.verify_render_shape!(result)
         text = @renderer ? @renderer.render_default(result) : JSON.pretty_generate(result)
         success_response(text)
-      rescue StandardError
-        # SDK 0.x includes uncaught exception messages in its tool errors.
-        # Serializer/parser/renderer messages may contain unscanned values.
-        rendering_error_response(request)
-      end
-
-      def rendering_error_response(request)
-        error_response(scan_for_credentials('Console response could not be serialized safely.', request))
-      rescue StandardError
-        error_response('[REDACTION_FAILED]')
+      rescue ResponseBudget::Exceeded
+        budget_refusal
+      rescue StandardError => e
+        log_unexpected_error(e)
+        error_response(scan_early_error('Console response could not be serialized safely.'))
       end
 
       def error_from_response(response, request)
@@ -111,9 +147,15 @@ module Woods
       end
 
       def scan_for_credentials(result, request)
-        scanned, counts = @ctx.scan(result)
+        scanned, counts = @ctx.scan(@budget.apply(result))
         log_credential_hits(request, counts) unless counts.empty?
         scanned
+      end
+
+      def scan_early_error(message)
+        scan_for_credentials(message, 'tool' => @tool_name.delete_prefix('console_'))
+      rescue ResponseBudget::Exceeded
+        @budget.refusal
       end
 
       def log_credential_hits(request, counts)
@@ -135,21 +177,36 @@ module Woods
         @logger.warn(
           'console.table_gate.rejected',
           tool: @tool_name,
-          model: args[:model],
-          table: args[:table],
+          model: args[:model] && @diagnostics.text(args[:model]),
+          table: args[:table] && @diagnostics.text(args[:table]),
           has_sql: args[:sql] ? true : false,
-          message: error.message
+          message: @diagnostics.text(error.message)
         )
       rescue StandardError
         nil
       end
 
+      def budget_refusal
+        ::MCP::Tool::Response.new([{ type: 'text', text: @budget.refusal }], error: true)
+      end
+
+      def bounded_response(text, error:)
+        text = JSON.generate(text) unless text.is_a?(String)
+        response = ::MCP::Tool::Response.new([{ type: 'text', text: text }], error: error)
+        # Reserve the SDK's modern result discriminator even for legacy clients.
+        # Tools/call has no cache-hint fields; the JSON-RPC envelope is separate.
+        @budget.check_encoded!(JSON.generate(response.to_h.merge(resultType: 'complete')))
+        response
+      rescue ResponseBudget::Exceeded
+        budget_refusal
+      end
+
       def success_response(text)
-        ::MCP::Tool::Response.new([{ type: 'text', text: text }])
+        bounded_response(text, error: false)
       end
 
       def error_response(text)
-        ::MCP::Tool::Response.new([{ type: 'text', text: text }], error: true)
+        bounded_response(text, error: true)
       end
     end
   end

@@ -28,6 +28,11 @@ RSpec.describe Woods::Console::SafeContext do
       ctx.execute { |_c| 'result' }
     end
 
+    it 'requests a separate rollback boundary even on an already leased connection' do
+      expect(connection).to receive(:transaction).with(requires_new: true)
+      ctx.execute { |_c| 'result' }
+    end
+
     it 'sets statement timeout using PostgreSQL transaction-scoped syntax' do
       expect(connection).to receive(:execute).with("SET LOCAL statement_timeout = '3000ms'")
       ctx.execute { |_c| nil }

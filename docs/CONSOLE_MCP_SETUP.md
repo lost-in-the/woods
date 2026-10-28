@@ -500,7 +500,7 @@ Woods::Console::Server.rebuild_credential_index(rails_app: Rails.application)
 
 This reads a fresh encrypted-file and key snapshot, without changing Rails' cached application credentials, and replaces the index in every live embedded Console server in this process. Each response scan keeps one complete index; a rotation cannot change its index halfway through a response. Servers released by their transports are not retained by this registry. A later server construction also reads fresh credentials.
 
-A refresh failure (including missing files or keys, failed decryption, and invalid YAML) raises and leaves every existing index intact. Treat a failed rebuild as an operational failure: resolve the credentials deployment and retry, or restart after verification. A valid empty credential mapping intentionally clears the index. A successful rebuild replaces the old set rather than retaining removed secret values. Custom `rails_app:` collaborators that expose `credentials.config` remain supported; those collaborators own freshness of their returned config.
+A refresh failure (including missing files or keys, failed decryption, and invalid YAML) raises and leaves every existing index intact. Treat a failed rebuild as an operational failure: resolve the credentials deployment and retry, or restart after verification. A valid empty credential mapping retains the immediately preceding set for one changed rotation. A successful changed rebuild retains the current and immediately preceding credential sets; unchanged and failed rebuilds do not advance that window. Restarting begins with only the current set. Custom `rails_app:` collaborators that expose `credentials.config` remain supported; those collaborators own freshness of their returned config.
 
 The method is a no-op (returns `nil`) when no live scanner remains or when `console_credential_defense_enabled` is `false`. Normal server boot still permits unavailable credentials and falls back to the other configured defenses; this permissive boot behavior does not apply to an explicit rebuild.
 
@@ -939,3 +939,109 @@ and loaded gem path until its release is published.
 Retrieval context namespace rotation retires entries for normal TTL or backend
 eviction; disabling both can retain them indefinitely. See
 [context cache isolation](CONFIGURATION_REFERENCE.md#retrieval-context-cache-isolation).
+
+
+## Unreleased maintenance controls
+
+### Response budgets (1.6.5)
+
+Check the installed revision before relying on these controls; released
+2.1.0, 2.0.1 and 1.6.4 predate them. The default nine tools and the optional
+SQL/query tools share the same response budget.
+
+| Setting | Default | Meaning |
+| --- | ---: | --- |
+| `console_sql_default_limit` | 1000 | SQL rows when `limit` is omitted; explicit limits still have a 10000 maximum. |
+| `console_max_value_bytes` | 65536 | Whole string/symbol value limit in bytes (64 KiB). |
+| `console_max_response_bytes` | 4194304 | Materialized/encoded tool-result budget in bytes (4 MiB). |
+
+All settings require positive integers; the SQL default cannot exceed 10000.
+Invalid settings refuse Console construction. Stdio checks these at startup;
+HTTP builds Console lazily and refuses its first request if settings are invalid.
+Restart Console after changes.
+An oversized value becomes a `value_omitted` object with reason
+`max_value_bytes` and `limit_bytes`; it does not expose a prefix. Oversized
+field names or SQL headers refuse instead of changing field identity. Large
+collections, excessive nesting, or oversized encoded results return
+`response_budget_exceeded`; narrow columns, `limit`, or scope. A small,
+content-free refusal is exempt from the data budget so even a tiny configured
+limit can be reported.
+
+SQL's row cap preserves the original projection and ordering. Woods fetches
+at most `limit + 1` rows and returns at most `limit`, with `limit`, `truncated`
+and `row_limit_applied: true` in the result. `truncated` means the caller's query
+had more rows than the response cap; it does not estimate a database-wide total.
+A smaller literal SQL `LIMIT` remains effective. A larger one is capped.
+Both the original and exact capped statement pass the complete SQL policy.
+Literal `LIMIT n`, optional literal `OFFSET n`, SQLite/MySQL `LIMIT offset, n`,
+and PostgreSQL `LIMIT ALL`/offset-first forms are supported. Other row-count
+expressions, `FETCH` and executable comments receive a typed refusal; use a
+literal `LIMIT` instead. SQLite results with ambiguous suffixed protected column
+names are refused, including when the caller supplies the subquery. The request's `limit` must be an integer from 1 to 10000.
+Plain `EXPLAIN` now accepts an otherwise valid `limit` but does not apply it;
+its result states `row_limit_applied: false` and still obeys byte limits.
+These checks do not enable `EXPLAIN ANALYZE` or relax redaction/SQL policy.
+
+Column/EAV redaction runs before values are omitted, and runs again after
+serializer normalization. Byte checks bound later scanning and rendering;
+JSON escaping and the final encoded MCP tool result count toward the budget.
+The SDK's modern `resultType` discriminator is reserved even for legacy
+clients. The surrounding JSON-RPC envelope is not included. This is not a process
+memory ceiling: database drivers materialize cells before these checks, the
+first redaction pass sees those cells, and custom serializers can allocate
+before their output can be checked. Prefer narrow columns for large blobs.
+Sparse Markdown tables are checked for row-by-column expansion before rendering.
+These are per-request limits, not cumulative caller allowances, ingress limits,
+or CPU/database memory containment. The shared stdio encoding guard is a
+separate control, not a byte-size cap.
+
+### SQL identity and fetch limits in 1.6.5
+
+Woods 1.6.5 additionally refuses SQLite parameter tokens
+outside quoted text and comments. `console_sql` has no bind-parameter interface;
+use the structured tools for parameterized scopes. Qualified single-quoted
+identifiers are refused; use ordinary bare or double-quoted identifiers. It rejects unterminated block
+comments before applying a fetch limit. Ordinary closed comments and trailing
+line comments remain supported.
+
+When column or EAV protection is configured, positional ordering/grouping that
+cannot be resolved across a wildcard projection is refused, including mixed
+wildcard/explicit lists. SQLite `rowid`, `_rowid_`, and `oid` references are also
+refused because they can alias a protected primary key. This conservative rule
+includes physical columns shadowing those names and `WITHOUT ROWID` tables;
+use other declared columns or structured tools. No schema-aware alias resolution
+is claimed. Numeric suffixes on protected physical column names also participate
+in ambiguous SQLite result-header refusal; output headers are never renamed.
+
+These checks do not provide a sandbox, tenant isolation, human approvals, or
+control over data after a client receives it. Console remains an explicitly
+enabled tool for trusted application operators.
+
+
+### Diagnostic log protection (1.6.5)
+
+The diagnostic-scanning repair applies credential-index and pattern scanning
+before Woods logs executor errors, unexpected dispatch failures, or skipped
+model introspection. Introspection failures emit a warning and leave other
+models available. Each message field is capped at 8 KiB; oversized fields are
+replaced entirely with a `DIAGNOSTIC_OMITTED` notice, so no unscanned prefix is
+logged. A scanner failure produces `REDACTION_FAILED` rather than raw text.
+Client error wording is unchanged.
+
+`Server.rebuild_credential_index` refreshes the live diagnostic scanners as well
+as response scanners. Removed credential values remain protected for one
+rotation window, until the next changed credential snapshot. This also applies
+to scanners created after a refresh when their freshly read credential set
+matches the active current set. A genuinely different credential set requires
+an explicit successful rebuild to advance the shared window. Values two rotations back are no longer
+held; use persistent column/EAV policies when old records retain such values. Diagnostic pattern scanning stays
+on even when response patterns are disabled; disabling credential defense also
+disables the credential index for diagnostics.
+
+This protects Woods-owned diagnostics, not application loggers, Active Record
+SQL logging, database logs or third-party middleware. Those require their own
+logging policy. The repair is not included in 2.1.0, 2.0.1 or 1.6.4; verify the
+installed revision before relying on it.
+
+
+Console work uses its own rollback boundary (`requires_new: true`) on the leased connection, including a savepoint inside an ambient transaction. It preserves caller work, but cannot undo effects on other connections or external services. Ordinary JOIN/USING clauses retain their relation identity; configured redaction remains enforced.

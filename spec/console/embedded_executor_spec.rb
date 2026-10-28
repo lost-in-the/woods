@@ -1136,21 +1136,17 @@ RSpec.describe Woods::Console::EmbeddedExecutor do
                                           })
 
           expect(connection).to have_received(:select_all).with(
-            a_string_matching(/LIMIT 5/)
+            a_string_matching(/LIMIT 6/)
           )
         end
 
-        it 'caps limit at 10000' do
-          allow(connection).to receive(:select_all).and_return(select_result)
-
-          executor_with_read.send_request({
-                                            'tool' => 'sql',
-                                            'params' => { 'sql' => 'SELECT id FROM users', 'limit' => 99_999 }
-                                          })
-
-          expect(connection).to have_received(:select_all).with(
-            a_string_matching(/LIMIT 10000/)
+        it 'refuses limits above 10000 before querying' do
+          allow(connection).to receive(:select_all)
+          response = executor_with_read.send_request(
+            'tool' => 'sql', 'params' => { 'sql' => 'SELECT id FROM users', 'limit' => 99_999 }
           )
+          expect(response).to include('ok' => false, 'error_type' => 'validation')
+          expect(connection).not_to have_received(:select_all)
         end
       end
 

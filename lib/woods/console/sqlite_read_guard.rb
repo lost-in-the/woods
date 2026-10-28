@@ -12,12 +12,21 @@ module Woods
       UNSUPPORTED_SYNTAX = /\b(?:FROM|JOIN)(?=['"`(])/i
       QUOTED_IDENTIFIER = /"(?:[^"]|"")*"|`(?:[^`]|``)*`/
 
+      # Consume genuine quoted spans/comments before examining punctuation.
+      # SQLite parameter names can contain comment markers, so parameters must
+      # be refused before the ordinary comment stripper changes their meaning.
+      RAW_TOKEN = %r{'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|--[^\n]*|/\*.*?(?:\*/|\z)|[$:@#?]}m
+      private_constant :RAW_TOKEN
+
       # @param sql [String] SQL to execute on SQLite
       # @raise [SqlValidationError] when an identifier or table factor cannot be checked
       # @return [void]
       def self.validate!(sql)
+        sql.scan(RAW_TOKEN) { |token| refuse! if token.length == 1 }
         view = SqlNoiseStripper.strip_noise(sql, dialect: :sqlite)
         refuse! if view.match?(UNSUPPORTED_SYNTAX)
+        # Single-quoted qualified names are identifiers in SQLite, not literals.
+        refuse! if view.match?(/\.\s*''|''\s*\./)
         SqlTableScanner.relation_factors(view).each do |factor|
           factor.scan(QUOTED_IDENTIFIER) { |quoted| refuse! unless quoted[1...-1].match?(SIMPLE_IDENTIFIER) }
           refuse! unless supported_factor?(factor.strip)

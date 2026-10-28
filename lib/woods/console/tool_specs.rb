@@ -500,7 +500,8 @@ module Woods
           ].join(' '),
           properties: {
             sql: { type: 'string', description: 'SQL query (SELECT or WITH...SELECT only)' },
-            limit: { type: 'integer', description: 'Max rows returned (default unlimited, max 10000)' }
+            limit: { type: 'integer', minimum: 1, maximum: 10_000,
+                     description: 'Rows (configured default 1000, max 10000; EXPLAIN is not row-capped)' }
           },
           required: ['sql'],
           tier: 4,

@@ -1,0 +1,1 @@
+- Isolate Console database work in a rolled-back transaction or savepoint on the leased connection, preserving caller transaction state and adapter timeout settings.

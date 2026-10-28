@@ -214,8 +214,8 @@ module Woods
 
       # Walk ActiveRecord::Base.descendants once and collect the registry,
       # table map, and reflection map in a single pass. Models that raise
-      # during introspection are silently skipped — same semantics as the
-      # three separate methods this replaces.
+      # during introspection are logged with scanned diagnostics and skipped;
+      # other models remain available.
       #
       # Map every model to its association-name → target-table registry so
       # TableGate can resolve `joins:` / `association:` arguments before the
@@ -236,16 +236,24 @@ module Woods
           tables[model.name] = model.table_name
           reflections[model.name] = reflections_for(model)
         rescue StandardError => e
-          structured_logger.debug(
-            'console.model_introspection.skipped',
-            model: model.name,
-            error_class: e.class.name,
-            error_message: e.message
-          )
+          log_introspection_error(model, e)
           next
         end
 
         { registry: registry, tables: tables, reflections: reflections }.freeze
+      end
+
+      def log_introspection_error(model, error)
+        @diagnostics ||= DiagnosticSanitizer.new(scanner: Server.build_diagnostic_scanner)
+        structured_logger.warn(
+          'console.model_introspection.skipped',
+          model: @diagnostics.text(model.name),
+          error_class: @diagnostics.text(error.class.name),
+          error_message: @diagnostics.text(error.message)
+        )
+      rescue StandardError
+        # Diagnostics must not abort introspection or fall back to raw text.
+        nil
       end
 
       def reflections_for(model)

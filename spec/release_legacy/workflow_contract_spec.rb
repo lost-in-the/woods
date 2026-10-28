@@ -9,9 +9,9 @@ RSpec.describe 'Maintenance CI publication boundary' do
 
   it 'tests maintenance PRs and only the allowlisted maintenance tag' do
     triggers = ci.fetch('on') { ci.fetch(true) }
-    expect(triggers.dig('pull_request', 'branches')).to include('release/1.6.4')
-    expect(triggers.dig('push', 'branches')).to eq(['release/1.6.4'])
-    expect(triggers.dig('push', 'tags')).to eq(['v1.6.4'])
+    expect(triggers.dig('pull_request', 'branches')).to include('release/1.6.5')
+    expect(triggers.dig('push', 'branches')).to eq(['release/1.6.5'])
+    expect(triggers.dig('push', 'tags')).to eq(['v1.6.5'])
   end
 
   it 'retains the real credential rotation gate in every booted Rails row' do
@@ -46,8 +46,12 @@ RSpec.describe 'Maintenance CI publication boundary' do
     expect(job.fetch('services').keys).to contain_exactly('postgres', 'mysql')
     expect(job.dig('env', 'WOODS_RUN_MAINTENANCE_SQL_BACKENDS')).to eq('1')
     expect(job.dig('env', 'BUNDLE_GEMFILE')).to eq('gemfiles/console_backends.gemfile')
-    expect(job.fetch('steps').last.fetch('run'))
-      .to eq('bundle exec rspec spec/integration/console_sql_dialects_spec.rb')
+    commands = job.fetch('steps').filter_map { |step| step['run'] }
+    expect(commands).to include('bundle exec rspec spec/integration/console_sql_dialects_spec.rb')
+    %w[WOODS_PG_URL WOODS_MYSQL_URL].each do |url|
+      expect(commands).to include(a_string_including(url, 'WOODS_CONSOLE_TRANSACTION_DB_URL',
+                                                     'spec/console/response_budget_live_spec.rb'))
+    end
   end
 
   it 'builds once and reuses the same immutable artifact in both package rows' do

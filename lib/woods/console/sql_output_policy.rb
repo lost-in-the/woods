@@ -175,18 +175,20 @@ module Woods
       end
 
       def validate_protected_sql_usage!(sql)
-        # This exact wrapper only preserves the inner statement's output
-        # headers. SqlValidator has already checked balanced delimiters.
-        limited = /\ASELECT \* FROM \(\n(.*)\n\) AS _limited LIMIT \d+\z/m.match(sql)
-        if limited
-          SqlValidator.new(dialect: sql_dialect, mysql_modes: mysql_quote_modes).validate!(limited[1])
-          return validate_protected_sql_usage!(limited[1])
-        end
-
         sql_security_views(sql).each { |stripped| validate_protected_sql_view!(stripped) }
       end
 
+      def refuse_sqlite_rowid_references!(stripped)
+        return unless sql_dialect == :sqlite
+        return if redaction_columns.empty? && redacted_kv_columns.empty?
+        return unless %w[rowid _rowid_ oid].any? { |name| sql_identifier_referenced?(stripped, name) }
+
+        raise ValidationError,
+              'Rejected: SQLite rowid aliases cannot preserve protected column identity. Use declared columns.'
+      end
+
       def validate_protected_sql_view!(stripped)
+        refuse_sqlite_rowid_references!(stripped)
         refuse_sql_column_alias_lists!(stripped)
         refuse_composite_sql_projection!(stripped)
         refuse_ambiguous_eav_sql!(stripped)
@@ -217,7 +219,7 @@ module Woods
         cte = /#{list}\s*AS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(/i
         relation = /\A\s*(?:AS\s+)?#{list}/i
         renamed = stripped.match?(cte) || SqlTableScanner.relation_factors(stripped).any? do |factor|
-          sql_relation_alias_tail(factor).match?(relation)
+          sql_relation_alias(factor) && sql_relation_alias_tail(factor).match?(relation)
         end
         return unless renamed
 
@@ -390,16 +392,43 @@ module Woods
       end
 
       def protected_sql_ordinal?(item, expressions)
-        ordinal = /\A\s*\(*\s*([0-9]+)\s*\)*(?:\s|\z)/.match(item)
-        return false unless ordinal && ordinal[1].to_i.positive?
+        position = sql_ordinal_position(item)
+        return false unless position&.positive?
 
-        expression = expressions[ordinal[1].to_i - 1]
+        protected = redaction_columns + redacted_eav_value_columns
+        return true if protected.any? && sql_star_before_position?(expressions, position)
+
+        expression = expressions[position - 1]
         return false unless expression
-        return true if expression.include?('*')
 
-        (redaction_columns + redacted_eav_value_columns).any? do |column|
+        protected.any? do |column|
           sql_identifier_referenced?(expression, column)
         end
+      end
+
+      def sql_star_before_position?(expressions, position)
+        expressions.take(position).any? { |expression| expression.include?('*') }
+      end
+
+      def sql_ordinal_position(item)
+        # SQLite folds nested unary signs and parentheses into integer
+        # positions. Parse only that grammar, without evaluating SQL or Ruby.
+        ordinal = /\A\s*([(+\-\s]*)(0x[0-9a-f_]+|[0-9][0-9_]*)/i.match(item)
+        return unless ordinal
+
+        tail = item[ordinal.end(0)..]
+        ordinal[1].count('(').times do
+          closing = /\A\s*\)/.match(tail)
+          return unless closing
+
+          tail = tail[closing.end(0)..]
+        end
+        # A closing parenthesis can belong to an enclosing SELECT.
+        return unless tail.match?(/\A(?:\s|\)|\z)/)
+
+        number = ordinal[2].delete('_')
+        position = number.to_i(number.match?(/\A0x/i) ? 16 : 10)
+        ordinal[1].count('-').odd? ? -position : position
       end
 
       def sql_relation_names(factor)
@@ -407,11 +436,24 @@ module Woods
         source = /\A\s*(?:ONLY\b\s*\(?\s*)?(#{identifier})(?:\s*\.\s*(#{identifier}))?/i
         match = source.match(factor)
         names = match ? [match[2] || match[1]] : []
-        rest = match ? factor[match.end(0)..].sub(/\A\s*\*/, '') : factor
-        aliases = /(?:\A|\))\s*(?:AS\s+)?(#{identifier})/i
-        names.concat(rest.scan(aliases).flatten)
+        name = sql_relation_alias(factor)
+        names << name if name
 
         names.map { |name| sql_unquote(name) }
+      end
+
+      # Only the token immediately after the source can declare its alias.
+      # JOIN predicates and later parentheses cannot introduce relation names.
+      # Quoted identifiers remain identifiers even when they spell a keyword.
+      def sql_relation_alias(factor)
+        tokens = sql_policy_tokens(sql_relation_alias_tail(factor))
+        index = sql_token_text(tokens, 0) == 'AS' ? 1 : 0
+        name = tokens[index]&.fetch(:text)
+        return unless name&.match?(/\A[A-Za-z_"`\u0080-\u{10ffff}]/u)
+        return if %w[ON USING WHERE JOIN STRAIGHT_JOIN INNER OUTER LEFT RIGHT FULL CROSS NATURAL
+                     GROUP HAVING ORDER LIMIT OFFSET UNION INTERSECT EXCEPT FOR].include?(name.upcase)
+
+        name
       end
 
       def unsafe_protected_sql_column(referenced, expressions, selected, tail, stripped)
@@ -494,8 +536,13 @@ module Woods
       end
 
       def validate_sql_result_types!(result)
+        protected_columns = redaction_columns + redacted_kv_columns
+        return if protected_columns.empty?
+        if sql_dialect == :sqlite
+          return SqlRowLimit.validate_headers!(result.columns,
+                                               protected_columns: protected_columns)
+        end
         return unless sql_dialect == :postgres
-        return if redaction_columns.empty? && redacted_kv_columns.empty?
 
         return if recognized_sql_result_types?(result)
 

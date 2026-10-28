@@ -2,10 +2,10 @@ name: CI
 
 on:
   pull_request:
-    branches: [main, 'release/1.6.4']
+    branches: [main, 'release/1.6.5']
   push:
-    branches: ['release/1.6.4']
-    tags: ['v1.6.4']
+    branches: ['release/1.6.5']
+    tags: ['v1.6.5']
 
 # Least-privilege default: CI only needs to read the checkout.
 # Per-job blocks can opt into stronger scopes if they ever need to.
@@ -71,11 +71,20 @@ jobs:
       - name: Run booted-app extraction
         run: bundle exec rspec spec/integration/booted_extraction_spec.rb
 
+      - name: Run Console isolation and response budgets on SQLite
+        env:
+          WOODS_RUN_LIVE_BACKENDS: '1'
+          WOODS_CONSOLE_EXPECT_ADAPTER: SQLite
+        run: bundle exec rspec spec/console/transaction_isolation_spec.rb spec/console/response_budget_live_spec.rb
+
       - name: Run encrypted Console credential rotation
         run: bundle exec rspec spec/integration/console_credential_rotation_spec.rb
 
       - name: Run Console SQL policy
         run: bundle exec rspec spec/integration/console_sqlite_policy_spec.rb
+
+      - name: Run Console maintenance policy regressions
+        run: bundle exec rspec spec/integration/console_sqlite_maintenance_spec.rb
 
       - name: Run Console resolved relation policy
         run: bundle exec rspec spec/integration/console_resolved_relation_policy_spec.rb
@@ -236,6 +245,7 @@ jobs:
     env:
       BUNDLE_GEMFILE: gemfiles/console_backends.gemfile
       WOODS_RUN_MAINTENANCE_SQL_BACKENDS: '1'
+      WOODS_RUN_LIVE_BACKENDS: '1'
       WOODS_PG_URL: postgres://postgres:woods@localhost:5432/woods_test
       WOODS_MYSQL_URL: mysql2://root:woods@127.0.0.1:3306/woods_test
     steps:
@@ -247,3 +257,16 @@ jobs:
           bundler-cache: true
       - name: Exercise real Console output and dialect policies
         run: bundle exec rspec spec/integration/console_sql_dialects_spec.rb
+
+      - name: Run Console isolation and response budgets on PostgreSQL
+        env:
+          WOODS_CONSOLE_EXPECT_ADAPTER: PostgreSQL
+        run: |
+          WOODS_CONSOLE_TRANSACTION_DB_URL="$WOODS_PG_URL" WOODS_CONSOLE_BUDGET_DB_URL="$WOODS_PG_URL" \
+            bundle exec rspec spec/console/transaction_isolation_spec.rb spec/console/response_budget_live_spec.rb
+      - name: Run Console isolation and response budgets on MySQL
+        env:
+          WOODS_CONSOLE_EXPECT_ADAPTER: Mysql2
+        run: |
+          WOODS_CONSOLE_TRANSACTION_DB_URL="$WOODS_MYSQL_URL" WOODS_CONSOLE_BUDGET_DB_URL="$WOODS_MYSQL_URL" \
+            bundle exec rspec spec/console/transaction_isolation_spec.rb spec/console/response_budget_live_spec.rb

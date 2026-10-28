@@ -289,3 +289,11 @@ proxies. Verify both preflight and bearer-authenticated dispatch against the
 [HTTP compatibility guide](https://github.com/lost-in-the/woods/blob/main/docs/MCP_HTTP_TRANSPORT.md#origin-configuration-compatibility)
 at the installed revision; configured non-loopback Hosts are passed to the SDK
 in supporting patches.
+
+## Unreleased Console row-cap follow-up
+
+Only on a reviewed revision containing this change: SQL reports `limit` and
+`truncated`, preserves duplicate output column names, and accepts literal outer
+row-count clauses. Use the installed Console guide for supported forms; do not
+infer availability from the plugin version. EXPLAIN ignores an otherwise valid
+row limit and remains bounded by bytes. Never relax redaction to recover omitted data.

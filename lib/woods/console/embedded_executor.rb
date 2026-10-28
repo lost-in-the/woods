@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 require 'timeout'
+require_relative 'diagnostic_sanitizer'
+require_relative 'response_budget'
+require_relative 'sql_row_limit'
 
 require_relative 'audit_logger'
 require_relative 'bridge_protocol'
@@ -75,7 +78,9 @@ module Woods
       #   refusal as before.
       def initialize(model_validator:, safe_context:, connection: nil, read_tools_enabled: false, # rubocop:disable Metrics/ParameterLists
                      table_gate: nil, eval_guard: nil, confirmation: nil, audit_logger: nil,
-                     unsafe_eval_enabled: false, redaction_context: nil)
+                     unsafe_eval_enabled: false, redaction_context: nil, error_log_scanner: nil)
+        @response_budget = ResponseBudget.new
+        @diagnostics = DiagnosticSanitizer.new(scanner: error_log_scanner)
         @model_validator = model_validator
         @safe_context = safe_context
         @redaction_context = redaction_context || safe_context
@@ -192,7 +197,8 @@ module Woods
         return unless defined?(Rails) && Rails.respond_to?(:logger) && Rails.logger
 
         Rails.logger.warn(
-          "[Woods::Console] execution error: #{error.class}: #{error.message}"
+          "[Woods::Console] execution error: #{@diagnostics.text(error.class.name)}: " \
+          "#{@diagnostics.text(error.message)}"
         )
       rescue StandardError
         # Never let logging break the request path.
@@ -677,24 +683,43 @@ module Woods
       #
       # @param params [Hash] Must contain 'sql'; optional 'limit'
       # @return [Hash] Columns and rows
-      def handle_sql(params)
+      def handle_sql(params) # rubocop:disable Metrics/CyclomaticComplexity
         sql = params['sql']
         raise ValidationError, 'Missing required parameter: sql' unless sql
 
-        raise ValidationError, 'Rejected: console_sql requires a recognized database adapter family.' unless sql_dialect
-
-        require_relative 'sql_validator'
+        require_sql_dialect!
         validate_sql_policy!(sql)
 
-        limit = params['limit'] ? [params['limit'].to_i, MAX_SQL_LIMIT].min : nil
-        query_sql = limit ? "SELECT * FROM (\n#{sql}\n) AS _limited LIMIT #{limit}" : sql
+        cap = SqlRowLimit.new(sql, limit: params['limit'] || @response_budget.sql_default_limit,
+                                   dialect: sql_dialect, mysql_modes: mysql_quote_modes)
+        limit = explain_statement?(sql) ? nil : (params['limit'] || @response_budget.sql_default_limit)
+        query_sql = limit ? cap.statement : sql
         validate_sql_policy!(query_sql) if limit
         result = active_connection.select_all(query_sql)
         validate_sql_result_types!(result)
 
-        { 'columns' => result.columns, 'rows' => result.rows, 'count' => result.rows.size }
+        limited_sql_result(result, limit)
       rescue SqlValidationError => e
         raise ValidationError, e.message
+      end
+
+      def limited_sql_result(result, limit)
+        rows = limit ? result.rows.first(limit) : result.rows
+        output = { 'columns' => result.columns, 'rows' => rows, 'count' => rows.size,
+                   'row_limit_applied' => !limit.nil? }
+        output.merge!('limit' => limit, 'truncated' => result.rows.size > limit) if limit
+        output
+      end
+
+      def explain_statement?(sql)
+        sql.strip.match?(/\AEXPLAIN\b/i)
+      end
+
+      def require_sql_dialect!
+        return if sql_dialect
+
+        raise ValidationError, 'Rejected: console_sql requires a recognized database adapter family; ' \
+                               'use a structured Console tool.'
       end
 
       def validate_sql_policy!(sql)

@@ -25,6 +25,7 @@ module Woods
     #   # => "SELECT '' FROM t"
     #
     module SqlNoiseStripper # rubocop:disable Metrics/ModuleLength
+      class UnterminatedComment < StandardError; end
       # Strips SQL line comments (`-- ...`) and block comments (`/* ... */`).
       # Line comments are stripped to (but not including) the newline so that
       # newline-separated statement structure is preserved for callers that
@@ -120,7 +121,8 @@ module Woods
       # @return [String] a new string with comments removed and every string
       #   literal replaced by `''`
       # @raise [ArgumentError] if an unsupported dialect is provided
-      def self.strip_noise(sql, dialect: :postgres, ansi_quotes: false, no_backslash_escapes: false) # rubocop:disable Metrics/MethodLength,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity,Metrics/AbcSize
+      def self.strip_noise(sql, dialect: :postgres, ansi_quotes: false, no_backslash_escapes: false, # rubocop:disable Metrics/ParameterLists
+                           preserve_length: false, strict_comments: false) # rubocop:disable Metrics/MethodLength,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity,Metrics/AbcSize
         unless SUPPORTED_DIALECTS.include?(dialect)
           raise ArgumentError, "Unknown dialect #{dialect.inspect}. Supported: #{SUPPORTED_DIALECTS.inspect}"
         end
@@ -132,6 +134,8 @@ module Woods
 
         while i < len
           ch = sql[i]
+          source_start = i
+          output_start = out.length
 
           if ch == "'"
             close = single_quote_end(
@@ -187,6 +191,8 @@ module Woods
             i = nl || len
           elsif sql[i, 3] == '/*!' || sql[i, 4] == '/*M!'
             close = block_comment_end(sql, i, nested: dialect == :postgres)
+            raise UnterminatedComment if strict_comments && !close
+
             if close
               comment = sql[i...close]
               yield comment if block_given?
@@ -201,6 +207,8 @@ module Woods
             end
           elsif ch == '/' && sql[i + 1] == '*'
             close = block_comment_end(sql, i, nested: dialect == :postgres)
+            raise UnterminatedComment if strict_comments && !close
+
             if close
               # Preserve a newline in place of the removed comment, mirroring
               # line comments (see class docs): callers that check for
@@ -219,6 +227,12 @@ module Woods
           else
             out << ch
             i += 1
+          end
+          # Rewriting consumers need character offsets into the original SQL.
+          # Keep all syntax visible as before; pad only stripped spans.
+          if preserve_length
+            removed = (i - source_start) - (out.length - output_start)
+            out << (' ' * removed) if removed.positive?
           end
         end
 

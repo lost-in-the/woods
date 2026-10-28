@@ -75,3 +75,8 @@ If extraction output leaks, what can an attacker do with it?
 | Console MCP Server exposed (dev/staging) | Read-only database access through a rolled-back transaction, bounded by TableGate + Redactor + SqlValidator | Write access (rolled back), full credentials (redacted), blocked tables |
 
 **Mitigation.** Treat `tmp/woods/` as source-equivalent — keep it out of world-readable directories and public container images. Rotate `WOODS_MCP_HTTP_TOKEN` on compromise. Keep `console_mcp_enabled = false` in production regardless of environment, since the console layers are defense-in-depth and not primary controls.
+
+
+### Unreleased Console maintenance protections
+
+Console reads use an independent rollback boundary on their leased connection. Woods-owned diagnostics are bounded and credential-scanned; host/database logging requires separate protection. Credential refresh retains the current and immediately preceding sets, advancing only on changed snapshots; restart resets that window. Response byte limits bound emitted results, not driver allocation or application serializers. See [the Console guide](docs/CONSOLE_MCP_SETUP.md#unreleased-maintenance-controls).
