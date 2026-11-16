@@ -3,6 +3,7 @@
 require 'spec_helper'
 require 'woods/storage/vector_store'
 require 'woods/storage/pgvector'
+require 'timeout'
 
 RSpec.describe Woods::Storage::VectorStore::Pgvector do
   let(:connection) { instance_double('ActiveRecord::ConnectionAdapters::AbstractAdapter') }
@@ -348,6 +349,67 @@ RSpec.describe Woods::Storage::VectorStore::Pgvector do
 
       connection.release!
       expect([first.join(5)&.value, second.join(5)&.value]).to eq(%w[Alpha Beta])
+    end
+  end
+
+  # The connection is the host's: whatever left a call, Woods re-raises and
+  # never reconnects it.
+  describe 'a statement that did not return normally' do
+    let(:connection) do
+      Class.new do
+        attr_reader :reconnects, :entered
+
+        def initialize
+          @reconnects = 0
+          @entered = Queue.new
+        end
+
+        def quote(value) = "'#{value}'"
+        def reconnect! = @reconnects += 1
+        def transaction = yield
+
+        def execute(sql)
+          @entered << sql
+          sleep if sql.include?('[1.0,0.0,0.0]')
+          raise ArgumentError, 'statement failed' if sql.include?('[0.0,0.0,1.0]') || sql.include?('EXTENSION')
+
+          [{ 'id' => 'Beta', 'distance' => 0.0, 'metadata' => '{}' }]
+        end
+      end.new
+    end
+
+    def held_search = store.search([1.0, 0.0, 0.0], limit: 1)
+
+    def killed_search
+      store
+      caller = Thread.new { held_search }
+      connection.entered.pop
+      caller.kill
+      expect(caller.join(5)).not_to be_nil
+    end
+
+    def interrupted_search
+      store
+      caller = Thread.new do
+        held_search
+      rescue Interrupt => e
+        e
+      end
+      connection.entered.pop
+      caller.raise(Interrupt)
+      expect(caller.join(5)&.value).to be_a(Interrupt)
+    end
+
+    context 'on a connection the host passed in' do
+      it 'never reconnects it, whatever left the call' do
+        expect { Timeout.timeout(0.2) { held_search } }.to raise_error(Timeout::Error)
+        killed_search
+        interrupted_search
+        expect { store.search([0.0, 0.0, 1.0], limit: 1) }.to raise_error(ArgumentError, 'statement failed')
+        expect { store.ensure_schema! }.to raise_error(ArgumentError, 'statement failed')
+
+        expect(connection.reconnects).to eq(0)
+      end
     end
   end
 end

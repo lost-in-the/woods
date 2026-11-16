@@ -31,6 +31,10 @@ module Woods
         # a transaction block included, runs under one reentrant lock. Code
         # outside Woods that uses the same connection from another thread is
         # not covered.
+        #
+        # The connection is the host's, so a failed call is re-raised and the
+        # connection is never reconnected: `reconnect!` would discard the
+        # host's open transaction.
         class ExclusiveConnection
           # @param connection [Object] an ActiveRecord connection or a compatible object
           def initialize(connection)

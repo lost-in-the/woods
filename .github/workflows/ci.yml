@@ -77,6 +77,8 @@ jobs:
           WOODS_CONSOLE_EXPECT_ADAPTER: SQLite
         run: bundle exec rspec spec/console/transaction_isolation_spec.rb spec/console/response_budget_live_spec.rb
 
+      - name: pgvector store on a real ActiveRecord connection
+        run: bundle exec rspec spec/integration/pgvector_host_connection_spec.rb
       - name: Run encrypted Console credential rotation
         run: bundle exec rspec spec/integration/console_credential_rotation_spec.rb
 

@@ -27,7 +27,7 @@ module Woods
         include Interface
         include Embedding::Provider::ConnectionOwnership
 
-        private :with_http_client
+        private :with_http_client, :discard_http_client
 
         # URL schemes allowed for the Qdrant endpoint. `file://`, `gopher://`,
         # and anything else would let a misconfigured or attacker-controlled
@@ -84,7 +84,11 @@ module Woods
         #   by default to block the common SSRF footgun. Set to true when the
         #   operator intentionally runs Qdrant on `localhost:6333` or inside
         #   a private network.
-        def initialize(url:, collection:, api_key: nil, dimensions: nil, allow_private_hosts: false)
+        # @param connection_wait_timeout [Numeric, nil] seconds a caller waits
+        #   for another caller's request on the shared connection (default 30)
+        def initialize(url:, collection:, api_key: nil, dimensions: nil, allow_private_hosts: false, # rubocop:disable Metrics/ParameterLists
+                       connection_wait_timeout: nil)
+          @connection_wait_timeout = validated_connection_wait_timeout(connection_wait_timeout)
           @uri = self.class.validate_url!(url, allow_private_hosts: allow_private_hosts)
           @url = url
           @collection = collection
@@ -355,7 +359,7 @@ module Woods
             JSON.parse(response.body)
           rescue Errno::ECONNRESET, Net::OpenTimeout, IOError
             # Connection dropped — reset and retry once
-            @http_client = nil
+            close_http_client
             response = http_client.request(req)
             unless response.is_a?(Net::HTTPSuccess)
               raise Woods::Error, "Qdrant API error: #{response.code} #{truncate_response_body(response.body)}"
@@ -363,6 +367,12 @@ module Woods
 
             JSON.parse(response.body)
           end
+        end
+
+        def connection_busy_error(held_for)
+          Embedding::Provider::ConnectionBusy.new(
+            "Qdrant store busy: another request has held its connection for #{held_for.round} s", held_for: held_for
+          )
         end
 
         # Return a reusable, started HTTP client for the Qdrant server.

@@ -161,6 +161,9 @@ module Woods
         opts[:host] = stored.embedding_provider[:host] if stored.embedding_provider[:host]
         opts[:num_ctx] = stored.embedding_provider[:num_ctx] if stored.embedding_provider[:num_ctx]
         opts[:read_timeout] = stored.embedding_provider[:read_timeout] if stored.embedding_provider[:read_timeout]
+        if stored.embedding_provider[:connection_wait_timeout]
+          opts[:connection_wait_timeout] = stored.embedding_provider[:connection_wait_timeout]
+        end
         opts[:dimension] = stored.embedding_provider[:dimension] if stored.embedding_provider[:dimension]&.positive?
 
         # OpenAI needs an api_key to construct. `woods.json` deliberately

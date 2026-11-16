@@ -8,6 +8,7 @@ require 'woods/index_artifact'
 require 'woods/resolved_config'
 require 'woods/mcp/errors'
 require 'woods/mcp/config_resolver'
+require 'woods/builder'
 
 RSpec.describe Woods::MCP::ConfigResolver do
   let(:blank_config) do
@@ -106,6 +107,21 @@ RSpec.describe Woods::MCP::ConfigResolver do
           config, = described_class.resolve(blank_config, artifact: artifact)
           expect(config.embedding_options[:host]).to eq('http://localhost:11434')
           expect(config.embedding_options[:model]).to eq('nomic-embed-text')
+        end
+      end
+
+      it 'restores a recorded connection_wait_timeout into the provider it builds' do
+        host = Woods::Configuration.new
+        host.embedding_provider = :ollama
+        host.embedding_options = { host: 'http://localhost:11434', model: 'nomic-embed-text', dimension: 768,
+                                   read_timeout: 30, connection_wait_timeout: 45 }
+        Dir.mktmpdir do |dir|
+          write_woods_json(dir, Woods::ResolvedConfig.from_configuration(host).to_snapshot_json)
+          config, = described_class.resolve(blank_config, artifact: Woods::IndexArtifact.new(dir))
+          provider = Woods::Builder.new(config).build_embedding_provider
+
+          expect(provider.connection_wait_timeout).to eq(45)
+          expect(provider.instance_variable_get(:@read_timeout)).to eq(30)
         end
       end
 

@@ -35,9 +35,12 @@ module Woods
 
         # @param api_key [String] OpenAI API key
         # @param model [String] OpenAI embedding model name (default: text-embedding-3-small)
-        def initialize(api_key:, model: DEFAULT_MODEL)
+        # @param connection_wait_timeout [Numeric, nil] seconds a caller waits for another
+        #   caller's request on the shared connection (default 30)
+        def initialize(api_key:, model: DEFAULT_MODEL, connection_wait_timeout: nil)
           @api_key = api_key
           @model = model
+          @connection_wait_timeout = validated_connection_wait_timeout(connection_wait_timeout)
         end
 
         # Embed a single text string.
@@ -134,7 +137,7 @@ module Woods
             JSON.parse(response.body)
           rescue Errno::ECONNRESET, Net::OpenTimeout, IOError
             # Connection dropped — reset and retry once
-            @http_client = nil
+            close_http_client
             response = http_client.request(request)
             unless response.is_a?(Net::HTTPSuccess)
               raise Woods::Error, "OpenAI API error: #{response.code} #{truncate_response_body(response.body)}"
