@@ -322,7 +322,10 @@ Grouped by layer. Each bullet is one claim; the linked file is the source of tru
 
 ### MCP servers
 
-- Tool dispatch uses a `Mutex`. Do not call tool handlers from multiple threads outside the server's dispatch.
+- No request-wide lock serializes tool calls.
+  `woods-mcp-http` runs handlers concurrently on its Rack server's request threads; stdio handles one at a time.
+  What handlers share must be thread-safe on its own: reader, retriever, embedding provider, store connections.
+  `@pipeline_mutex` guards only pipeline bookkeeping.
 - The Index Server defaults to **pattern-only mode** when no `woods.json` is present and no provider is configured (#138). Default semantic `codebase_retrieve` needs a provider; explicit `WOODS_RETRIEVAL_MODE=lexical` instead loads the published extraction units without provider resolution or vector artifacts (#404). Lexical mode requires a valid extraction index and never activates as a hidden fallback. `WOODS_REQUIRE_INDEX=1` restores fail-closed semantic boot. `WOODS_ALLOW_AUTODETECT` is a back-compat no-op. See `ConfigResolver.resolve_without_artifact` and `PublishedLexicalRetriever`.
 - Every payload reader resolves through `Generation#payload_dir`. A flat (pre-2.0) index resolves to the root; never read `manifest.json` from the root directly.
 - Both servers are `MCP::Server` instances from the `mcp` gem (`>= 1.2, < 2.0`). Woods writes no protocol code.

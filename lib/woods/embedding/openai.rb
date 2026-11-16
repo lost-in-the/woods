@@ -214,34 +214,42 @@ module Woods
         # @return [Hash] parsed JSON response
         # @raise [Woods::Error] if the API returns a non-success status
         def post_request(body)
+          request = embeddings_request(body)
+          with_http_client do
+            response = http_client.request(request)
+
+            raise request_error(response) unless response.is_a?(Net::HTTPSuccess)
+
+            JSON.parse(response.body)
+          rescue Errno::ECONNRESET, Net::OpenTimeout, Net::ReadTimeout, IOError
+            # Connection dropped — reset and retry once. A second transport
+            # failure is wrapped (mirroring Ollama) rather than left to escape
+            # as a raw Errno, so callers rescuing Woods::Error see a typed,
+            # context-bearing failure.
+            #
+            # Net::ReadTimeout descends from Timeout::Error, not IOError, so it
+            # needs naming explicitly or a stalled response escapes both the
+            # retry and the typing (STO-15).
+            discard_http_client
+            begin
+              response = http_client.request(request)
+            rescue StandardError => retry_error
+              raise RequestError, "OpenAI API error (retry failed): #{retry_error.message}"
+            end
+            raise request_error(response) unless response.is_a?(Net::HTTPSuccess)
+
+            JSON.parse(response.body)
+          end
+        end
+
+        # @param body [Hash] request body
+        # @return [Net::HTTP::Post]
+        def embeddings_request(body)
           request = Net::HTTP::Post.new(ENDPOINT.path)
           request['Content-Type'] = 'application/json'
           request['Authorization'] = "Bearer #{@api_key}"
           request.body = body.to_json
-
-          response = http_client.request(request)
-
-          raise request_error(response) unless response.is_a?(Net::HTTPSuccess)
-
-          JSON.parse(response.body)
-        rescue Errno::ECONNRESET, Net::OpenTimeout, Net::ReadTimeout, IOError
-          # Connection dropped — reset and retry once. A second transport
-          # failure is wrapped (mirroring Ollama) rather than left to escape
-          # as a raw Errno, so callers rescuing Woods::Error see a typed,
-          # context-bearing failure.
-          #
-          # Net::ReadTimeout descends from Timeout::Error, not IOError, so it
-          # needs naming explicitly or a stalled response escapes both the
-          # retry and the typing (STO-15).
-          discard_http_client
-          begin
-            response = http_client.request(request)
-          rescue StandardError => retry_error
-            raise RequestError, "OpenAI API error (retry failed): #{retry_error.message}"
-          end
-          raise request_error(response) unless response.is_a?(Net::HTTPSuccess)
-
-          JSON.parse(response.body)
+          request
         end
 
         # Build a {RequestError} from a non-success OpenAI response,
@@ -262,18 +270,19 @@ module Woods
         # Return a reusable, started HTTP client for the OpenAI API.
         # Calling http.start opens a persistent TCP connection so
         # keep_alive_timeout actually takes effect across requests.
+        # Callers hold {#with_http_client}.
         #
         # @return [Net::HTTP]
         def http_client
-          return @http_client if @http_client&.started?
-
-          http = Net::HTTP.new(ENDPOINT.host, ENDPOINT.port)
-          http.use_ssl = true
-          http.open_timeout = 10
-          http.read_timeout = 30
-          http.keep_alive_timeout = 30
-          http.start
-          @http_client = http
+          owned_http_client do
+            http = Net::HTTP.new(ENDPOINT.host, ENDPOINT.port)
+            http.use_ssl = true
+            http.open_timeout = 10
+            http.read_timeout = 30
+            http.keep_alive_timeout = 30
+            http.start
+            http
+          end
         end
       end
     end
