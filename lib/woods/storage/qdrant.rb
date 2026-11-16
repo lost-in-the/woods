@@ -8,6 +8,7 @@ require 'socket'
 require 'uri'
 require_relative '../diagnostic_redaction'
 require_relative 'vector_store'
+require_relative '../embedding/provider'
 require_relative '../util/host_guard'
 require_relative '../util/uuid5'
 
@@ -32,6 +33,9 @@ module Woods
       #
       class Qdrant # rubocop:disable Metrics/ClassLength
         include Interface
+        include Embedding::Provider::DiscardableClient
+
+        private :with_http_client, :discard_http_client
 
         class RequestError < Woods::Error
           attr_reader :http_status, :retry_after
@@ -616,7 +620,7 @@ module Woods
           req = build_request(method, path, body)
           attempt = 0
 
-          begin
+          with_http_client do
             attempt += 1
             response = http_client.request(req)
             parse_response(response, path)
@@ -683,34 +687,19 @@ module Woods
         # Return a reusable, started HTTP client for the Qdrant server.
         # Calling http.start opens a persistent TCP connection so
         # keep_alive_timeout actually takes effect across requests.
+        # Callers hold {#with_http_client}.
         #
         # @return [Net::HTTP]
         def http_client
-          return @http_client if @http_client&.started?
-
-          http = Net::HTTP.new(@uri.hostname, @uri.port)
-          http.use_ssl = @uri.scheme == 'https'
-          http.open_timeout = 10
-          http.read_timeout = 30
-          http.keep_alive_timeout = 30
-          http.start
-          @http_client = http
-        end
-
-        # Close a persistent connection before dropping the reference. Nil-ing
-        # {#http_client} alone abandons the open socket — the descriptor stays
-        # allocated until GC finalizes the object — so finish it first. Finish
-        # raises IOError on a session that was never started, and a connection
-        # that died mid-request can refuse to close cleanly; the rescue keeps
-        # the discard best-effort and only guarantees the reference is dropped.
-        #
-        # @return [void]
-        def discard_http_client
-          @http_client&.finish
-        rescue StandardError
-          nil
-        ensure
-          @http_client = nil
+          owned_http_client do
+            http = Net::HTTP.new(@uri.hostname, @uri.port)
+            http.use_ssl = @uri.scheme == 'https'
+            http.open_timeout = 10
+            http.read_timeout = 30
+            http.keep_alive_timeout = 30
+            http.start
+            http
+          end
         end
 
         # Build an HTTP request with headers and body.

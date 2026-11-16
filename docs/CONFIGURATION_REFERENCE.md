@@ -215,6 +215,11 @@ Anything responding to `#embed` and `#embed_batch` can be assigned directly, it 
 config.embedding_provider = MyCompany::CustomEmbedder.new(endpoint: internal_url)
 ```
 
+An injected provider, like an injected store, must be thread-safe.
+`woods-mcp-http` runs tool calls on its Rack server's request threads, and they share one provider instance.
+A provider that keeps one connection must give each request and its response exclusive use of it.
+The built-in Ollama, OpenAI and Qdrant adapters hold a per-instance lock across each exchange.
+
 Included in Woods 2.1: snapshots capture the effective settings of injected
 Ollama, OpenAI, and Fake instances, including through Woods' retry and embedding
 cache wrappers. An injected instance takes precedence over unused

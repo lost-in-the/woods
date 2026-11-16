@@ -2,6 +2,7 @@
 
 require 'net/http'
 require 'json'
+require 'monitor'
 require_relative 'vector_configuration'
 require_relative 'input_budget'
 
@@ -22,6 +23,12 @@ module Woods
       # Defines the contract for embedding text into vector representations.
       # Implementations must provide single-text embedding, batch embedding,
       # dimension reporting, and model identification.
+      #
+      # Implementations must be thread-safe. `woods-mcp-http` runs tool calls
+      # on its Rack server's request threads, and every call shares the one
+      # provider instance the server was built with. The built-in adapters
+      # give each request and its response exclusive use of their connection
+      # ({DiscardableClient}); a host-injected provider must do the same.
       module Interface
         # Embed a single text string into a vector.
         #
@@ -68,25 +75,76 @@ module Woods
         end
       end
 
-      # Shared connection hygiene for adapters that hold one persistent
-      # Net::HTTP client in +@http_client+. Closing a connection before
-      # dropping the reference keeps the descriptor from lingering until GC.
+      # Ownership of the one persistent Net::HTTP client an adapter keeps in
+      # +@http_client+.
+      #
+      # A request and its response on that connection belong to one caller.
+      # Net::HTTP reads whatever response arrives next, so two threads inside
+      # the same client at once can each read the other's response.
+      # {#with_http_client} holds the adapter's lock across the whole
+      # exchange: creating the client, the request, the response read, a
+      # discard and the one retry. {#owned_http_client} refuses to hand the
+      # client out without that lock.
+      #
+      # The client also belongs to the process that opened it. After a fork
+      # the child drops the inherited reference and opens its own connection;
+      # it never writes to, reads from or finishes the parent's socket.
       module DiscardableClient
+        # Guards the lazy creation of each instance's lock, so two first
+        # callers cannot each create a different one.
+        LOCK_CREATION = Mutex.new
+        private_constant :LOCK_CREATION
+
+        # Run one exchange with exclusive use of this adapter's connection.
+        # Reentrant, so {#discard_http_client} can take the same lock.
+        #
+        # @yield the request, response read and any discard or retry
+        # @return [Object] the block's result
+        def with_http_client(&block)
+          http_client_lock.synchronize(&block)
+        end
+
         # Close the persistent connection before dropping the reference.
         # Nil-ing +@http_client+ alone abandons the open socket — the
         # descriptor stays allocated until GC finalizes the object — so
         # finish it first. Finish raises IOError on a session that was never
         # started, and a connection that died mid-request can refuse to close
         # cleanly; the rescue keeps the discard best-effort and only
-        # guarantees the reference is dropped.
+        # guarantees the reference is dropped. A client inherited across a
+        # fork is dropped without finishing it: the socket is the parent's.
         #
         # @return [void]
         def discard_http_client
-          @http_client&.finish
-        rescue StandardError
-          nil
-        ensure
-          @http_client = nil
+          with_http_client do
+            @http_client&.finish if @http_client_pid == Process.pid
+          rescue StandardError
+            nil
+          ensure
+            @http_client = nil
+          end
+        end
+
+        private
+
+        # The memoized, started client, built by the block when there is none
+        # this process opened.
+        #
+        # @yieldreturn [Net::HTTP] a started client
+        # @return [Net::HTTP]
+        # @raise [ThreadError] when the caller does not hold {#with_http_client}
+        def owned_http_client
+          raise ThreadError, 'the HTTP client is used only inside with_http_client' unless http_client_lock.mon_owned?
+
+          @http_client = nil unless @http_client_pid == Process.pid
+          return @http_client if @http_client&.started?
+
+          client = yield
+          @http_client_pid = Process.pid
+          @http_client = client
+        end
+
+        def http_client_lock
+          @http_client_lock || LOCK_CREATION.synchronize { @http_client_lock ||= Monitor.new }
         end
       end
 
@@ -395,22 +453,24 @@ module Woods
         def post_request(body)
           request = Net::HTTP::Post.new(@uri.path, 'Content-Type' => 'application/json')
           request.body = body.to_json
-          response = http_client.request(request)
-
-          raise request_error(response) unless response.is_a?(Net::HTTPSuccess)
-
-          JSON.parse(response.body)
-        rescue Errno::ECONNRESET, Net::OpenTimeout, Net::ReadTimeout, IOError
-          # Connection dropped — reset and retry once
-          discard_http_client
-          begin
+          with_http_client do
             response = http_client.request(request)
-          rescue StandardError => retry_error
-            raise Woods::Error, "Ollama API error (retry failed): #{retry_error.message}"
-          end
-          raise request_error(response) unless response.is_a?(Net::HTTPSuccess)
 
-          JSON.parse(response.body)
+            raise request_error(response) unless response.is_a?(Net::HTTPSuccess)
+
+            JSON.parse(response.body)
+          rescue Errno::ECONNRESET, Net::OpenTimeout, Net::ReadTimeout, IOError
+            # Connection dropped — reset and retry once
+            discard_http_client
+            begin
+              response = http_client.request(request)
+            rescue StandardError => retry_error
+              raise Woods::Error, "Ollama API error (retry failed): #{retry_error.message}"
+            end
+            raise request_error(response) unless response.is_a?(Net::HTTPSuccess)
+
+            JSON.parse(response.body)
+          end
         end
 
         # Build a {RequestError} from a non-success Ollama response,
@@ -429,18 +489,19 @@ module Woods
         end
 
         # Return a reusable, started HTTP client for the Ollama API.
+        # Callers hold {#with_http_client}.
         #
         # @return [Net::HTTP]
         def http_client
-          return @http_client if @http_client&.started?
-
-          http = Net::HTTP.new(@uri.hostname, @uri.port)
-          http.use_ssl = @uri.scheme == 'https'
-          http.open_timeout = 10
-          http.read_timeout = @read_timeout
-          http.keep_alive_timeout = 30
-          http.start
-          @http_client = http
+          owned_http_client do
+            http = Net::HTTP.new(@uri.hostname, @uri.port)
+            http.use_ssl = @uri.scheme == 'https'
+            http.open_timeout = 10
+            http.read_timeout = @read_timeout
+            http.keep_alive_timeout = 30
+            http.start
+            http
+          end
         end
       end
     end

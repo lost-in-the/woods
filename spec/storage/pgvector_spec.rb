@@ -573,4 +573,42 @@ RSpec.describe Woods::Storage::VectorStore::Pgvector do
       expect(quoted_calls).to include('model')
     end
   end
+
+  # A statement and its result on the one shared connection belong to one
+  # caller. A real PG connection shared by two threads hangs or hands one
+  # caller the other's rows; this connection holds the first statement open
+  # and records whether a second one enters while it is.
+  describe 'searches from several threads' do
+    let(:connection) do
+      Class.new do
+        attr_reader :entered
+
+        def initialize
+          @entered = Queue.new
+          @release = Queue.new
+        end
+
+        def release! = @release << true
+        def quote(value) = "'#{value}'"
+
+        def execute(sql)
+          @entered << sql
+          @release.pop if sql.include?('[1.0,0.0,0.0]')
+          [{ 'id' => sql.include?('[1.0,0.0,0.0]') ? 'Alpha' : 'Beta', 'distance' => 0.0, 'metadata' => '{}' }]
+        end
+      end.new
+    end
+
+    it 'keeps a second statement off the connection until the first has its result' do
+      first = Thread.new { store.search([1.0, 0.0, 0.0], limit: 1).first.id }
+      connection.entered.pop
+      second = Thread.new { store.search([0.0, 1.0, 0.0], limit: 1).first.id }
+
+      expect(second.join(0.3)).to be_nil
+      expect(connection.entered).to be_empty
+
+      connection.release!
+      expect([first.join(5)&.value, second.join(5)&.value]).to eq(%w[Alpha Beta])
+    end
+  end
 end

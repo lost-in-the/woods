@@ -17,6 +17,11 @@ module Woods
     #
     module VectorStore
       # Interface that all vector store adapters must implement.
+      #
+      # Implementations must be thread-safe: `woods-mcp-http` searches one
+      # store instance from several request threads at once. An adapter that
+      # holds one connection must give each request and its response
+      # exclusive use of it, as the Qdrant adapter does.
       module Interface
         DEFAULT_ID_FILTER_BATCH_SIZE = 100
 
