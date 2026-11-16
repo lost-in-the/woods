@@ -2,6 +2,7 @@
 
 require 'net/http'
 require 'json'
+require 'monitor'
 
 module Woods
   module Embedding
@@ -15,6 +16,12 @@ module Woods
       # Defines the contract for embedding text into vector representations.
       # Implementations must provide single-text embedding, batch embedding,
       # dimension reporting, and model identification.
+      #
+      # Implementations must be thread-safe. `woods-mcp-http` runs tool calls
+      # on its Rack server's request threads, and every call shares the one
+      # provider instance the server was built with. The built-in adapters
+      # give each request and its response exclusive use of their connection
+      # ({ConnectionOwnership}); a host-injected provider must do the same.
       module Interface
         # Embed a single text string into a vector.
         #
@@ -61,6 +68,58 @@ module Woods
         end
       end
 
+      # Ownership of the one persistent Net::HTTP client an adapter keeps in
+      # +@http_client+.
+      #
+      # A request and its response on that connection belong to one caller.
+      # Net::HTTP reads whatever response arrives next, so two threads inside
+      # the same client at once can each read the other's response.
+      # {#with_http_client} holds the adapter's lock across the whole
+      # exchange: creating the client, the request, the response read, and
+      # the one reconnect and retry. {#owned_http_client} refuses to hand the
+      # client out without that lock.
+      #
+      # The client also belongs to the process that opened it. After a fork
+      # the child drops the inherited reference and opens its own connection;
+      # it never writes to or reads from the parent's socket.
+      module ConnectionOwnership
+        # Guards the lazy creation of each instance's lock, so two first
+        # callers cannot each create a different one.
+        LOCK_CREATION = Mutex.new
+        private_constant :LOCK_CREATION
+
+        # Run one exchange with exclusive use of this adapter's connection.
+        #
+        # @yield the request, response read and any reconnect and retry
+        # @return [Object] the block's result
+        def with_http_client(&block)
+          http_client_lock.synchronize(&block)
+        end
+
+        private
+
+        # The memoized, started client, built by the block when there is none
+        # this process opened.
+        #
+        # @yieldreturn [Net::HTTP] a started client
+        # @return [Net::HTTP]
+        # @raise [ThreadError] when the caller does not hold {#with_http_client}
+        def owned_http_client
+          raise ThreadError, 'the HTTP client is used only inside with_http_client' unless http_client_lock.mon_owned?
+
+          @http_client = nil unless @http_client_pid == Process.pid
+          return @http_client if @http_client&.started?
+
+          client = yield
+          @http_client_pid = Process.pid
+          @http_client = client
+        end
+
+        def http_client_lock
+          @http_client_lock || LOCK_CREATION.synchronize { @http_client_lock ||= Monitor.new }
+        end
+      end
+
       # Ollama adapter for local embeddings via the Ollama HTTP API.
       #
       # Uses the `/api/embed` endpoint to generate embeddings. Requires a running
@@ -72,6 +131,7 @@ module Woods
       #   vectors = provider.embed_batch(["text1", "text2"])
       class Ollama
         include Interface
+        include ConnectionOwnership
 
         DEFAULT_MODEL = 'nomic-embed-text'
         DEFAULT_HOST = 'http://localhost:11434'
@@ -216,41 +276,44 @@ module Woods
         def post_request(body) # rubocop:disable Metrics/AbcSize
           request = Net::HTTP::Post.new(@uri.path, 'Content-Type' => 'application/json')
           request.body = body.to_json
-          response = http_client.request(request)
-
-          unless response.is_a?(Net::HTTPSuccess)
-            raise Woods::Error, "Ollama API error: #{response.code} #{truncate_response_body(response.body)}"
-          end
-
-          JSON.parse(response.body)
-        rescue Errno::ECONNRESET, Net::OpenTimeout, Net::ReadTimeout, IOError
-          # Connection dropped — reset and retry once
-          @http_client = nil
-          begin
+          with_http_client do
             response = http_client.request(request)
-          rescue StandardError => retry_error
-            raise Woods::Error, "Ollama API error (retry failed): #{retry_error.message}"
-          end
-          unless response.is_a?(Net::HTTPSuccess)
-            raise Woods::Error, "Ollama API error: #{response.code} #{truncate_response_body(response.body)}"
-          end
 
-          JSON.parse(response.body)
+            unless response.is_a?(Net::HTTPSuccess)
+              raise Woods::Error, "Ollama API error: #{response.code} #{truncate_response_body(response.body)}"
+            end
+
+            JSON.parse(response.body)
+          rescue Errno::ECONNRESET, Net::OpenTimeout, Net::ReadTimeout, IOError
+            # Connection dropped — reset and retry once
+            @http_client = nil
+            begin
+              response = http_client.request(request)
+            rescue StandardError => retry_error
+              raise Woods::Error, "Ollama API error (retry failed): #{retry_error.message}"
+            end
+            unless response.is_a?(Net::HTTPSuccess)
+              raise Woods::Error, "Ollama API error: #{response.code} #{truncate_response_body(response.body)}"
+            end
+
+            JSON.parse(response.body)
+          end
         end
 
         # Return a reusable, started HTTP client for the Ollama API.
+        # Callers hold {#with_http_client}.
         #
         # @return [Net::HTTP]
         def http_client
-          return @http_client if @http_client&.started?
-
-          http = Net::HTTP.new(@uri.host, @uri.port)
-          http.use_ssl = @uri.scheme == 'https'
-          http.open_timeout = 10
-          http.read_timeout = @read_timeout
-          http.keep_alive_timeout = 30
-          http.start
-          @http_client = http
+          owned_http_client do
+            http = Net::HTTP.new(@uri.host, @uri.port)
+            http.use_ssl = @uri.scheme == 'https'
+            http.open_timeout = 10
+            http.read_timeout = @read_timeout
+            http.keep_alive_timeout = 30
+            http.start
+            http
+          end
         end
       end
     end

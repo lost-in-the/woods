@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'monitor'
 require_relative 'vector_store'
 
 module Woods
@@ -20,12 +21,41 @@ module Woods
       class Pgvector # rubocop:disable Metrics/ClassLength
         include Interface
 
+        # The store's connection, used by one caller at a time.
+        #
+        # A statement and its result on one connection belong to one caller.
+        # ActiveRecord does not serialize threads that share a connection
+        # object (its adapter lock is a no-op outside pinned test
+        # connections), and two threads on one PG connection hang or read
+        # each other's results. Every call the store makes on its connection,
+        # a transaction block included, runs under one reentrant lock. Code
+        # outside Woods that uses the same connection from another thread is
+        # not covered.
+        class ExclusiveConnection
+          # @param connection [Object] an ActiveRecord connection or a compatible object
+          def initialize(connection)
+            @connection = connection
+            @lock = Monitor.new
+          end
+
+          def respond_to_missing?(name, include_private = false)
+            @connection.respond_to?(name, include_private) || super
+          end
+
+          def method_missing(name, ...)
+            return super unless @connection.respond_to?(name)
+
+            @lock.synchronize { @connection.public_send(name, ...) }
+          end
+        end
+        private_constant :ExclusiveConnection
+
         TABLE = 'woods_vectors'
 
         # @param connection [Object] ActiveRecord database connection
         # @param dimensions [Integer] Size of the embedding vectors
         def initialize(connection:, dimensions:)
-          @connection = connection
+          @connection = ExclusiveConnection.new(connection)
           @dimensions = dimensions
         end
 

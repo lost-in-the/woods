@@ -6,6 +6,7 @@ require 'json'
 require 'socket'
 require 'uri'
 require_relative 'vector_store'
+require_relative '../embedding/provider'
 require_relative '../util/host_guard'
 
 module Woods
@@ -24,6 +25,9 @@ module Woods
       #
       class Qdrant # rubocop:disable Metrics/ClassLength
         include Interface
+        include Embedding::Provider::ConnectionOwnership
+
+        private :with_http_client
 
         # URL schemes allowed for the Qdrant endpoint. `file://`, `gopher://`,
         # and anything else would let a misconfigured or attacker-controlled
@@ -341,39 +345,42 @@ module Woods
         # @raise [Woods::Error] if the API returns a non-success status
         def request(method, path, body = nil)
           req = build_request(method, path, body)
-          response = http_client.request(req)
+          with_http_client do
+            response = http_client.request(req)
 
-          unless response.is_a?(Net::HTTPSuccess)
-            raise Woods::Error, "Qdrant API error: #{response.code} #{truncate_response_body(response.body)}"
+            unless response.is_a?(Net::HTTPSuccess)
+              raise Woods::Error, "Qdrant API error: #{response.code} #{truncate_response_body(response.body)}"
+            end
+
+            JSON.parse(response.body)
+          rescue Errno::ECONNRESET, Net::OpenTimeout, IOError
+            # Connection dropped — reset and retry once
+            @http_client = nil
+            response = http_client.request(req)
+            unless response.is_a?(Net::HTTPSuccess)
+              raise Woods::Error, "Qdrant API error: #{response.code} #{truncate_response_body(response.body)}"
+            end
+
+            JSON.parse(response.body)
           end
-
-          JSON.parse(response.body)
-        rescue Errno::ECONNRESET, Net::OpenTimeout, IOError
-          # Connection dropped — reset and retry once
-          @http_client = nil
-          response = http_client.request(req)
-          unless response.is_a?(Net::HTTPSuccess)
-            raise Woods::Error, "Qdrant API error: #{response.code} #{truncate_response_body(response.body)}"
-          end
-
-          JSON.parse(response.body)
         end
 
         # Return a reusable, started HTTP client for the Qdrant server.
         # Calling http.start opens a persistent TCP connection so
         # keep_alive_timeout actually takes effect across requests.
+        # Callers hold {#with_http_client}.
         #
         # @return [Net::HTTP]
         def http_client
-          return @http_client if @http_client&.started?
-
-          http = Net::HTTP.new(@uri.host, @uri.port)
-          http.use_ssl = @uri.scheme == 'https'
-          http.open_timeout = 10
-          http.read_timeout = 30
-          http.keep_alive_timeout = 30
-          http.start
-          @http_client = http
+          owned_http_client do
+            http = Net::HTTP.new(@uri.host, @uri.port)
+            http.use_ssl = @uri.scheme == 'https'
+            http.open_timeout = 10
+            http.read_timeout = 30
+            http.keep_alive_timeout = 30
+            http.start
+            http
+          end
         end
 
         # Build an HTTP request with headers and body.

@@ -2,6 +2,7 @@
 
 require 'net/http'
 require 'json'
+require_relative 'provider'
 
 module Woods
   module Embedding
@@ -17,6 +18,7 @@ module Woods
       #   vectors = provider.embed_batch(["text1", "text2"])
       class OpenAI
         include Interface
+        include ConnectionOwnership
 
         ENDPOINT = URI('https://api.openai.com/v1/embeddings')
         DEFAULT_MODEL = 'text-embedding-3-small'
@@ -122,39 +124,42 @@ module Woods
           request['Authorization'] = "Bearer #{@api_key}"
           request.body = body.to_json
 
-          response = http_client.request(request)
+          with_http_client do
+            response = http_client.request(request)
 
-          unless response.is_a?(Net::HTTPSuccess)
-            raise Woods::Error, "OpenAI API error: #{response.code} #{truncate_response_body(response.body)}"
+            unless response.is_a?(Net::HTTPSuccess)
+              raise Woods::Error, "OpenAI API error: #{response.code} #{truncate_response_body(response.body)}"
+            end
+
+            JSON.parse(response.body)
+          rescue Errno::ECONNRESET, Net::OpenTimeout, IOError
+            # Connection dropped — reset and retry once
+            @http_client = nil
+            response = http_client.request(request)
+            unless response.is_a?(Net::HTTPSuccess)
+              raise Woods::Error, "OpenAI API error: #{response.code} #{truncate_response_body(response.body)}"
+            end
+
+            JSON.parse(response.body)
           end
-
-          JSON.parse(response.body)
-        rescue Errno::ECONNRESET, Net::OpenTimeout, IOError
-          # Connection dropped — reset and retry once
-          @http_client = nil
-          response = http_client.request(request)
-          unless response.is_a?(Net::HTTPSuccess)
-            raise Woods::Error, "OpenAI API error: #{response.code} #{truncate_response_body(response.body)}"
-          end
-
-          JSON.parse(response.body)
         end
 
         # Return a reusable, started HTTP client for the OpenAI API.
         # Calling http.start opens a persistent TCP connection so
         # keep_alive_timeout actually takes effect across requests.
+        # Callers hold {#with_http_client}.
         #
         # @return [Net::HTTP]
         def http_client
-          return @http_client if @http_client&.started?
-
-          http = Net::HTTP.new(ENDPOINT.host, ENDPOINT.port)
-          http.use_ssl = true
-          http.open_timeout = 10
-          http.read_timeout = 30
-          http.keep_alive_timeout = 30
-          http.start
-          @http_client = http
+          owned_http_client do
+            http = Net::HTTP.new(ENDPOINT.host, ENDPOINT.port)
+            http.use_ssl = true
+            http.open_timeout = 10
+            http.read_timeout = 30
+            http.keep_alive_timeout = 30
+            http.start
+            http
+          end
         end
       end
     end
