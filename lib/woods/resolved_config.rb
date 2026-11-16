@@ -108,7 +108,8 @@ module Woods
         dimension: dim.to_i,
         host: opts[:host],
         num_ctx: opts[:num_ctx],
-        read_timeout: opts[:read_timeout]
+        read_timeout: opts[:read_timeout],
+        connection_wait_timeout: opts[:connection_wait_timeout]
       }.compact
       provider_hash[:requested_dimensions] = if provider.respond_to?(:requested_dimensions)
                                                provider.requested_dimensions
@@ -327,7 +328,8 @@ module Woods
           dimension: data[:dimension].to_i,
           host: data[:host],
           num_ctx: data[:num_ctx],
-          read_timeout: data[:read_timeout]
+          read_timeout: data[:read_timeout],
+          connection_wait_timeout: data[:connection_wait_timeout]
         }.compact
         parsed[:requested_dimensions] = data[:requested_dimensions] if data.key?(:requested_dimensions)
         parsed[:requires_host_provider] = true if data[:requires_host_provider] == true

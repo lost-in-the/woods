@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'monitor'
 require 'set'
 require_relative 'local_corpus_stats'
 
@@ -174,6 +175,10 @@ module Woods
         # cosine kernel (all vectors live in one contiguous allocation)
         # and to make dump/load via `pack("e*")` a single call rather
         # than a per-vector concatenation.
+        #
+        # Reads and writes take one reentrant lock, so a search on one
+        # thread never reads the parallel buffers halfway through another
+        # thread's write.
         def initialize
           @dim = nil
           @ids = [] # Array<String> (frozen)
@@ -182,22 +187,25 @@ module Woods
           @metadata = []     # Array<Hash>, index-aligned with @ids
           @id_to_index = {}  # id => Integer for O(1) delete/overwrite
           @tombstones = Set.new
+          @lock = Monitor.new
         end
 
         # @see Interface#store
         def store(id, vector, metadata = {})
-          @dim ||= vector.length
-          unless vector.length == @dim
-            raise ArgumentError,
-                  "Vector dimension mismatch (#{vector.length} vs #{@dim})"
-          end
+          @lock.synchronize do
+            @dim ||= vector.length
+            unless vector.length == @dim
+              raise ArgumentError,
+                    "Vector dimension mismatch (#{vector.length} vs #{@dim})"
+            end
 
-          frozen_id = id.frozen? ? id : id.dup.freeze
-          existing = @id_to_index[frozen_id]
-          if existing
-            overwrite(existing, vector, metadata)
-          else
-            append(frozen_id, vector, metadata)
+            frozen_id = id.frozen? ? id : id.dup.freeze
+            existing = @id_to_index[frozen_id]
+            if existing
+              overwrite(existing, vector, metadata)
+            else
+              append(frozen_id, vector, metadata)
+            end
           end
         end
 
@@ -205,7 +213,7 @@ module Woods
         # Single-pass hydrate — more efficient than N store calls when
         # the Snapshotter feeds a large dump at boot time.
         def bulk_load(entries)
-          entries.each { |entry| store(entry[:id], entry[:vector], entry[:metadata] || {}) }
+          @lock.synchronize { entries.each { |entry| store(entry[:id], entry[:vector], entry[:metadata] || {}) } }
         end
 
         # Drop every stored entry, restoring the store to its post-+new+ state.
@@ -214,19 +222,25 @@ module Woods
         # restarting the process. A subsequent +#bulk_load+ then repopulates
         # from disk. Safe on an already-empty store.
         def clear!
-          @dim = nil
-          @ids = []
-          @vectors_flat = []
-          @norms = []
-          @metadata = []
-          @id_to_index = {}
-          @tombstones = Set.new
+          @lock.synchronize do
+            @dim = nil
+            @ids = []
+            @vectors_flat = []
+            @norms = []
+            @metadata = []
+            @id_to_index = {}
+            @tombstones = Set.new
+          end
         end
 
         # @see Interface#each_entry
         def each_entry(&block)
           return enum_for(:each_entry) unless block
 
+          @lock.synchronize { yield_entries(&block) }
+        end
+
+        def yield_entries
           @ids.each_with_index do |id, idx|
             next if @tombstones.include?(idx)
 
@@ -239,6 +253,10 @@ module Woods
         def each_id(&block)
           return enum_for(:each_id) unless block
 
+          @lock.synchronize { yield_ids(&block) }
+        end
+
+        def yield_ids
           @ids.each_with_index do |id, idx|
             next if @tombstones.include?(idx)
 
@@ -254,6 +272,10 @@ module Woods
 
         # @see Interface#search
         def search(query_vector, limit: 10, filters: {}, ids: nil)
+          @lock.synchronize { search_locked(query_vector, limit, filters, ids) }
+        end
+
+        def search_locked(query_vector, limit, filters, ids)
           return [] if @dim.nil?
 
           unless query_vector.length == @dim
@@ -273,24 +295,28 @@ module Woods
 
         # @see Interface#delete
         def delete(id)
-          idx = @id_to_index.delete(id)
-          @tombstones << idx if idx
+          @lock.synchronize do
+            idx = @id_to_index.delete(id)
+            @tombstones << idx if idx
+          end
         end
 
         # @see Interface#delete_by_filter
         def delete_by_filter(filters)
-          @ids.each_with_index do |id, idx|
-            next if @tombstones.include?(idx)
-            next unless filters.all? { |key, value| filter_match?(value, metadata_value(@metadata[idx], key)) }
+          @lock.synchronize do
+            @ids.each_with_index do |id, idx|
+              next if @tombstones.include?(idx)
+              next unless filters.all? { |key, value| filter_match?(value, metadata_value(@metadata[idx], key)) }
 
-            @tombstones << idx
-            @id_to_index.delete(id)
+              @tombstones << idx
+              @id_to_index.delete(id)
+            end
           end
         end
 
         # @see Interface#count
         def count
-          @ids.size - @tombstones.size
+          @lock.synchronize { @ids.size - @tombstones.size }
         end
 
         # Local diagnostic capability; does not load or copy vector values.
@@ -298,9 +324,11 @@ module Woods
         def local_corpus_stats(include_types: true)
           return { count: count, by_type: nil, untyped_count: nil } unless include_types
 
-          types = @id_to_index.values.map { |idx| metadata_value(@metadata[idx], :type) }
+          types = @lock.synchronize { @id_to_index.values.map { |idx| metadata_value(@metadata[idx], :type) } }
           LocalCorpusStats.from_types(types)
         end
+
+        private :yield_entries, :yield_ids, :search_locked
 
         private
 

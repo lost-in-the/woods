@@ -46,8 +46,12 @@ module Woods
         # @param model [String] OpenAI embedding model name (default: text-embedding-3-small)
         # @param dimensions [Integer, nil] Requested output size for text-embedding-3 models
         # @param expected_dimensions [Integer, nil] Expected width; never sent to the API
-        def initialize(api_key:, model: DEFAULT_MODEL, dimensions: nil, expected_dimensions: nil)
+        # @param connection_wait_timeout [Numeric, nil] seconds a caller waits for another
+        #   caller's request on the shared connection (default 30)
+        def initialize(api_key:, model: DEFAULT_MODEL, dimensions: nil, expected_dimensions: nil,
+                       connection_wait_timeout: nil)
           @api_key = api_key
+          @connection_wait_timeout = validated_connection_wait_timeout(connection_wait_timeout)
           @model = model
           configure_dimensions(dimensions: dimensions, expected_dimensions: expected_dimensions)
           validate_model_dimensions!
