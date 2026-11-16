@@ -23,14 +23,12 @@ module Woods
 
         # The store's connection, used by one caller at a time.
         #
-        # A statement and its result on one connection belong to one caller.
-        # ActiveRecord does not serialize threads that share a connection
-        # object (its adapter lock is a no-op outside pinned test
-        # connections), and two threads on one PG connection hang or read
-        # each other's results. Every call the store makes on its connection,
-        # a transaction block included, runs under one reentrant lock. Code
-        # outside Woods that uses the same connection from another thread is
-        # not covered.
+        # One exchange at a time per connection. ActiveRecord does not
+        # serialize threads that share a connection object (its adapter lock
+        # is a no-op outside pinned test connections), so every call the store
+        # makes on its connection, a transaction block included, runs under
+        # one reentrant lock. Code outside Woods that uses the same connection
+        # from another thread is not covered.
         #
         # The connection is the host's, so a failed call is re-raised and the
         # connection is never reconnected: `reconnect!` would discard the
