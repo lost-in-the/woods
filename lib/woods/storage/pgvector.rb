@@ -29,19 +29,16 @@ module Woods
 
         # The store's connection, used by one caller at a time.
         #
-        # A statement and its result on one connection belong to one caller.
-        # ActiveRecord does not serialize threads that share a connection
-        # object (its adapter lock is a no-op outside pinned test
-        # connections), and two threads on one PG connection hang or read
-        # each other's results. Every call the store makes on its connection,
-        # a transaction block included, runs under one reentrant lock. Code
-        # outside Woods that uses the same connection from another thread is
-        # not covered.
+        # One exchange at a time per connection. ActiveRecord does not
+        # serialize threads that share a connection object (its adapter lock
+        # is a no-op outside pinned test connections), so every call the store
+        # makes on its connection, a transaction block included, runs under
+        # one reentrant lock. Code outside Woods that uses the same connection
+        # from another thread is not covered.
         #
         # A connection Woods opened itself (the standalone server's
-        # `WOODS_PG_URL`) is kept only after a call that returned normally.
-        # A call left any other way can leave its statement's result pending
-        # on the connection, so Woods reconnects it once the outermost call
+        # `WOODS_PG_URL`) is reused only after a call that completed normally;
+        # after any other exit Woods reconnects it once the outermost call
         # ends, never inside a transaction the store opened. A connection the
         # host passed in is never reconnected: `reconnect!` would discard the
         # host's open transaction. The error is re-raised to the host as it is.
@@ -67,19 +64,26 @@ module Woods
 
           private
 
+          # The depth bookkeeping and the reset run with interrupts deferred,
+          # so a second interrupt cannot leave the depth raised.
           def exchange(name, ...)
-            @depth += 1
-            completed = false
-            result = @connection.public_send(name, ...)
-            completed = true
-            result
-          ensure
-            @depth -= 1
-            reset! if @owned && !completed && @depth.zero?
+            Thread.handle_interrupt(Object => :never) do
+              @depth += 1
+              completed = false
+              begin
+                result = Thread.handle_interrupt(Object => :immediate) do
+                  @connection.public_send(name, ...)
+                end
+                completed = true
+                result
+              ensure
+                @depth -= 1
+                reset! if @owned && !completed && @depth.zero?
+              end
+            end
           end
 
-          # `reconnect!` exists on every supported ActiveRecord (6.0 to 8.1)
-          # and discards the interrupted session's pending result.
+          # `reconnect!` exists on every supported ActiveRecord (6.0 to 8.1).
           def reset!
             @connection.reconnect! if @connection.respond_to?(:reconnect!)
           rescue StandardError
