@@ -79,19 +79,14 @@ module Woods
       # Ownership of the one persistent Net::HTTP client an adapter keeps in
       # +@http_client+.
       #
-      # A request and its response on that connection belong to one caller.
-      # Net::HTTP reads whatever response arrives next, so two threads inside
-      # the same client at once can each read the other's response.
+      # The connection serves one exchange at a time.
       # {#with_http_client} holds the adapter's lock across the whole
       # exchange: creating the client, the request, the response read, a
       # discard and the one retry. {#owned_http_client} refuses to hand the
       # client out without that lock.
       #
       # A connection is reused only after an exchange that completed
-      # normally. An exchange left any other way (an error, `Timeout.timeout`,
-      # `Thread#kill`, `Interrupt`) may have sent its request with the
-      # response still unread, so the connection is discarded before the lock
-      # is released.
+      # normally; any other exit discards it before the lock is released.
       #
       # Waiting for the lock has a deadline, {#connection_wait_timeout}: by
       # default {DEFAULT_CONNECTION_WAIT_TIMEOUT} seconds. A caller that cannot

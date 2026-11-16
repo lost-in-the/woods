@@ -706,6 +706,40 @@ RSpec.describe Woods::Storage::VectorStore::Pgvector do
         expect(connection.reconnects).to eq(1)
       end
 
+      # A second interrupt landing as the store finishes an interrupted call
+      # must not leave the call depth raised, or the connection is never reset
+      # again. The trace raises it on the line that lowers the depth.
+      it 'still reconnects after a second interrupt lands as it finishes an interrupted call' do
+        source = File.expand_path('../../lib/woods/storage/pgvector.rb', __dir__)
+        decrement = File.readlines(source).index { |line| line.include?('@depth -= 1') } + 1
+        store
+        fired = Queue.new
+        caller = Thread.new do
+          Thread.stop
+          held_search
+        rescue Interrupt
+          nil
+        end
+        trace = TracePoint.new(:line) do |point|
+          next unless Thread.current.equal?(caller) && fired.empty? && point.lineno == decrement
+          next unless File.expand_path(point.path) == source
+
+          fired << true
+          Thread.current.raise(Interrupt)
+        end
+        trace.enable
+        Thread.pass until caller.status == 'sleep'
+        caller.run
+        connection.entered.pop
+        caller.raise(Interrupt)
+        expect(caller.join(5)).not_to be_nil
+        trace.disable
+
+        expect(fired.size).to eq(1)
+        expect { store.search([0.0, 0.0, 1.0], limit: 1) }.to raise_error(ArgumentError, 'statement failed')
+        expect(connection.reconnects).to eq(2)
+      end
+
       it 'keeps the connection across statements that returned' do
         2.times { expect(next_search).to eq('Beta') }
 
