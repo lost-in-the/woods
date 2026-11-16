@@ -178,6 +178,9 @@ jobs:
           bundle exec rspec spec/integration/console_resolved_relation_policy_spec.rb
           bundle exec rspec spec/integration/console_credential_serialization_spec.rb
 
+      - name: pgvector store on a real ActiveRecord connection
+        run: bundle exec rspec spec/integration/pgvector_host_connection_spec.rb
+
       # Six worktrees, disjoint indexes, concurrent readers (#164 phase 4).
       - name: Run multi-worktree integration
         run: bundle exec rspec spec/integration/multi_worktree_spec.rb

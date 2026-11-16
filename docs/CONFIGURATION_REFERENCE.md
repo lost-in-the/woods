@@ -197,6 +197,27 @@ the selected model. See the model guide for limitations.
 
 See [EMBEDDING_MODELS.md](EMBEDDING_MODELS.md) for the full model comparison and the procedure for adding a new model to the registry.
 
+### A slow or hung embedding service
+
+Each Ollama, OpenAI and Qdrant adapter keeps one persistent connection and gives it to one request at a time.
+A connection is reused only after an exchange that completed normally; any other exit closes it.
+A server that runs tool calls on several threads or fibers (`woods-mcp-http`) queues concurrent semantic calls on it.
+A caller waits at most `connection_wait_timeout` seconds (default 30) for the request ahead of it, then fails with
+`Woods::Embedding::Provider::ConnectionBusy` ("embedding provider busy"), or a retryable Qdrant `RequestError`.
+The setting must be a positive number; anything else raises `Woods::ConfigurationError`.
+The busy error is not retried, and the circuit breaker around the provider counts it as a failure.
+After five consecutive failures the breaker refuses new semantic calls at once for 60 s, so callers stop queueing
+behind a hung service while structural tools keep answering.
+The call that holds the connection is bounded by `read_timeout`, plus one reconnect and retry.
+
+```ruby
+config.embedding_options = { model: 'nomic-embed-text', read_timeout: 30, connection_wait_timeout: 20 }
+```
+
+Ollama records both settings in `woods.json`, so a standalone server restores them.
+OpenAI reads `connection_wait_timeout` from `embedding_options`, and Qdrant from `vector_store_options`, in the host
+configuration only.
+
 ### Fake embeddings (CI / sandboxes / offline hosts)
 
 ```ruby
@@ -271,6 +292,9 @@ config.vector_store_options = {
   dimensions: 1536
 }
 ```
+
+Woods never reconnects a connection you pass in: after a failed call it re-raises and leaves the connection, and any
+transaction open on it, as it was.
 
 Woods uses an HNSW index over pgvector's `vector` representation, which supports
 **1–2,000 dimensions** ([pgvector's HNSW limits](https://github.com/pgvector/pgvector#hnsw)).

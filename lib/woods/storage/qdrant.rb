@@ -159,7 +159,11 @@ module Woods
         #   by default to block the common SSRF footgun. Set to true when the
         #   operator intentionally runs Qdrant on `localhost:6333` or inside
         #   a private network.
-        def initialize(url:, collection:, api_key: nil, dimensions: nil, distance: 'Cosine', allow_private_hosts: false) # rubocop:disable Metrics/ParameterLists
+        # @param connection_wait_timeout [Numeric, nil] seconds a caller waits
+        #   for another caller's request on the shared connection (default 30)
+        def initialize(url:, collection:, api_key: nil, dimensions: nil, distance: 'Cosine', allow_private_hosts: false, # rubocop:disable Metrics/ParameterLists
+                       connection_wait_timeout: nil)
+          @connection_wait_timeout = validated_connection_wait_timeout(connection_wait_timeout)
           @uri = self.class.validate_url!(url, allow_private_hosts: allow_private_hosts)
           @url = url
           @collection = collection
@@ -681,6 +685,11 @@ module Woods
 
         def read_only_post?(path)
           %w[/search /count /scroll].any? { |suffix| path.split('?').first.end_with?(suffix) }
+        end
+
+        def connection_busy_error(held_for)
+          RequestError.new("Qdrant store busy: another request has held its connection for #{held_for.round} s",
+                           retryable: true)
         end
 
         # Return a reusable, started HTTP client for the Qdrant server.

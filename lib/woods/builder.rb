@@ -243,8 +243,8 @@ module Woods
     end
 
     PROVIDER_OPTION_KEYS = {
-      openai: %i[api_key model dimension dimensions expected_dimensions],
-      ollama: %i[model host num_ctx read_timeout dimension dimensions expected_dimensions],
+      openai: %i[api_key model dimension dimensions expected_dimensions connection_wait_timeout],
+      ollama: %i[model host num_ctx read_timeout connection_wait_timeout dimension dimensions expected_dimensions],
       fake: %i[model dims dimension dimensions]
     }.freeze
     private_constant :PROVIDER_OPTION_KEYS
