@@ -224,6 +224,18 @@ module Woods
       # and string literals removed) so literal content can't be misread.
       FUNCTION_CALL_PATTERN = /(?:"([^"]+)"|`([^`]+)`|\b([A-Za-z_][A-Za-z0-9_]*))\s*\(/
 
+      # Matches attribute notation: a name selected with `.` from a
+      # parenthesised or subscripted expression (`(expr).name`,
+      # `(expr)[1].name`), or from a cast (`expr::type.name`). PostgreSQL
+      # reads that form as a call `name(expr)`, so it is refused outright.
+      # `(expr).*` stays accepted: `*` is not an identifier start. The
+      # accepted cost is that a composite column's field (`(col).field`)
+      # must be read some other way. Runs against the noise-stripped SQL.
+      ATTRIBUTE_NOTATION_PATTERN = /
+        (?:[)\]]|::\s*(?:"(?:[^"]|"")*"|[A-Za-z_\u0080-\u{10ffff}][A-Za-z0-9_$\u0080-\u{10ffff}]*))
+        \s*\.\s*["`A-Za-z_\u0080-\u{10ffff}]
+      /x
+
       # Allowed statement prefixes (case-insensitive).
       #
       # `EXPLAIN ANALYZE` actually executes the planned query on PostgreSQL
@@ -352,7 +364,7 @@ module Woods
 
         # Enforce the read-only function allowlist (replaces relying solely
         # on DANGEROUS_FUNCTIONS, which cannot enumerate every side-effecting
-        # function).
+        # function), including calls written in attribute notation.
         check_function_allowlist!(normalized)
 
         # Must start with an allowed prefix
@@ -608,11 +620,27 @@ module Woods
         end
       end
 
-      # Check every function-call-shaped identifier against ALLOWED_FUNCTIONS.
+      # Check for attribute notation ({ATTRIBUTE_NOTATION_PATTERN}) in every
+      # view {#lock_clause_views} produces, under both MySQL
+      # executable-comment readings.
+      #
+      # @param sql [String]
+      # @raise [SqlValidationError] if attribute notation is found
+      def check_attribute_notation!(sql)
+        return unless lock_clause_views(sql).any? { |view| view.match?(ATTRIBUTE_NOTATION_PATTERN) }
+
+        raise SqlValidationError,
+              'Rejected: attribute notation after a parenthesised expression is not allowed. ' \
+              'Select the column directly.'
+      end
+
+      # Check every function-call-shaped identifier against ALLOWED_FUNCTIONS,
+      # after refusing attribute notation ({#check_attribute_notation!}).
       #
       # @param sql [String]
       # @raise [SqlValidationError] if a non-allowlisted function is called
       def check_function_allowlist!(sql)
+        check_attribute_notation!(sql)
         stripped = strip_validation_noise(sql)
 
         stripped.scan(FUNCTION_CALL_PATTERN) do
