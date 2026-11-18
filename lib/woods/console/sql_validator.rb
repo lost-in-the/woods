@@ -59,11 +59,30 @@ module Woods
       # contexts.
       BODY_FORBIDDEN_KEYWORDS = %w[UNION INTERSECT EXCEPT INTO COPY].freeze
 
-      # Dangerous functions that can be used for DoS or file access.
+      # Dangerous functions that can be used for DoS or file access, and
+      # sequence functions that change database state (`nextval`, `setval`).
       DANGEROUS_FUNCTIONS = %w[
         pg_sleep lo_import lo_export pg_read_file pg_write_file
-        load_file sleep benchmark
+        load_file sleep benchmark nextval setval
       ].freeze
+
+      # Matches attribute notation: a name selected with `.` from a
+      # parenthesised or subscripted expression (`(expr).name`,
+      # `(expr)[1].name`), or from a cast (`expr::type.name`). PostgreSQL
+      # reads that form as a call `name(expr)`, so it is refused outright.
+      # `(expr).*` stays accepted: `*` is not an identifier start. The
+      # accepted cost is that a composite column's field (`(col).field`)
+      # must be read some other way.
+      ATTRIBUTE_NOTATION_PATTERN = /
+        (?:[)\]]|::\s*(?:"(?:[^"]|"")*"|[A-Za-z_\u0080-\u{10ffff}][A-Za-z0-9_$\u0080-\u{10ffff}]*))
+        \s*\.\s*["`A-Za-z_\u0080-\u{10ffff}]
+      /x
+
+      # A MySQL executable comment (`/*!...*/`, `/*M!...*/`), capturing its
+      # body. {SqlNoiseStripper} leaves these visible, so
+      # {#check_attribute_notation!} reads each one both as whitespace and as
+      # its body.
+      EXECUTABLE_COMMENT_PATTERN = %r{/\*M?!(?:\d{5,6})?(.*?)\*/}m
 
       # Allowed statement prefixes (case-insensitive).
       #
@@ -127,7 +146,7 @@ module Woods
         # Check for forbidden keywords anywhere in the SQL body
         check_body_forbidden_keywords!(normalized)
 
-        # Check for dangerous functions
+        # Check for dangerous functions, including attribute-notation calls
         check_dangerous_functions!(normalized)
 
         # After stripping comments, check again for forbidden keywords that might have been hidden
@@ -243,8 +262,24 @@ module Woods
       # @raise [SqlValidationError] if a dangerous function is found
       def check_dangerous_functions!(sql)
         validation_views(sql).each do |view|
+          check_attribute_notation!(view)
           check_dangerous_functions_in_view!(view)
         end
+      end
+
+      # Refuse attribute notation ({ATTRIBUTE_NOTATION_PATTERN}) in one
+      # noise-stripped view, under both executable-comment readings.
+      #
+      # @param view [String] noise-stripped SQL
+      # @raise [SqlValidationError] if attribute notation is found
+      def check_attribute_notation!(view)
+        readings = [view.gsub(EXECUTABLE_COMMENT_PATTERN, ' '),
+                    view.gsub(EXECUTABLE_COMMENT_PATTERN) { ::Regexp.last_match(1) }]
+        return unless readings.any? { |reading| reading.match?(ATTRIBUTE_NOTATION_PATTERN) }
+
+        raise SqlValidationError,
+              'Rejected: attribute notation after a parenthesised expression is not allowed. ' \
+              'Select the column directly.'
       end
 
       def check_dangerous_functions_in_view!(view)

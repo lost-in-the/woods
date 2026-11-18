@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Security:** The Console's `console_sql` policy refuses PostgreSQL function calls written in attribute notation and sequence functions. See GHSA-grgf-cm4c-6pm9.
+
 ## [1.6.5] - 2026-12-03
 
 ### Security
@@ -27,7 +31,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Keep ordinary unaliased `console_sql` joins and `JOIN ... USING (...)` available while retaining the redaction rules for whole-row values and relation column alias lists.
-
 ## [1.6.4] - 2026-09-26
 
 ### Security

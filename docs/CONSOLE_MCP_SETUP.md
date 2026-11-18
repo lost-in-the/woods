@@ -460,6 +460,8 @@ double-quoted, or backtick identifiers and SELECT subqueries. Unsupported table
 factors are refused before execution. This maintenance line retains its existing
 dangerous-function denylist; it does not adopt the v2 function allowlist. Quoted
 spellings of already denied function names are denied too.
+Sequence functions (`nextval`, `setval`) are denied.
+Attribute notation (`(expr).name`, `expr::type.name`) is refused.
 
 
 Entries are lowercased table names. A tool call is rejected at dispatch time when:
