@@ -67,6 +67,9 @@ module Woods
       # @return [String] ISO 8601 time the server started waiting
       attr_reader :since
 
+      # @return [ServedIdentity::LaunchSnapshot] launch-time identities of served checkouts
+      attr_reader :served_identities
+
       # @param index_dir [String, Pathname] the directory an index is awaited in
       # @param reader [#manifest_present?] the server's launch reader
       # @param boot [Hash] what startup wired: `snapshots:` and `retriever:`

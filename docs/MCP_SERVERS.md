@@ -392,9 +392,12 @@ launcher then connects with a warning on stderr, and the instructions and
 Started with `--await-index`, it refuses each later generation that records another checkout
 (see [starting before the index exists](#starting-before-the-index-exists---await-index)).
 
-**Branch differences warn.** A branch that differs from the client checkout's is
-a warning, not a refusal: detached HEADs and one worktree per branch are
-normal. A detached HEAD on either side compares as unknown.
+**Branch differences warn on the same resolved checkout.** When both paths
+resolve to the same checkout, a branch that differs from the client checkout's
+is a warning, not a refusal: detached HEADs and one worktree per branch are
+normal, and a detached HEAD on either side compares as unknown. When the client
+root does not resolve and `--client-identity` is compared instead, a different
+branch on both sides is a refusal (`client_identity_differs`), not a warning.
 
 **Builds.** Each manifest records the writer's `woods_version`, and for a
 git-loaded build `woods_revision` and `woods_revision_dirty` (see

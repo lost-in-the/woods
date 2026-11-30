@@ -140,12 +140,9 @@ module Woods
                   bootstrap_state: nil, response_format: nil, warmup: :after_handshake, retriever_reloader: nil,
                   await_index: false)
           launch_reader = await_index ? IndexReader.new(index_dir, require_index: false) : IndexReader.new(index_dir)
-          launch_identity = ServedIdentity.read(index_dir)
-          served_identities = ServedIdentity::LaunchSnapshot.new(index_dir: index_dir, initial: launch_identity)
           if await_index
             index_wait = IndexWait.new(index_dir: index_dir, reader: launch_reader,
-                                       boot: { snapshots: !snapshot_store.nil?, retriever: !retriever.nil? },
-                                       served_identities: served_identities)
+                                       boot: { snapshots: !snapshot_store.nil?, retriever: !retriever.nil? })
             awaiting = !index_wait.ready?
           end
           warmup = :none if awaiting
@@ -277,8 +274,7 @@ module Woods
           define_snapshot_tools(server, snapshot_store, respond, respond_err, snap_missing) if snapshot_store
           define_change_impact_tool(server, index_dir, respond, respond_err) if snapshot_store
           define_notion_sync_tool(server, launch_reader, index_dir, respond, respond_err) if notion_wired?
-          define_woods_status_tool(server, reader, retriever, router, bootstrap_state, hydration, respond,
-                                   index_wait, served_identities)
+          define_woods_status_tool(server, reader, retriever, router, bootstrap_state, hydration, respond, index_wait)
           register_resource_handler(server, launch_reader)
           WorktreeRouting.declare_root!(server)
           ToolContract.apply!(server)
@@ -297,7 +293,7 @@ module Woods
           # exists answers at once (see IndexWait).
           install_index_wait(server, index_wait) if index_wait
           server.instructions = InitializationGuidance.for(
-            server.tools.keys, identity: launch_identity, awaiting: (index_dir.to_s if awaiting)
+            server.tools.keys, identity: ServedIdentity.read(index_dir), awaiting: (index_dir.to_s if awaiting)
           )
 
           # Last, after every conditional registration above — the whole point is
@@ -2787,7 +2783,9 @@ module Woods
         end
 
         def define_woods_status_tool(server, reader, retriever, router, bootstrap_state, hydration, respond,
-                                     index_wait = nil, served_identities = nil)
+                                     index_wait = nil)
+          served_identities = index_wait&.served_identities ||
+                              ServedIdentity::LaunchSnapshot.new(index_dir: router.current_index_dir)
           server.define_tool(
             name: 'woods_status',
             description: 'Diagnose whether the Woods index and server are healthy. Leads with identity: the ' \
