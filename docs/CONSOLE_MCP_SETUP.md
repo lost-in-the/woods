@@ -3,7 +3,10 @@
 > **Removed in Woods 2.2.0.** [Console removed](CONSOLE_REMOVED.md) says why and lists the cleanup steps.
 
 This page is for applications still on Woods 2.1.x or 1.6.x.
-The Console still exists there and is unsupported; turn it off if you enabled it.
+Do not enable the Console on those lines, and turn it off if you enabled it.
+That guidance does not cancel vulnerability fixes on supported maintenance lines;
+[SECURITY.md](../SECURITY.md) defines which boundary failures still receive patches on 2.1.x and 1.6.x.
+On Woods 2.2.0 and later, follow [Console removed](CONSOLE_REMOVED.md) instead.
 
 ## Turning the Console off
 
@@ -40,27 +43,25 @@ It gives you every other change as a manual step, the token always among them.
    Unset `WOODS_CONSOLE_CONFIG`, and move `~/.woods/console.yml` aside if nothing else uses it.
 5. **Processes.** Remove any Compose service, Procfile line or script that runs `woods:console` or `woods-console-mcp`.
    Restart the Rails processes, because Woods reads the switch at boot.
-6. **Check.** `bin/rails runner 'p Woods.configuration.console_mcp_enabled'` prints `false` (or `nil`).
-   `bin/rake woods:console < /dev/null; echo $?` prints these two lines and `1`:
+6. **Check.** On Woods 2.1.x and 1.6.x, `bin/rails runner 'p Woods.configuration.console_mcp_enabled'` prints
+   `false` (or `nil`), and `bin/rake woods:console < /dev/null; echo $?` prints this line and `1`:
 
    ```text
-   [woods] DEPRECATED: The Console MCP server is deprecated and will be removed in Woods 3.0. Existing setups keep working through 2.x; use the Index Server for structural questions (see docs/CONSOLE_MCP_SETUP.md).
    Woods Console MCP is disabled. Set Woods.configuration.console_mcp_enabled = true to enable. See docs/CONSOLE_MCP_SETUP.md for the full security posture.
    ```
 
    An exit status of `0` means the Console started and is still on.
    Over HTTP, a request to the Console path no longer answers `401`; it reaches the application (usually `404`).
+   On Woods 2.2.0 and later, follow [Console removed](CONSOLE_REMOVED.md) instead:
+   the rake check prints the 2.2.0 removal line on stderr and exits `1` without loading Rails.
 
-On Woods 2.1 the keys and steps are the same, and the check prints only the second line.
-On Woods 1.6:
+On Woods 1.6.x:
 
 - `console_mcp_http_enabled` does not exist, and the automatic HTTP mount is added only while the switch is on at boot.
 - A `Woods::Console::RackMiddleware` mounted by hand answers `410` with `woods_console_disabled` once the switch is off.
 - The `woods-console-mcp` launcher always reports "disabled", because it does not load the application's initializer.
   Use the `bin/rake woods:console` check instead.
 - Older 1.6 guides name `CODEBASE_CONSOLE_CONFIG`; 1.6.4 reads only `WOODS_CONSOLE_CONFIG`, so unset both.
-
-The rest of this guide is for existing setups.
 
 ## The full guide
 

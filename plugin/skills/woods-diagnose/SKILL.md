@@ -1,6 +1,9 @@
 ---
 name: woods-diagnose
-description: Diagnose Woods failures layer by layer — Rails boot, published index, MCP process and path, semantic retrieval, Console — changing nothing until the failing layer is identified. Use when Woods extraction, index validation, an MCP connection, retrieval, storage, or Console access fails or looks stale, or when expected tools are missing from a connected server.
+description: >-
+  Diagnose Woods failures layer by layer — Rails boot, published index, MCP process and path, semantic retrieval —
+  changing nothing until the failing layer is identified. Use when Woods extraction, index validation, an MCP
+  connection, retrieval, or storage fails or looks stale, or when expected tools are missing from a connected server.
 ---
 
 # Woods diagnosis

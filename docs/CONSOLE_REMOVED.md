@@ -13,8 +13,11 @@ Keeping it safe is not viable, so Woods no longer ships it.
 ## Cleaning up after an upgrade
 
 1. **MCP client entry.** Remove the Console entry from `.mcp.json` and from any user-level client configuration.
-   It is the entry that runs `woods:console`, `woods-console-mcp` or `exe/woods-console`,
-   or whose URL ends in `/mcp/console`.
+   It is the entry that runs `woods:console`, `woods-console-mcp` or `exe/woods-console`.
+   For HTTP, remove only the entry whose URL is this application's confirmed Console endpoint, query aside:
+   the same scheme, host and port, and the exact configured Console path (default `/mcp/console`).
+   An entry at that path on another host or port belongs to another application: keep it.
+   A URL whose path only starts with it, such as `/mcp/console-metrics`, may be another server: confirm it first.
    Keep the Index Server entry (`woods-mcp`, `woods-mcp-start` or `woods-mcp-http`).
 2. **Rack mount.** Remove any `Woods::Console::RackMiddleware` line you added by hand.
 3. **Token.** Remove `WOODS_CONSOLE_MCP_TOKEN` from the application environment and its secret store,
@@ -39,5 +42,7 @@ The Woods Console MCP server was removed in Woods 2.2.0. See docs/CONSOLE_REMOVE
 - **On the command line:** `rake woods:console`, `exe/woods-console` and `woods-console-mcp` print the line on
   stderr and exit with status 1.
 
-On the 1.6.x and 2.1.x lines the Console still exists and is unsupported.
-To turn it off there, see [Console MCP Server](CONSOLE_MCP_SETUP.md).
+On the 1.6.x and 2.1.x lines the Console still exists: do not enable it, and turn it off if you did.
+That guidance does not cancel vulnerability fixes on supported maintenance lines;
+[SECURITY.md](../SECURITY.md) defines which boundary failures still receive patches on 2.1.x and 1.6.x.
+To turn the Console off there, see [Turning the Console off](CONSOLE_MCP_SETUP.md#turning-the-console-off).
