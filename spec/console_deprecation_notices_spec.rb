@@ -4,71 +4,98 @@ require 'spec_helper'
 require 'fileutils'
 require 'json'
 require 'open3'
+require 'rbconfig'
 require 'shellwords'
 require 'tmpdir'
+require 'woods/console'
 
-RSpec.describe 'Console MCP deprecation notices' do
+RSpec.describe 'Console removal notices' do
   let(:root) { File.expand_path('..', __dir__) }
 
   def read(path)
     File.read(File.join(root, path), encoding: Encoding::UTF_8)
   end
 
-  it 'opens docs/CONSOLE_MCP_SETUP.md with the deprecation, the removal release and what to use instead' do
-    head = read('docs/CONSOLE_MCP_SETUP.md').lines.first(14).join
-
-    expect(head).to match(/\*\*Deprecated\.\*\*/)
-    expect(head).to include('Woods 3.0', 'Index Server', 'bin/rails runner')
+  let(:current_pages) do
+    %w[README.md SECURITY.md CLAUDE.md AGENTS.md CONTRIBUTING.md
+       lib/generators/woods/templates/woods.rb.tt plugin/.claude-plugin/plugin.json] +
+      Dir.chdir(root) { Dir['docs/*.md'] + Dir['plugin/skills/*/SKILL.md'] }
   end
 
-  %w[README.md docs/README.md SECURITY.md CLAUDE.md docs/MCP_SERVERS.md
-     plugin/skills/woods-mcp-config/SKILL.md plugin/skills/woods-setup/SKILL.md].each do |path|
-    it "marks the Console deprecated in #{path}, naming the removal release" do
-      expect(read(path)).to match(/Console[^\n]*deprecated[^\n]*3\.0|deprecated[^\n]*Console[^\n]*3\.0/i)
+  it 'gives the removal its own page: the release, why, complete endpoint cleanup and security scope' do
+    page = read('docs/CONSOLE_REMOVED.md')
+
+    expect(page).to include('Woods 2.2.0', Woods::Console::REMOVED_MESSAGE, 'scheme, host and port',
+                            'exact configured Console path', 'SECURITY.md',
+                            'CONSOLE_MCP_SETUP.md#turning-the-console-off')
+    expect(page).not_to include('ends in `/mcp/console`')
+    expect(page.scan(/^## .*$/)).to eq(['## Why', '## Cleaning up after an upgrade'])
+  end
+
+  it 'stops every removed Console tombstone entry point with the 2.2.0 removal message' do
+    message = Woods::Console::REMOVED_MESSAGE
+
+    expect { Woods::Console::RackMiddleware.new(->(_env) { [200, {}, ['ok']] }) }
+      .to raise_error(Woods::ConfigurationError, message)
+
+    %w[exe/woods-console exe/woods-console-mcp].each do |path|
+      stdout, stderr, status = Open3.capture3(RbConfig.ruby, File.join(root, path), stdin_data: '')
+      expect([stdout, stderr, status.exitstatus]).to eq(['', "#{message}\n", 1])
     end
   end
 
-  it 'gives the Console guide a "What to use instead" section for other pages to link to' do
-    expect(read('docs/CONSOLE_MCP_SETUP.md')).to match(/^## What to use instead$/)
+  it 'suggests no replacement for the Console on any current page or skill' do
+    suggesting = (current_pages + %w[docs/CONSOLE_REMOVED.md]).uniq.select do |path|
+      read(path).match?(/what-to-use-instead|database MCP|scrubbed replica/i)
+    end
+
+    expect(suggesting).to eq([])
   end
 
-  %w[docs/AGENT_SETUP.md docs/GETTING_STARTED.md docs/INTERNALS.md docs/MCP_SERVERS.md docs/DOCKER_SETUP.md
-     docs/FAQ.md docs/README.md README.md].each do |path|
-    it "limits the Console to existing setups in #{path} and links the alternatives" do
-      text = read(path)
+  it 'keeps the Console guide as a pointer to the removal for the 2.1.x and 1.6.x lines' do
+    head = read('docs/CONSOLE_MCP_SETUP.md').lines.first(10).join
 
-      expect(text).to include('Existing setups keep working; new setups should not enable it.')
-      expect(text).to match(/CONSOLE_MCP_SETUP\.md#what-to-use-instead/)
+    expect(head).to include('Removed in Woods 2.2.0', 'CONSOLE_REMOVED.md', '2.1.x', '1.6.x', 'SECURITY.md')
+  end
+
+  %w[docs/README.md SECURITY.md CLAUDE.md docs/MCP_SERVERS.md].each do |path|
+    it "names the removal release in #{path}" do
+      expect(read(path)).to match(/Console[^\n]*removed[^\n]*2\.2\.0/i)
     end
   end
 
-  it 'marks the Console section of the install template deprecated and tells new setups to leave it off' do
-    section = read('lib/generators/woods/templates/woods.rb.tt')[/# ── Console MCP.*?(?=# ── )/m]
+  it 'names the removal in README.md, which names versions only inside release-state fences' do
+    expect(read('README.md')).to match(/Console[^\n]*removed/).and include('docs/CONSOLE_REMOVED.md')
+  end
 
-    expect(section).to include('DEPRECATED', 'Woods 3.0', 'New setups')
-    expect(section).to match(/^\s*#\s*config\.console_mcp_enabled\s*=\s*false/)
+  it 'leaves no current page, skill or manifest calling the Console deprecated or scheduled for Woods 3.0' do
+    deprecated = current_pages.select do |path|
+      read(path).match?(/Console[^\n]{0,80}(?:deprecated|Woods 3\.0)|(?:deprecated|Woods 3\.0)[^\n]{0,80}Console/i)
+    end
+
+    expect(deprecated).to eq([])
   end
 
   describe 'turning the Console off' do
     let(:guide) { read('docs/CONSOLE_MCP_SETUP.md') }
     let(:section) { guide[/^## Turning the Console off$.*?(?=^## )/m] }
     let(:skill) { read('plugin/skills/woods-console-disable/SKILL.md') }
-    let(:disabled_line) do
-      read('exe/woods-console')[/unless Woods\.configuration\.console_mcp_enabled\n\s*warn (.*?)\n\s*exit 1/m, 1]
-        .scan(/'([^']*)'/).join
+    let(:older_line_disabled_line) do
+      'Woods Console MCP is disabled. Set Woods.configuration.console_mcp_enabled = true to enable. ' \
+        'See docs/CONSOLE_MCP_SETUP.md for the full security posture.'
     end
-    let(:deprecated_line) do
-      require 'woods/console/deprecation_notice'
-      "[woods] DEPRECATED: #{Woods::Console::DEPRECATION_MESSAGE}"
+    let(:removed_line) { Woods::Console::REMOVED_MESSAGE }
+
+    it 'has a section in the Console guide that names the skill and routes 2.2+ to the removal guide' do
+      expect(section).to include('woods-console-disable', 'CONSOLE_REMOVED.md')
     end
 
-    it 'has a section in the Console guide that names the skill' do
-      expect(section).to include('woods-console-disable')
-    end
+    it 'scopes the guide check to 2.1.x/1.6.x and distinguishes 2.2+ removal from older-line disabled in the skill' do
+      expect(section).to include(older_line_disabled_line)
+      expect(section).not_to include('[woods] DEPRECATED:', 'Woods 3.0')
 
-    it 'quotes, in the guide and the skill, exactly the lines a disabled Console prints' do
-      expect(disabled_line).to start_with('Woods Console MCP is disabled.')
-      [section, skill].each { |text| expect(text).to include(disabled_line, deprecated_line) }
+      expect(skill).to include(removed_line, older_line_disabled_line, 'CONSOLE_REMOVED.md')
+      expect(skill).not_to include('[woods] DEPRECATED:', 'Woods 3.0')
     end
 
     it 'covers every place the Console can be switched on or reached' do
@@ -78,9 +105,9 @@ RSpec.describe 'Console MCP deprecation notices' do
       end
     end
 
-    it 'keeps the skill to its safety rules and the alternatives' do
+    it 'keeps the skill to its safety rules and canonical links' do
       expect(skill).to include('Never delete a file.', 'Never print a value.', 'Leave the Index Server alone.',
-                               'Ask before every edit.', 'Name keys, not values,', 'bin/rails runner', 'Woods 3.0',
+                               'Ask before every edit.', 'Name keys, not values,', 'CONSOLE_REMOVED.md',
                                'CONSOLE_MCP_SETUP.md#turning-the-console-off')
     end
 
@@ -490,6 +517,11 @@ RSpec.describe 'Console MCP deprecation notices' do
         expect(frontmatter).to match(/^name: #{Regexp.escape(skill)}$/)
         expect(frontmatter).to match(/^description: \S/)
       end
+    end
+    it 'removes stale Console wording from woods-diagnose frontmatter' do
+      frontmatter = read('plugin/skills/woods-diagnose/SKILL.md')[/\A---\n(.*?)\n---\n/m, 1]
+
+      expect(frontmatter).not_to match(/Console/i)
     end
   end
 end
