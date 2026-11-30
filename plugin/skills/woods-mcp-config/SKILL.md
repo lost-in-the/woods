@@ -142,7 +142,7 @@ generator write the path-free container entry:
     "woods": {
       "type": "stdio",
       "command": "sh",
-      "args": ["-c", "if [ -n \"$CLAUDE_PROJECT_DIR\" ]; then cd \"$CLAUDE_PROJECT_DIR\" || exit 1; fi; exec docker compose exec -T -e WOODS_MCP_CLIENT_ROOT_MAP=\"$WOODS_MCP_CLIENT_ROOT_MAP\" app bundle exec woods-mcp-start --checkout --await-index --client-root \"$PWD\""]
+      "args": ["-c", "if [ -n \"$CLAUDE_PROJECT_DIR\" ]; then cd \"$CLAUDE_PROJECT_DIR\" || exit 1; fi; id=\"$(test -f \"$(git rev-parse --show-toplevel 2>/dev/null)/.git\" && echo linked || echo main):$(git rev-parse --verify -q HEAD 2>/dev/null):$(git branch --show-current 2>/dev/null)\"; exec docker compose exec -T -e WOODS_MCP_CLIENT_ROOT_MAP=\"$WOODS_MCP_CLIENT_ROOT_MAP\" app bundle exec woods-mcp-start --checkout --await-index --client-root \"$PWD\" --client-identity \"$id\""]
     }
   }
 }
@@ -150,9 +150,14 @@ generator write the path-free container entry:
 
 `--client-root "$PWD"` hands the session's directory to the server, which
 refuses another checkout's index. Without a developer-exported
-`WOODS_MCP_CLIENT_ROOT_MAP` it warns that the client's checkout cannot be
-determined. A linked worktree reaches the running service only with a pinned
-Compose project name. Before `2.2.0`, use the explicit form:
+`WOODS_MCP_CLIENT_ROOT_MAP`, when the client root does not resolve inside the
+container and the served checkout has a usable identity, `--client-identity`
+compares worktree kind, HEAD and branch: a linked worktree (or another commit
+or branch) against the main checkout is refused, while an agreeing identity
+starts with one agreement warning (without a usable served identity, the server
+reports `client_root_unresolved` instead of refusing). A linked worktree
+reaches the running service only with a pinned Compose project name. Before
+`2.2.0`, use the explicit form:
 
 ```json
 {
@@ -175,10 +180,12 @@ override; the shared root selects the primary checkout's HEAD. Follow the
 [worktree mount guide](https://github.com/lost-in-the/woods/blob/v2.1.0/docs/TROUBLESHOOTING.md#git-directory-mounts-for-linked-worktrees).
 
 From Woods `2.2.0` (check the installed version's release notes), register each
-checkout with its own index: `woods-mcp-start` refuses an index that belongs to a
-different checkout unless given `--allow-mismatch` or
-`WOODS_MCP_ALLOW_MISMATCH=1`, and a branch difference only warns. Verify with
-`woods_status.identity.client_matches`.
+checkout with its own index: `woods-mcp-start` refuses an index that belongs to
+a different checkout unless given `--allow-mismatch` or
+`WOODS_MCP_ALLOW_MISMATCH=1`. For the same resolved checkout, a branch
+difference only warns; when the client root does not resolve and
+`--client-identity` is compared, a branch difference is refused as a mismatch
+(`client_identity_differs`). Verify with `woods_status.identity.client_matches`.
 
 From Woods `2.2.0` (check the installed version's release notes), `woods_status`
 summarizes the other linked checkouts by state by default; pass

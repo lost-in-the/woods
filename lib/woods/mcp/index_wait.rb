@@ -67,16 +67,22 @@ module Woods
       # @return [String] ISO 8601 time the server started waiting
       attr_reader :since
 
+      # @return [ServedIdentity::LaunchSnapshot] launch-time identities of served checkouts
+      attr_reader :served_identities
+
       # @param index_dir [String, Pathname] the directory an index is awaited in
       # @param reader [#manifest_present?] the server's launch reader
       # @param boot [Hash] what startup wired: `snapshots:` and `retriever:`
       #   (booleans), for {#restart_recommended}
-      def initialize(index_dir:, reader:, boot: {})
+      # @param served_identities [ServedIdentity::LaunchSnapshot, nil]
+      #   launch-time identities of served checkouts
+      def initialize(index_dir:, reader:, boot: {}, served_identities: nil)
         @index_dir = index_dir.to_s
         @reader = reader
         @boot = boot
         @since = Time.now.utc.iso8601
         @ready = false
+        @served_identities = served_identities || ServedIdentity::LaunchSnapshot.new(index_dir: @index_dir)
       end
 
       # @return [Symbol] `:ready` once a published index has been readable
@@ -114,7 +120,10 @@ module Woods
       # @param manifest [Hash, nil]
       # @return [String, nil]
       def mismatch_in(reader, manifest)
-        identity = ServedIdentity.pinned(@index_dir, reader: reader, manifest: manifest)
+        identity = ServedIdentity.pinned(
+          @index_dir,
+          reader: reader, manifest: manifest, served_identities: @served_identities
+        )
         identity.refusal_message if identity.client_matches == false && !ServedIdentity.allow_mismatch?
       end
 
