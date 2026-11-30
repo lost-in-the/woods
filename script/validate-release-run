@@ -23,6 +23,9 @@ REQUIRED_CI_JOBS = {
   'live-backends' => 'Live backends (pgvector + Qdrant + Solid Cache + Redis)',
   'http-transport' => 'MCP transports (official clients)',
   'minimum-dependencies' => 'Minimum runtime dependencies (Ruby 3.0)',
+  'c-locale' => 'Artifact readers under a POSIX locale',
+  'package-smoke' => 'Packaged gem smoke',
+  'ci-gate' => 'CI gate',
   'coverage' => 'coverage',
   'security' => 'security',
   'lint' => 'lint',
@@ -51,6 +54,26 @@ rescue Errno::ENOENT => e
   fail_validation("GitHub API request failed: #{e.message}")
 rescue JSON::ParserError => e
   fail_validation("GitHub API returned invalid JSON for #{endpoint}: #{e.message}")
+end
+
+def flatten_paginated_pages(pages, key, endpoint)
+  valid = pages.is_a?(Array) && pages.all? { |page| page.is_a?(Hash) && page[key].is_a?(Array) }
+  fail_validation("GitHub API returned unexpected paginated payload for #{endpoint}") unless valid
+
+  pages.flat_map { |page| page.fetch(key) }
+end
+
+def github_api_paginated(endpoint, key)
+  separator = endpoint.include?('?') ? '&' : '?'
+  paginated_endpoint = "#{endpoint}#{separator}per_page=100"
+  stdout, stderr, status = Open3.capture3('gh', 'api', '--method', 'GET', '--paginate', '--slurp', paginated_endpoint)
+  fail_validation("GitHub API request failed for #{paginated_endpoint}: #{stderr.strip}") unless status.success?
+
+  flatten_paginated_pages(JSON.parse(stdout), key, paginated_endpoint)
+rescue Errno::ENOENT => e
+  fail_validation("GitHub API request failed: #{e.message}")
+rescue JSON::ParserError => e
+  fail_validation("GitHub API returned invalid JSON for #{paginated_endpoint}: #{e.message}")
 end
 
 begin
@@ -116,7 +139,7 @@ begin
   end
 
   ReleaseProfile.validate_candidate!(tag, release_sha)
-  run_jobs = github_api("/repos/#{repository}/actions/runs/#{run_id}/jobs").fetch('jobs', [])
+  run_jobs = github_api_paginated("/repos/#{repository}/actions/runs/#{run_id}/jobs", 'jobs')
   if (exact_jobs = ReleaseProfile.exact_ci_jobs(tag))
     exact_jobs.each do |name|
       matches = run_jobs.select { |job| job['name'] == name }
@@ -150,7 +173,7 @@ begin
   # guarantee that: two jobs resolving "the artifact named X in run Y" at
   # different points in time can disagree if the run was rerun in between.
   artifact_name = "woods-release-#{release_sha}"
-  artifacts = github_api("/repos/#{repository}/actions/runs/#{run_id}/artifacts").fetch('artifacts', [])
+  artifacts = github_api_paginated("/repos/#{repository}/actions/runs/#{run_id}/artifacts", 'artifacts')
   named_artifacts = artifacts.select { |candidate| candidate['name'] == artifact_name }
 
   fail_validation("no artifact named #{artifact_name} exists in CI run #{run_id}") if named_artifacts.empty?
@@ -162,6 +185,12 @@ begin
 
   artifact = named_artifacts.first
   artifact_id = artifact['id']
+  if artifact['expired'] == true
+    fail_validation(
+      "artifact #{artifact_name} (id #{artifact_id}) in CI run #{run_id} is expired; " \
+      'refusing to publish an expired artifact'
+    )
+  end
   artifact_digest = artifact['digest'].to_s
 
   # The GitHub API's digest covers the whole uploaded artifact archive (here:

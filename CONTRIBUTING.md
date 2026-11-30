@@ -277,16 +277,25 @@ Accepted crash/eviction limits are documented in the
 script/ci-local                 # lint, unit with coverage, booted Rails rows
 script/ci-local --skip-booted   # quick run
 script/ci-local --only booted   # after an extraction change
+script/ci-local --only c-locale # POSIX artifact-reader specs under LC_ALL=C
+script/ci-local --only release  # release_v2, packaged gem smoke, and release:preflight
 script/ci-local --full          # booted rows at 60 operations, seeds 1,2,3
 script/ci-local --hosted-pr     # PR rows only: Ruby 4.0 / Rails 8.1 at smoke depth
 script/ci-local --check         # environment checks only; no gates or provisioning
 script/ci-local --only booted --match incremental_equivalence   # one booted step
 ```
 
-- **lint:** surface inventory and RuboCop on Ruby 3.3.
+- **lint:** surface inventory, RuboCop, `script/check-line-length origin/main`,
+  self-map accuracy (`WOODS_RUN_SELF_MAP=1`), and `actionlint` (when runnable on `PATH`) on Ruby 3.3.
 - **unit:** the retrieval-quality gate, then `script/parallel-rspec` with coverage on Ruby 3.3.
-- **booted:** the `rails-matrix` steps for Ruby 4.0 / Rails 8.1 and Ruby 3.0 / Rails 6.0, with the same step grouping as `ci.yml`.
-- **omitted:** other Ruby/Rails rows, Rails 7.2 fixture bundles, minimum dependencies, live backends, MCP transport/Inspector, package, security, POSIX-locale and other hosted jobs. A filtered `--match` run also omits the other booted steps.
+- **booted:** the `rails-matrix` specs parsed directly from `.github/workflows/ci.yml` for Ruby 4.0 / Rails 8.1
+  and Ruby 3.0 / Rails 6.0, delegated to `script/parallel-booted`.
+- **c-locale:** `LC_ALL=C LANG=C` over the exact POSIX artifact-reader specs parsed from `.github/workflows/ci.yml`.
+- **release:** `spec/release_v2`, `WOODS_RUN_PACKAGE_INSTALL=1 spec/integration/packaged_gem_spec.rb`,
+  and `bin/rake release:preflight` when `gh` is authenticated.
+- **omitted:** other Ruby/Rails rows, Rails 7.2 fixture bundles, minimum dependencies, live backends,
+  MCP transport/Inspector, security and other hosted jobs.
+  A filtered `--match` run also omits the other booted steps.
 
 One-time setup (the host base Gemfile has no Rails, so the booted rows need their own gemfiles and Rubies):
 
@@ -692,6 +701,34 @@ inherits the normal v2 required-job list and
 `spec/integration/packaged_gem_spec.rb`. An omitted override does not select
 legacy jobs or waive validation. Review candidate CI against trusted-main
 `script/release_profile.rb` and `script/validate-release-run`.
+
+### Pending security maintenance profiles
+
+The separate `1.6.5` and `2.1.1` maintenance profiles start disabled.
+Their immutable bases are the published `v1.6.4` and `v2.1.0` commits,
+respectively.
+Each uses its own `release/<version>` target.
+Keep all previously published profile pins unchanged.
+
+Protect a target before creating it.
+Qualify the prepared candidate privately while disclosure is embargoed.
+At the coordinated release window, require the candidate's complete upstream
+protected-branch CI before separately reviewing and setting its exact SHA pin
+in trusted main.
+A local report, earlier candidate SHA, or temporary advisory fork cannot
+substitute for those checks.
+Do not publish details merely to obtain CI early.
+
+`1.6.5` retains the 19-job legacy matrix, real security backends, installed
+maintenance-package spec, and MCP `0.23.0` activation floor for the oldest Ruby
+package row.
+`2.1.1` uses the normal v2 CI and installed-package contract.
+Every profile still requires fresh tag-push CI, the same immutable gem
+artifact, protected-environment approval, and post-approval history and
+pre-push tag verification.
+Tags, dispatch, publication and live branch rules remain maintainer steps.
+No pending profile authorizes publication until its pin has been separately
+reviewed after upstream qualification.
 
 ### Stable branches
 
