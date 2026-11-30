@@ -30,7 +30,7 @@ A valid invocation keeps working, except under the refusal rule below.
 | Rake task names and arguments | `lib/tasks/woods.rake`, `woods_checks.rake`, `woods_evaluation.rake`; `rake_tasks` in the inventory |
 | Executables, flags, arguments | `exe/`, `spec.executables` in `woods.gemspec`; `executables` in the inventory |
 | Rails generators and options | `lib/generators/woods/` |
-| MCP tool and resource names, parameters, required parameters, accepted values | `lib/woods/mcp/server.rb` and the tool files beside it; `lib/woods/console/`; `index_mcp`, `console_mcp` in the inventory |
+| MCP tool and resource names, parameters, required parameters, accepted values | `lib/woods/mcp/server.rb` and the tool files beside it; `index_mcp` in the inventory |
 | Ruby entry points | `public_woods_methods` in the inventory (`Woods.configure`, `Woods.extract!` and the rest); [`Woods::PublishedIndex`](PUBLISHED_INDEX.md) |
 | Index envelope | [Index readers](#index-readers) |
 | Lowest supported Ruby and Rails | `required_ruby_version` and `railties` in `woods.gemspec` |
@@ -98,6 +98,7 @@ Ignore fields you do not know, and read each unit's type from the unit, not from
   in a process, a notice in its documentation, and a named replacement or a statement that there is none.
 - It keeps working without change until it is removed.
 - A stable surface is removed no earlier than the next major release, and the warning names it: "removed in Woods 3.0".
+  The only exception is a feature whose security model is no longer viable (see below).
 - A documented index or structured output field can be removed in a later minor release,
   at least one minor release after its deprecation.
 - A renamed input keeps its old name working: `WOODS_OBSIDIAN_*` is still read when `WOODS_MARKDOWN_*` is unset.
@@ -109,5 +110,16 @@ Ignore fields you do not know, and read each unit's type from the unit, not from
 | `woods:notion_sync`, `woods:send`, the `notion_sync` tool, `notion_*` configuration | 2.2 | `woods:markdown` | 3.0 |
 | `woods:unblocked_sync`, `woods:relay` | 2.2 | `woods:markdown` | 3.0 |
 | `woods:obsidian`, `woods:vault` | 2.2 | `woods:markdown` with `WOODS_MARKDOWN_OBSIDIAN=1` | 3.0 |
-| Console MCP server: `woods-console-mcp`, `woods-console`, `woods:console` | 2.2 | See [#1098](https://github.com/lost-in-the/woods/issues/1098) | 3.0 |
 | State machine `metadata.callbacks` | 2.2 | `metadata.transition_callbacks` | 2.3 at the earliest |
+
+### Security-viability exceptions
+
+- **Console MCP server (removed in 2.2.0):** `woods-console-mcp`, `woods-console`, `woods:console` and
+  `Woods::Console::RackMiddleware` were removed in Woods 2.2.0 rather than waiting for 3.0.
+  Filtering secrets out of live Active Record query output cannot be made complete, so keeping the Console safe is
+  not viable.
+  Existing 1.6.x and 2.1.x release lines retain vulnerability support per
+  [SECURITY.md](../SECURITY.md#supported-versions).
+  Operators turning the Console off can follow the shutdown and cleanup instructions (including the
+  `woods-console-disable` plugin skill), and use the Index Server for structural questions or `bin/rails runner`
+  for operator-controlled live inspection.
