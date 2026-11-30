@@ -604,10 +604,10 @@ module Woods
       # sweeps the rest, so seeding those is work the run undoes.
       profile_phase('payload seed') { begin_payload!(rewritten_dirs: replaced_payload_dirs) }
 
-      # Eager load once — all extractors need loaded classes for introspection.
-      profile_phase('eager load') { safe_eager_load! }
-      profile_phase('component load') { load_runtime_discovery_files }
       Extraction::ServedPools.during do |served|
+        # Eager load once — all extractors need loaded classes for introspection.
+        profile_phase('eager load') { safe_eager_load! }
+        profile_phase('component load') { load_runtime_discovery_files }
         @schema_readability = profile_phase('schema readability') { read_schema_readability }
 
         # Phase 1: Extract all units
@@ -2224,10 +2224,9 @@ module Woods
     # @return [Integer, nil] connections not currently leased in the
     #   scarcest pool; nil without ActiveRecord or a pool to ask
     def available_pool_connections
-      pool = configured_connection_pool
-      return nil unless pool
+      return nil unless defined?(ActiveRecord::Base)
 
-      worker_pools(pool).filter_map { |candidate| free_connections(candidate) }.min
+      worker_pools(configured_connection_pool).filter_map { |candidate| free_connections(candidate) }.min
     rescue StandardError
       nil
     end
@@ -2238,10 +2237,11 @@ module Woods
     # thread, so a second pool smaller than the worker count leaves a worker
     # waiting on it until `checkout_timeout`.
     #
-    # @param default_pool [Object] {#configured_connection_pool}
+    # @param default_pool [Object, nil] {#configured_connection_pool}, or nil
+    #   when no default pool is configured
     # @return [Array<Object>] distinct pools, the default one first
     def worker_pools(default_pool)
-      [default_pool, *listed_connection_pools.reject { |pool| replica_pool?(pool) }].uniq
+      [default_pool, *listed_connection_pools.reject { |pool| replica_pool?(pool) }].compact.uniq
     end
 
     # @return [Integer, nil] the pool's connections nobody leases, nil when

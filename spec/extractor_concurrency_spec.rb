@@ -5,6 +5,7 @@ require 'pathname'
 require 'tmpdir'
 require 'fileutils'
 require 'active_support'
+require 'active_support/notifications'
 require 'active_support/core_ext/time'
 require 'active_support/core_ext/enumerable'
 require 'active_support/core_ext/object/blank'
@@ -271,6 +272,23 @@ RSpec.describe Woods::Extractor, 'concurrent extraction' do
         expect(extractor.send(:concurrent_extraction_workers, 7)).to eq(3)
       end
 
+      it 'sizes by listed writable pools when configured_connection_pool returns nil' do
+        stub_handler(nil, [pool(size: 2, busy: 0), pool(size: 1, busy: 1, replica: true)])
+        expect(extractor.send(:concurrent_extraction_workers, 7)).to eq(2)
+      end
+
+      it 'sizes by listed writable pools when ActiveRecord::Base has no default connection established' do
+        not_established = stub_const('ActiveRecord::ConnectionNotEstablished', Class.new(StandardError))
+        handler = Object.new
+        secondary = pool(size: 3, busy: 1)
+        handler.define_singleton_method(:connection_pool_list) { [secondary] }
+        ar_base = double('AR', connection_handler: handler)
+        allow(ar_base).to receive(:connection_pool).and_raise(not_established)
+        stub_const('ActiveRecord::Base', ar_base)
+
+        expect(extractor.send(:concurrent_extraction_workers, 7)).to eq(2)
+      end
+
       it 'runs every extractor on the calling thread when a second pool has no free connection' do
         Woods.configure { |c| c.concurrent_extraction = true }
         allow(Woods::ModelNameCache).to receive_messages(model_names: [], model_names_regex: /(?!)/)
@@ -295,6 +313,48 @@ RSpec.describe Woods::Extractor, 'concurrent extraction' do
         expect(seen).not_to be_empty
         expect(seen.uniq).to eq([Thread.current])
       end
+    end
+  end
+
+  # ── Served-pool tracking across eager load ──────────────────────────
+
+  describe 'served-pool tracking across eager load' do
+    let(:not_established) { stub_const('ActiveRecord::ConnectionNotEstablished', Class.new(StandardError)) }
+    let(:checkout_timeout) { stub_const('ActiveRecord::ConnectionTimeoutError', Class.new(not_established)) }
+    let(:secondary_pool) { Object.new }
+
+    before do
+      allow(Woods::ModelNameCache).to receive_messages(model_names: [], model_names_regex: /(?!)/)
+      allow(Woods::Extractors::TableCatalog).to receive(:schema_readability).and_return([])
+
+      Woods::Extractor::EXTRACTORS.each do |type, klass|
+        extractor_double = double(package_roots: [])
+        if type == :models
+          allow(extractor_double).to receive(:extract_all) do
+            Woods::SourceInputs::ConsumerErrors.record_read_failure(
+              extractor_double, checkout_timeout.new('could not obtain a connection'), secondary_pool
+            )
+            []
+          end
+        else
+          allow(extractor_double).to receive(:extract_all).and_return([])
+        end
+        allow(klass).to receive(:new).and_return(extractor_double)
+      end
+    end
+
+    it 'treats a secondary pool queried during eager load as served if a later schema read on it fails' do
+      connection = double('Connection', pool: secondary_pool)
+      allow(extractor).to receive(:safe_eager_load!) do
+        ActiveSupport::Notifications.instrument('sql.active_record', connection: connection) { nil }
+      end
+
+      expect { extractor.extract_all }
+        .to raise_error(Woods::ExtractionError, /Database reads failed for models/)
+    end
+
+    it 'does not refuse when the failed secondary pool never answered during eager load or extraction' do
+      expect { extractor.extract_all }.not_to raise_error
     end
   end
 end
