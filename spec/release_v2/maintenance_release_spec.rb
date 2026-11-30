@@ -95,7 +95,7 @@ RSpec.describe 'trusted maintenance release profile' do
   end
 
   it 'does not select maintenance requirements for any other tag or caller environment' do
-    %w[v1.6.2 v1.6.5 v2.0.0.beta3].each do |tag|
+    %w[v1.6.2 v1.6.6 v2.0.0.beta3].each do |tag|
       expect(ReleaseProfile.maintenance?(tag)).to be(false)
       expect(ReleaseProfile.branch(tag)).to eq('main')
       expect(ReleaseProfile.package_spec(tag)).to eq('spec/integration/packaged_gem_spec.rb')
@@ -319,7 +319,7 @@ RSpec.describe 'trusted maintenance release profile' do
       expect(ReleaseProfile.exact_ci_jobs(release_tag)).to eq(maintenance_jobs)
       expect(ReleaseProfile.exact_ci_jobs('v1.6.3')).not_to include('Maintenance security backends')
       expect(ReleaseProfile.package_mcp_floor(release_tag)).to eq('0.23.0')
-      %w[v1.6.4.alpha v1.6.4.rc1 v1.6.5].each do |tag|
+      %w[v1.6.4.alpha v1.6.4.rc1 v1.6.6].each do |tag|
         expect(ReleaseProfile.maintenance?(tag)).to be(false)
         expect(ReleaseProfile.branch(tag)).to eq('main')
       end

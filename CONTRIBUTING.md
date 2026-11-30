@@ -692,6 +692,34 @@ inherits the normal v2 required-job list and
 legacy jobs or waive validation. Review candidate CI against trusted-main
 `script/release_profile.rb` and `script/validate-release-run`.
 
+### Pending security maintenance profiles
+
+The separate `1.6.5` and `2.1.1` maintenance profiles start disabled.
+Their immutable bases are the published `v1.6.4` and `v2.1.0` commits,
+respectively.
+Each uses its own `release/<version>` target.
+Keep all previously published profile pins unchanged.
+
+Protect a target before creating it.
+Qualify the prepared candidate privately while disclosure is embargoed.
+At the coordinated release window, require the candidate's complete upstream
+protected-branch CI before separately reviewing and setting its exact SHA pin
+in trusted main.
+A local report, earlier candidate SHA, or temporary advisory fork cannot
+substitute for those checks.
+Do not publish details merely to obtain CI early.
+
+`1.6.5` retains the 19-job legacy matrix, real security backends, installed
+maintenance-package spec, and MCP `0.23.0` activation floor for the oldest Ruby
+package row.
+`2.1.1` uses the normal v2 CI and installed-package contract.
+Every profile still requires fresh tag-push CI, the same immutable gem
+artifact, protected-environment approval, and post-approval history and
+pre-push tag verification.
+Tags, dispatch, publication and live branch rules remain maintainer steps.
+No pending profile authorizes publication until its pin has been separately
+reviewed after upstream qualification.
+
 ### Stable branches
 
 A stable branch is `N-M-stable`, cut from the release tag. Create one only when a released line needs a patch after a newer major has shipped on `main`; until then, `main` is the development branch. The explicitly approved short-lived maintenance exceptions above do not establish an `N-M-stable` branch.
