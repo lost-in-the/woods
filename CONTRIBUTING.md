@@ -276,16 +276,25 @@ Accepted crash/eviction limits are documented in the
 script/ci-local                 # lint, unit with coverage, booted Rails rows
 script/ci-local --skip-booted   # quick run
 script/ci-local --only booted   # after an extraction change
+script/ci-local --only c-locale # POSIX artifact-reader specs under LC_ALL=C
+script/ci-local --only release  # release_v2, packaged gem smoke, and release:preflight
 script/ci-local --full          # booted rows at 60 operations, seeds 1,2,3
 script/ci-local --hosted-pr     # PR rows only: Ruby 4.0 / Rails 8.1 at smoke depth
 script/ci-local --check         # environment checks only; no gates or provisioning
 script/ci-local --only booted --match incremental_equivalence   # one booted step
 ```
 
-- **lint:** surface inventory and RuboCop on Ruby 3.3.
+- **lint:** surface inventory, RuboCop, `script/check-line-length origin/main`,
+  self-map accuracy (`WOODS_RUN_SELF_MAP=1`), and `actionlint` (when runnable on `PATH`) on Ruby 3.3.
 - **unit:** the retrieval-quality gate, then `script/parallel-rspec` with coverage on Ruby 3.3.
-- **booted:** the `rails-matrix` steps for Ruby 4.0 / Rails 8.1 and Ruby 3.0 / Rails 6.0, with the same step grouping as `ci.yml`.
-- **omitted:** other Ruby/Rails rows, Rails 7.2 fixture bundles, minimum dependencies, live backends, MCP transport/Inspector, package, security, POSIX-locale and other hosted jobs. A filtered `--match` run also omits the other booted steps.
+- **booted:** the `rails-matrix` specs parsed directly from `.github/workflows/ci.yml` for Ruby 4.0 / Rails 8.1
+  and Ruby 3.0 / Rails 6.0, delegated to `script/parallel-booted`.
+- **c-locale:** `LC_ALL=C LANG=C` over the exact POSIX artifact-reader specs parsed from `.github/workflows/ci.yml`.
+- **release:** `spec/release_v2`, `WOODS_RUN_PACKAGE_INSTALL=1 spec/integration/packaged_gem_spec.rb`,
+  and `bin/rake release:preflight` when `gh` is authenticated.
+- **omitted:** other Ruby/Rails rows, Rails 7.2 fixture bundles, minimum dependencies, live backends,
+  MCP transport/Inspector, security and other hosted jobs.
+  A filtered `--match` run also omits the other booted steps.
 
 One-time setup (the host base Gemfile has no Rails, so the booted rows need their own gemfiles and Rubies):
 
