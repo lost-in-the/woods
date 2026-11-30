@@ -37,6 +37,18 @@ module Woods
         [kind, %W[#{kind}_action prepend_#{kind}_action append_#{kind}_action]]
       end.freeze
 
+      # AST nodes whose bodies may not execute (or may run conditionally or out
+      # of textual order), so a filter declaration inside one cannot be proven
+      # statically to be the site Rails installed.
+      CONDITIONAL_DECLARATION_NODES = [
+        Prism::IfNode, Prism::UnlessNode, Prism::ElseNode,
+        Prism::CaseNode, Prism::CaseMatchNode,
+        Prism::AndNode, Prism::OrNode,
+        Prism::RescueNode, Prism::RescueModifierNode,
+        Prism::WhileNode, Prism::UntilNode, Prism::ForNode,
+        Prism::DefNode, Prism::LambdaNode
+      ].freeze
+
       # Every only/except scope was read from the runtime chain.
       RESOLVED = 'resolved'
       # An if/unless condition Woods does not evaluate also decides the filter.
@@ -185,10 +197,17 @@ module Woods
       end
 
       # Filter declarations in one source file, parsed once per extractor.
+      # Declaring a filter again unconditionally replaces the earlier callback,
+      # so the later declaration is the one the chain keeps. When any
+      # declaration of a `[kind, name]` appears inside a conditional, branch,
+      # loop, method, lambda, or non-`included` block, runtime cannot prove
+      # which site Rails installed, so the line is recorded as +nil+ (the key
+      # remains so {#declares_filter?} still recognizes the file as a declarer,
+      # while {ControllerExtractor#filter_declaration_site} omits the site).
       #
       # @param path [String]
-      # @return [Hash{Array(Symbol, String) => Integer}] `[kind, name]` to the
-      #   line of its first declaration
+      # @return [Hash{Array(Symbol, String) => Integer, nil}] `[kind, name]` to
+      #   the line of its last unconditional declaration, or nil when ambiguous
       def filter_declarations(path)
         (@filter_declarations ||= {})[path] ||= begin
           parsed = Woods::ParseCache.parse(SourceFile.read(path))
@@ -198,14 +217,44 @@ module Woods
         end
       end
 
+      # @param node [Prism::Node]
+      # @param sites [Hash{Array(Symbol, String) => Integer, nil}]
+      # @param conditional [Boolean] whether +node+ lies inside a conditional or
+      #   deferred construct
       # @return [void]
-      def collect_filter_declarations(node, sites)
+      def collect_filter_declarations(node, sites, conditional: false)
         if node.is_a?(Prism::CallNode) && node.receiver.nil? && (kind = filter_declaration_kind(node.name))
           Array(node.arguments&.arguments).grep(Prism::SymbolNode).each do |symbol|
-            sites[[kind, symbol.unescaped]] ||= node.location.start_line
+            record_filter_declaration(sites, [kind, symbol.unescaped], node.location.start_line, conditional)
           end
         end
-        node.compact_child_nodes.each { |child| collect_filter_declarations(child, sites) }
+
+        node.compact_child_nodes.each do |child|
+          child_conditional = conditional || conditional_declaration_child?(node, child)
+          collect_filter_declarations(child, sites, conditional: child_conditional)
+        end
+      end
+
+      # Record one declaration site for +key+. Once a conditional site has been
+      # seen for +key+ in this file, the site stays ambiguous (+nil+) rather
+      # than guessing from textual order.
+      def record_filter_declaration(sites, key, line, conditional)
+        if conditional
+          sites[key] = nil
+        elsif !sites.key?(key) || !sites[key].nil?
+          sites[key] = line
+        end
+      end
+
+      # @return [Boolean] whether descending into +child+ enters a conditional
+      #   or deferred construct (ActiveSupport::Concern +included do+ and a
+      #   plain +begin ... end+ without +rescue+ stay unconditional)
+      def conditional_declaration_child?(parent, child)
+        return true if CONDITIONAL_DECLARATION_NODES.any? { |klass| child.is_a?(klass) }
+        return true if parent.is_a?(Prism::BeginNode) && parent.rescue_clause && child.equal?(parent.statements)
+        return false unless child.is_a?(Prism::BlockNode)
+
+        !(parent.is_a?(Prism::CallNode) && parent.receiver.nil? && parent.name == :included)
       end
 
       # @param name [Symbol] a called method's name

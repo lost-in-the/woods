@@ -24,7 +24,11 @@ require 'woods/extractors/mailer_extractor'
 RSpec.describe Woods::Extractors::ControllerExtractor, 'filter applicability' do
   let(:root) { Dir.mktmpdir('woods_filter_applicability') }
   let(:actions) { %w[index show edit health] }
-  let(:constants) { %i[W8Auditing W8Authenticating W8BaseController W8PostsController W8DigestMailer] }
+  let(:constants) do
+    %i[W8Auditing W8Authenticating W8BaseController W8PostsController W8DigestMailer
+       W8RedeclaredController W8GuardedController W8BranchingController
+       W8RescuedController W8PlainBeginController]
+  end
 
   let(:extractor) do
     routes = double('Routes', routes: [], named_routes: {})
@@ -206,6 +210,121 @@ RSpec.describe Woods::Extractors::ControllerExtractor, 'filter applicability' do
       condition = legacy_condition(%w[show], file: 'my_gem/callbacks.rb')
 
       expect(extractor.send(:extract_action_filter_actions, condition)).to be_nil
+    end
+  end
+
+  describe 'redeclared and conditional filter declaration sites on real callback chains' do
+    it 'records the later declaration site when an unconditional redeclaration runs' do
+      load write('app/controllers/w8_redeclared_controller.rb', <<~RUBY)
+        class W8RedeclaredController < W8BaseController
+          before_action :stamp
+          prepend_before_action :stamp, only: :show
+
+          def index; end
+          def show; end
+        end
+      RUBY
+
+      entry = extractor.send(:extract_filter_chain, W8RedeclaredController, actions: %w[index show])
+                       .find { |candidate| candidate[:filter] == :stamp }
+
+      expect(entry).to include(owner: 'W8RedeclaredController', applies_to: ['show'],
+                               file: 'app/controllers/w8_redeclared_controller.rb', line: 3)
+    end
+
+    it 'omits file and line when an unconditional declaration is followed by an inactive if false redeclaration' do
+      load write('app/controllers/w8_guarded_controller.rb', <<~RUBY)
+        class W8GuardedController < W8BaseController
+          before_action :stamp
+          prepend_before_action :stamp, only: :show if false
+          before_action :set_locale
+          if false
+            prepend_before_action :set_locale, only: :show
+          end
+
+          def index; end
+          def show; end
+        end
+      RUBY
+
+      entries = extractor.send(:extract_filter_chain, W8GuardedController, actions: %w[index show])
+      stamp = entries.find { |candidate| candidate[:filter] == :stamp }
+      locale = entries.find { |candidate| candidate[:filter] == :set_locale }
+
+      expect(stamp).to include(owner: 'W8GuardedController', applies_to: %w[index show])
+      expect(stamp).not_to have_key(:file)
+      expect(stamp).not_to have_key(:line)
+
+      # Must not fall through to W8BaseController's earlier :set_locale declaration either.
+      expect(locale).to include(owner: 'W8GuardedController', applies_to: %w[index show])
+      expect(locale).not_to have_key(:file)
+      expect(locale).not_to have_key(:line)
+    end
+
+    it 'omits file and line when a filter is declared inside conditional branches' do
+      load write('app/controllers/w8_branching_controller.rb', <<~RUBY)
+        class W8BranchingController < W8BaseController
+          if true
+            before_action :verify_branch, only: :show
+          else
+            before_action :verify_branch
+          end
+
+          def index; end
+          def show; end
+        end
+      RUBY
+
+      entry = extractor.send(:extract_filter_chain, W8BranchingController, actions: %w[index show])
+                       .find { |candidate| candidate[:filter] == :verify_branch }
+
+      expect(entry).to include(owner: 'W8BranchingController', applies_to: ['show'])
+      expect(entry).not_to have_key(:file)
+      expect(entry).not_to have_key(:line)
+    end
+
+    it 'omits file and line when a redeclaration sits inside a rescued begin body that aborted early' do
+      load write('app/controllers/w8_rescued_controller.rb', <<~RUBY)
+        class W8RescuedController < W8BaseController
+          before_action :stamp
+          begin
+            raise LoadError
+            prepend_before_action :stamp, only: :show
+          rescue LoadError
+            nil
+          end
+
+          def index; end
+          def show; end
+        end
+      RUBY
+
+      entry = extractor.send(:extract_filter_chain, W8RescuedController, actions: %w[index show])
+                       .find { |candidate| candidate[:filter] == :stamp }
+
+      expect(entry).to include(owner: 'W8RescuedController', applies_to: %w[index show])
+      expect(entry).not_to have_key(:file)
+      expect(entry).not_to have_key(:line)
+    end
+
+    it 'records the later declaration line when a redeclaration sits inside a plain begin without rescue' do
+      load write('app/controllers/w8_plain_begin_controller.rb', <<~RUBY)
+        class W8PlainBeginController < W8BaseController
+          before_action :stamp
+          begin
+            prepend_before_action :stamp, only: :show
+          end
+
+          def index; end
+          def show; end
+        end
+      RUBY
+
+      entry = extractor.send(:extract_filter_chain, W8PlainBeginController, actions: %w[index show])
+                       .find { |candidate| candidate[:filter] == :stamp }
+
+      expect(entry).to include(owner: 'W8PlainBeginController', applies_to: ['show'],
+                               file: 'app/controllers/w8_plain_begin_controller.rb', line: 4)
     end
   end
 end
