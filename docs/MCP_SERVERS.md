@@ -273,12 +273,18 @@ The container entry runs on the host, inside the session's checkout, and hands t
 linked worktree (a linked worktree's `.git` is a file), its HEAD commit and its branch. No path is in it.
 When the client root cannot be read, the server compares that with the checkout it serves:
 
-- A different worktree kind, a different HEAD, or a different branch (each when both sides know it) is a mismatch,
-  `client_match_reason: "client_identity_differs"`. The launch is refused, naming `WOODS_MCP_CLIENT_ROOT_MAP` and
-  the override, `--allow-mismatch`.
-- Agreement serves as before. The warning says the client root is not visible but the identity agreed, and
-  `woods_status` reports `client_identity_agrees: true` beside `client_identity`; the reason stays
-  `client_root_unresolved`. Uncommitted changes and a detached HEAD at the same commit agree.
+- A different worktree kind, a different HEAD, or a different branch (each when both sides know it)
+  is a mismatch, `client_match_reason: "client_identity_differs"`.
+  The launch is refused, naming `WOODS_MCP_CLIENT_ROOT_MAP` and the override, `--allow-mismatch`.
+  If the served checkout has no usable identity (for example its `.git` metadata cannot be read),
+  the server does not refuse and reports `client_root_unresolved` with `client_identity_agrees: null`.
+- Agreement serves as before.
+  The warning says the client root is not visible but the identity agreed, and `woods_status`
+  reports `client_identity_agrees: true` beside `client_identity`; the reason stays
+  `client_root_unresolved`.
+  Uncommitted changes agree, and a detached HEAD at the same commit agrees only when the other
+  compared fields (such as worktree kind) also agree: a detached linked worktree at the main
+  checkout's commit is still refused.
 - A session outside any git checkout sends a kind with neither HEAD nor branch (`main::`). That is no identity:
   it is neither agreement nor a mismatch, and the warning says the client's checkout is unknown.
 - Limits: two linked worktrees with no branch at the same commit look the same, and so do two clones on the same

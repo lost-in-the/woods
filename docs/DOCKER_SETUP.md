@@ -186,11 +186,11 @@ machine. See [managed configuration](AGENT_SETUP.md#managed-claude-code-configur
 - `sh -c` turns `$PWD` into the session's directory, handed to the server as the client root.
   The server refuses an index that belongs to another checkout instead of answering from it.
 - Usually a host path does not exist inside the container.
-  Without a mount map, when the declared client root does not resolve inside the container, the
-  entry compares the session's checkout identity (worktree kind, HEAD and branch, no path)
-  against the mounted checkout: a linked worktree, or another commit or branch, is refused rather
-  than served the mounted checkout's index, while the mounted checkout starts with one warning
-  that its checkout cannot be read.
+  Without a mount map, when the declared client root does not resolve inside the container and the
+  served checkout has a usable identity, the entry compares the session's checkout identity
+  (worktree kind, HEAD and branch, no path) against the mounted checkout: a linked worktree, or
+  another commit or branch, is refused rather than served the mounted checkout's index, while the
+  mounted checkout starts with one warning that its checkout cannot be read.
   If the declared client root does resolve inside the container to the mounted checkout (for
   example a same-path mount), the server serves it without running the identity comparison, so a
   linked worktree at that same path can be served that index.
@@ -425,8 +425,10 @@ Docker:  "args": ["exec", "-i", "container-name", ...]
 **Cause:** The image puts a shared `BUNDLE_BIN` directory first on `PATH`. The `woods-mcp-start` binstub there
 hardcodes the `Gemfile` path it was generated for, and a different `working_dir` does not have it.
 
-**Fix:** Regenerate the binstubs for the application, or put the gem's own `bin` directory ahead of the shared
-one on the service's `PATH`.
+**Fix:** Regenerate the binstubs for the application, remove the shared `BUNDLE_BIN` directory from
+`PATH`, or ensure a working `bundle` executable precedes it (the entry invokes `bundle exec` before
+finding `woods-mcp-start`, so putting only the gem's `bin` directory first can still pick up a
+stale `bundle` binstub from the shared directory).
 
 ### `--checkout` refuses with "is not inside a git checkout"
 

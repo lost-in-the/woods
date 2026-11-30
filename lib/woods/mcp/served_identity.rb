@@ -138,7 +138,7 @@ module Woods
         #   empty), or nil for a missing or malformed value, or one with
         #   neither HEAD nor branch
         def parse_client_identity(value)
-          match = CLIENT_IDENTITY.match(value.to_s.strip)
+          match = CLIENT_IDENTITY.match(text(value))
           return if match.nil? || (match[2].empty? && match[3].empty?)
 
           { worktree: match[1], head: (match[2] unless match[2].empty?), branch: (match[3] unless match[3].empty?) }

@@ -744,6 +744,20 @@ RSpec.describe 'Served index identity' do
       expect(heads).to eq([sha, other])
     end
 
+    it 'normalizes an ASCII-8BIT non-ASCII client branch to UTF-8 so it agrees with a UTF-8 served branch' do
+      accented = checkout('checkout-accented', branch: 'café')
+      at_head(accented, sha, branch: 'café')
+      raw_identity = "main:#{sha}:caf\xC3\xA9".b
+
+      parsed = Woods::MCP::ServedIdentity.parse_client_identity(raw_identity)
+      result = identity(accented, raw_identity)
+
+      expect(parsed[:branch]).to eq('café')
+      expect(parsed[:branch].encoding).to eq(Encoding::UTF_8)
+      expect([result.client_matches, result.match_reason, result.client_identity_agrees])
+        .to eq([nil, 'client_root_unresolved', true])
+    end
+
     {
       'a linked worktree against the main checkout' => ->(sha) { "linked:#{sha}:main" },
       'another HEAD' => ->(_sha) { "main:#{'b' * 40}:main" },

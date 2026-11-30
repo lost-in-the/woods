@@ -151,11 +151,13 @@ generator write the path-free container entry:
 `--client-root "$PWD"` hands the session's directory to the server, which
 refuses another checkout's index. Without a developer-exported
 `WOODS_MCP_CLIENT_ROOT_MAP`, when the client root does not resolve inside the
-container, `--client-identity` compares worktree kind, HEAD and branch: a
-linked worktree (or another commit or branch) against the main checkout is
-refused, while an agreeing identity starts with one agreement warning. A
-linked worktree reaches the running service only with a pinned Compose
-project name. Before `2.2.0`, use the explicit form:
+container and the served checkout has a usable identity, `--client-identity`
+compares worktree kind, HEAD and branch: a linked worktree (or another commit
+or branch) against the main checkout is refused, while an agreeing identity
+starts with one agreement warning (without a usable served identity, the server
+reports `client_root_unresolved` instead of refusing). A linked worktree
+reaches the running service only with a pinned Compose project name. Before
+`2.2.0`, use the explicit form:
 
 ```json
 {
