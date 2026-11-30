@@ -247,10 +247,11 @@ module Woods
       end
 
       # @return [Boolean] whether descending into +child+ enters a conditional
-      #   or deferred construct (ActiveSupport::Concern +included do+ stays
-      #   unconditional)
+      #   or deferred construct (ActiveSupport::Concern +included do+ and a
+      #   plain +begin ... end+ without +rescue+ stay unconditional)
       def conditional_declaration_child?(parent, child)
         return true if CONDITIONAL_DECLARATION_NODES.any? { |klass| child.is_a?(klass) }
+        return true if parent.is_a?(Prism::BeginNode) && parent.rescue_clause && child.equal?(parent.statements)
         return false unless child.is_a?(Prism::BlockNode)
 
         !(parent.is_a?(Prism::CallNode) && parent.receiver.nil? && parent.name == :included)

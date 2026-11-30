@@ -26,7 +26,8 @@ RSpec.describe Woods::Extractors::ControllerExtractor, 'filter applicability' do
   let(:actions) { %w[index show edit health] }
   let(:constants) do
     %i[W8Auditing W8Authenticating W8BaseController W8PostsController W8DigestMailer
-       W8RedeclaredController W8GuardedController W8BranchingController]
+       W8RedeclaredController W8GuardedController W8BranchingController
+       W8RescuedController W8PlainBeginController]
   end
 
   let(:extractor) do
@@ -280,6 +281,50 @@ RSpec.describe Woods::Extractors::ControllerExtractor, 'filter applicability' do
       expect(entry).to include(owner: 'W8BranchingController', applies_to: ['show'])
       expect(entry).not_to have_key(:file)
       expect(entry).not_to have_key(:line)
+    end
+
+    it 'omits file and line when a redeclaration sits inside a rescued begin body that aborted early' do
+      load write('app/controllers/w8_rescued_controller.rb', <<~RUBY)
+        class W8RescuedController < W8BaseController
+          before_action :stamp
+          begin
+            raise LoadError
+            prepend_before_action :stamp, only: :show
+          rescue LoadError
+            nil
+          end
+
+          def index; end
+          def show; end
+        end
+      RUBY
+
+      entry = extractor.send(:extract_filter_chain, W8RescuedController, actions: %w[index show])
+                       .find { |candidate| candidate[:filter] == :stamp }
+
+      expect(entry).to include(owner: 'W8RescuedController', applies_to: %w[index show])
+      expect(entry).not_to have_key(:file)
+      expect(entry).not_to have_key(:line)
+    end
+
+    it 'records the later declaration line when a redeclaration sits inside a plain begin without rescue' do
+      load write('app/controllers/w8_plain_begin_controller.rb', <<~RUBY)
+        class W8PlainBeginController < W8BaseController
+          before_action :stamp
+          begin
+            prepend_before_action :stamp, only: :show
+          end
+
+          def index; end
+          def show; end
+        end
+      RUBY
+
+      entry = extractor.send(:extract_filter_chain, W8PlainBeginController, actions: %w[index show])
+                       .find { |candidate| candidate[:filter] == :stamp }
+
+      expect(entry).to include(owner: 'W8PlainBeginController', applies_to: ['show'],
+                               file: 'app/controllers/w8_plain_begin_controller.rb', line: 4)
     end
   end
 end
