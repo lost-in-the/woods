@@ -20,7 +20,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Lexical-mode metadata-store records are deeply frozen.
   - `metadata.inlined_concerns` holds full concern names, and a module that extends `ActiveSupport::Concern` is a `concern` unit wherever it lives.
   - `woods-mcp-start` refuses an index recorded by another checkout unless given `--allow-mismatch`.
-  - Console `tools/list` no longer advertises a root `oneOf` or `allOf` on `console_find` and `console_aggregate`.
 
 ### Documentation
 
