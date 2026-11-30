@@ -489,6 +489,27 @@ RSpec.describe Woods::MCP::ToolResponseRenderer do
         .to end_with("  - **C**\n- **D** (depth 2)")
       expect(described_class.for(:plain).render(:dependencies, detached)).to end_with("    C\n  D (depth 2)")
     end
+
+    it 'orders a 10,000-node chain iteratively without SystemStackError while preserving preorder' do
+      size = 10_000
+      nodes = {}
+      # Root N0 has two children: deep chain N1..N9998 and trailing sibling Tail.
+      nodes['N0'] = { 'depth' => 0, 'deps' => %w[N1 Tail] }
+      (1...(size - 1)).each do |depth|
+        next_id = depth + 1 < size - 1 ? ["N#{depth + 1}"] : []
+        nodes["N#{depth}"] = { 'depth' => depth, 'deps' => next_id }
+      end
+      nodes['Tail'] = { 'depth' => 1, 'deps' => [] }
+
+      rows = Woods::MCP::TraversalTree.rows(nodes)
+
+      expect(rows.size).to eq(size)
+      expect(rows.first(3).map { |row| [row.id, row.level, row.detached] })
+        .to eq([['N0', 0, false], ['N1', 1, false], ['N2', 2, false]])
+      # Deepest chain node precedes Tail in preorder; Tail remains at level 1 under N0.
+      expect(rows.last(2).map { |row| [row.id, row.level, row.detached] })
+        .to eq([["N#{size - 2}", size - 2, false], ['Tail', 1, false]])
+    end
   end
 
   describe 'a budget-limited traversal result' do

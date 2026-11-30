@@ -50,10 +50,18 @@ module Woods
         end
       end
 
+      # Iterative preorder walk so a deep chain never exhausts MRI's VM stack.
+      #
       # @return [void]
       def self.append(rows, id, info, level, children, detached: false)
-        rows << Row.new(id: id, info: info, level: level, detached: detached)
-        children[id].each { |child_id, child_info| append(rows, child_id, child_info, level + 1, children) }
+        stack = [[id, info, level, detached]]
+        until stack.empty?
+          current_id, current_info, current_level, current_detached = stack.pop
+          rows << Row.new(id: current_id, info: current_info, level: current_level, detached: current_detached)
+          children[current_id].reverse_each do |child_id, child_info|
+            stack << [child_id, child_info, current_level + 1, false]
+          end
+        end
       end
 
       private_class_method :parent_index, :append
