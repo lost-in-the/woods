@@ -474,10 +474,360 @@ RSpec.describe Woods::MCP::LookupMember, 'over alternative definitions of one me
 
       expect(data['member']).to include('line' => 5)
       expect(data).not_to have_key('other_definitions')
-      expect(data['caveats'].last).to eq('Where Ruby runs none of the definitions above, it calls `maybe_define` ' \
-                                         '(line 4 of the published source of Alternative), which may define ' \
-                                         'pick, and otherwise the next definition of pick: line 3 of the ' \
+      expect(data['caveats'].last).to eq('Where Ruby runs none of the definitions above, `maybe_define` ' \
+                                         '(line 4 of the published source of Alternative) may already have defined ' \
+                                         'pick; otherwise Ruby calls the next definition of pick: line 3 of the ' \
                                          'published source of Alternative.')
+    end
+
+    it 'uses the installed action record when it uniquely identifies the inherited fallback' do
+      parent_path = 'app/controllers/parent_controller.rb'
+      child_path = 'app/controllers/child_controller.rb'
+      parent_src = "class ParentController\n  def pick = :parent\nend\n"
+      child_src = <<~RUBY
+        class ChildController < ParentController
+          if A
+            def pick = :a
+          end
+          if B
+            def pick = :b
+          end
+        end
+      RUBY
+
+      namespace = Module.new
+      namespace.const_set(:A, false)
+      namespace.const_set(:B, false)
+      namespace.module_eval(parent_src, parent_path, 1)
+      namespace.module_eval(child_src, child_path, 1)
+      installed = namespace.const_get(:ChildController).instance_method(:pick)
+      expect(installed.source_location).to eq([parent_path, 2])
+
+      parent_unit = Woods::ExtractedUnit.new(type: :controller, identifier: 'ParentController', file_path: parent_path)
+      parent_unit.source_code = parent_src
+      parent_unit.source_identity_lines = parent_src.lines.size
+      Woods::MethodTable.record(parent_unit)
+
+      child_unit = Woods::ExtractedUnit.new(type: :controller, identifier: 'ChildController', file_path: child_path)
+      child_unit.source_code = child_src
+      child_unit.source_identity_lines = child_src.lines.size
+      Woods::MethodTable.record(child_unit)
+      child_unit.metadata[:parent_class] = 'ParentController'
+      child_unit.metadata[:action_sources] = {
+        'pick' => { owner: 'ParentController', defined_in: 'ParentController',
+                    file: installed.source_location.first, line: installed.source_location.last }
+      }
+
+      units = { 'ChildController' => JSON.parse(JSON.generate(child_unit.to_h)),
+                'ParentController' => JSON.parse(JSON.generate(parent_unit.to_h)) }
+      data = described_class.answer(units['ChildController'], described_class.parse('ChildController#pick'),
+                                    find_unit: ->(name, _type) { units[name] })
+
+      expect(data).not_to have_key('candidates')
+      expect(data).not_to have_key('caveats')
+      expect(data['member']).to include('unit' => 'ParentController', 'file_line' => 2)
+      expect(data['inherited_from']).to include('identifier' => 'ParentController', 'file_path' => parent_path)
+      expect(data['source_code']).to include(':parent')
+      expect(data['statement']).to include('action_sources')
+
+      # Without a unique runtime match, keep the static child candidates and fallback caveat.
+      unmatched_child = units['ChildController'].merge(
+        'metadata' => units['ChildController']['metadata'].merge(
+          'action_sources' => { 'pick' => { 'owner' => 'Other', 'file' => 'app/other.rb', 'line' => 99 } }
+        )
+      )
+      fallback_data = described_class.answer(unmatched_child, described_class.parse('ChildController#pick'),
+                                             find_unit: ->(name, _type) { units[name] })
+      expect(fallback_data).not_to have_key('member')
+      expect(fallback_data['candidates'].map { |candidate| candidate.dig('member', 'file_line') }).to eq([3, 6])
+      expect(fallback_data['caveats']).to eq(['Where Ruby runs none of the definitions above, it calls the next ' \
+                                              'definition of pick: line 2 of the published source of ' \
+                                              'ParentController.'])
+    end
+
+    it 'uses the installed action record for a lone conditional action that fell back to its parent' do
+      parent_path = 'app/controllers/parent_controller.rb'
+      child_path = 'app/controllers/child_controller.rb'
+      parent_src = "class ParentController\n  def pick = :parent\nend\n"
+      child_src = "class ChildController < ParentController\n  def pick = :child if A\nend\n"
+
+      namespace = Module.new
+      namespace.const_set(:A, false)
+      namespace.module_eval(parent_src, parent_path, 1)
+      namespace.module_eval(child_src, child_path, 1)
+      file, line = namespace.const_get(:ChildController).instance_method(:pick).source_location
+      expect([file, line]).to eq([parent_path, 2])
+
+      parent_unit = Woods::ExtractedUnit.new(type: :controller, identifier: 'ParentController', file_path: parent_path)
+      parent_unit.source_code = parent_src
+      parent_unit.source_identity_lines = parent_src.lines.size
+      Woods::MethodTable.record(parent_unit)
+
+      child_unit = Woods::ExtractedUnit.new(type: :controller, identifier: 'ChildController', file_path: child_path)
+      child_unit.source_code = child_src
+      child_unit.source_identity_lines = child_src.lines.size
+      Woods::MethodTable.record(child_unit)
+      child_unit.metadata[:parent_class] = 'ParentController'
+      child_unit.metadata[:action_sources] = {
+        'pick' => { owner: 'ParentController', defined_in: 'ParentController', file: file, line: line }
+      }
+
+      units = { 'ChildController' => JSON.parse(JSON.generate(child_unit.to_h)),
+                'ParentController' => JSON.parse(JSON.generate(parent_unit.to_h)) }
+      data = described_class.answer(units['ChildController'], described_class.parse('ChildController#pick'),
+                                    find_unit: ->(name, _type) { units[name] })
+
+      expect(data).not_to have_key('caveats')
+      expect(data['member']).to include('unit' => 'ParentController', 'file_line' => 2)
+      expect(data['inherited_from']).to include('identifier' => 'ParentController')
+    end
+
+    it 'keeps unordered controller concerns unordered when they are fallbacks' do
+      concern_a = "module ConcernA\n  def pick = :a\nend\n"
+      concern_b = "module ConcernB\n  def pick = :b\nend\n"
+
+      # Both include orders are possible in Ruby when the controller skips its conditional def.
+      %i[ConcernA ConcernB].permutation.each do |first_concern, second_concern|
+        namespace = Module.new
+        namespace.const_set(:FLAG, false)
+        namespace.module_eval(concern_a)
+        namespace.module_eval(concern_b)
+        body = "class Alternative\n  include #{first_concern}\n  include #{second_concern}\n  " \
+               "def pick = :own if FLAG\nend\n"
+        namespace.module_eval(body)
+        expected = second_concern == :ConcernA ? :a : :b
+        expect(namespace.const_get(:Alternative).new.pick).to eq(expected)
+      end
+
+      frame = lambda do |name, code|
+        framed = code.lines.map { |line| "  # #{line.rstrip}" }.join("\n")
+        <<~RUBY.chomp
+          # ┌─────────────────────────────────────────────────────────────────────┐
+          # │ Included from: #{name.ljust(54)}│
+          # └─────────────────────────────────────────────────────────────────────┘
+          #{framed}
+          # ─────────────────────────── End #{name} ───────────────────────────
+        RUBY
+      end
+
+      controller_src = <<~RUBY
+        class Alternative < ParentController
+          def pick = :own if FLAG
+        end
+        #{frame.call('ConcernA', concern_a)}
+        #{frame.call('ConcernB', concern_b)}
+      RUBY
+      parent_unit = Woods::ExtractedUnit.new(type: :controller, identifier: 'ParentController',
+                                             file_path: 'app/controllers/parent_controller.rb')
+      parent_unit.source_code = "class ParentController\n  def pick = :parent\nend\n"
+      Woods::MethodTable.record(parent_unit)
+
+      child_unit = unit_for(controller_src, type: :controller, identity_lines: 3,
+                                            metadata: { parent_class: 'ParentController' })
+      units = { 'Alternative' => child_unit, 'ParentController' => JSON.parse(JSON.generate(parent_unit.to_h)) }
+      data = described_class.answer(child_unit, described_class.parse('Alternative#pick'),
+                                    find_unit: ->(name, _type) { units[name] })
+
+      expect(data['member']).to include('line' => 2)
+      # Neither ConcernA nor ConcernB is classified as overridden; only ParentController is.
+      expect(data['other_definitions'].map { |entry| entry.values_at('unit', 'line') })
+        .to eq([['ParentController', 2]])
+      expect(data['caveats'].last).to include('ConcernA', 'ConcernB', 'include order is not recorded')
+
+      # A single unconditional concern is still named directly.
+      single_src = <<~RUBY
+        class Alternative
+          def pick = :own if FLAG
+        end
+        #{frame.call('ConcernA', concern_a)}
+      RUBY
+      single_data = answer(unit_for(single_src, type: :controller, identity_lines: 3))
+      expect(single_data['caveats'].last).to eq('Where Ruby runs none of the definitions above, it calls the next ' \
+                                                'definition of pick: line 8 of the published source of Alternative.')
+    end
+
+    it 'continues past a conditional parent fallback to an unconditional grandparent' do
+      grandparent_src = "class Grandparent\n  def pick = :grandparent\nend\n"
+      parent_src = "class Parent < Grandparent\n  def pick = :parent if B\nend\n"
+      child_src = "class Child < Parent\n  def pick = :child if A\nend\n"
+
+      eval_chain = lambda do |a, b|
+        namespace = Module.new
+        namespace.const_set(:A, a)
+        namespace.const_set(:B, b)
+        namespace.module_eval(grandparent_src)
+        namespace.module_eval(parent_src)
+        namespace.module_eval(child_src)
+        namespace.const_get(:Child).new.pick
+      end
+      expect([eval_chain.call(true, false), eval_chain.call(false, true), eval_chain.call(false, false)])
+        .to eq(%i[child parent grandparent])
+
+      units = {
+        'Child' => service('Child', child_src, parent: 'Parent'),
+        'Parent' => service('Parent', parent_src, parent: 'Grandparent'),
+        'Grandparent' => service('Grandparent', grandparent_src)
+      }
+      data = described_class.answer(units['Child'], described_class.parse('Child#pick'),
+                                    find_unit: ->(name, _type) { units[name] })
+
+      expect(data['member']).to include('line' => 2)
+      expect(data).not_to have_key('other_definitions')
+      expect(data['caveats'].last).to eq(
+        'Where Ruby runs none of the definitions above, it may call the definition of pick at line 2 of the ' \
+        'published source of Parent (under a condition); otherwise Ruby calls the next definition of pick: ' \
+        'line 2 of the published source of Grandparent.'
+      )
+
+      # An unconditional parent still stops the fallback search and overrides the grandparent.
+      unconditional_parent = service('Parent', "class Parent < Grandparent\n  def pick = :parent\nend\n",
+                                     parent: 'Grandparent')
+      stopped_units = units.merge('Parent' => unconditional_parent)
+      stopped = described_class.answer(stopped_units['Child'], described_class.parse('Child#pick'),
+                                       find_unit: ->(name, _type) { stopped_units[name] })
+      expect(stopped['other_definitions'].map { |entry| entry.values_at('unit', 'line') })
+        .to eq([['Grandparent', 2]])
+      expect(stopped['caveats'].last).to eq('Where Ruby runs none of the definitions above, it calls the next ' \
+                                            'definition of pick: line 2 of the published source of Parent.')
+    end
+
+    it 'says when none of the candidates may be installed on an open path with no fallback' do
+      source = <<~RUBY
+        class Alternative
+          if A
+            def pick = :a
+          end
+          if B
+            def pick = :b
+          end
+        end
+      RUBY
+      namespace = Module.new
+      namespace.const_set(:A, false)
+      namespace.const_set(:B, false)
+      namespace.module_eval(source, path, 1)
+      expect(namespace.const_get(:Alternative).method_defined?(:pick)).to be(false)
+
+      data = answer(unit_for(source))
+
+      expect(candidate_lines(data)).to eq([3, 6])
+      expect(data['caveats']).to eq(['Where Ruby runs none of the definitions above, the indexed chain may define ' \
+                                     'no pick.'])
+    end
+
+    it 'omits the no-fallback caveat for exhaustive branches with no parent' do
+      data = answer(unit_for(if_else))
+
+      expect(candidate_lines(data)).to eq([3, 7])
+      expect(data).not_to have_key('caveats')
+    end
+
+    it 'does not treat a definition after an earlier raise in a rescued branch as guaranteed' do
+      child = <<~RUBY
+        class Child < Parent
+          begin
+            if A
+              raise 'boom'
+              def pick = :a
+            else
+              def pick = :b
+            end
+          rescue RuntimeError
+            nil
+          end
+        end
+      RUBY
+      expect([called(child, A: true), called(child, A: false)]).to eq(%i[parent b])
+
+      data = child_answer(child)
+
+      expect(data['candidates'].map { |candidate| candidate.dig('member', 'line') }).to eq([5, 7])
+      expect(data).not_to have_key('other_definitions')
+      expect(data['caveats']).to eq(['Where Ruby runs none of the definitions above, it calls the next ' \
+                                     'definition of pick: line 2 of the published source of Parent.'])
+    end
+
+    it 'does not treat a branch with a rescued inner raise as guaranteed' do
+      child = <<~RUBY
+        class Child < Parent
+          if A
+            begin
+              raise 'boom'
+              def pick = :a
+            rescue RuntimeError
+              nil
+            end
+          else
+            def pick = :b
+          end
+        end
+      RUBY
+      expect([called(child, A: true), called(child, A: false)]).to eq(%i[parent b])
+
+      data = child_answer(child)
+
+      expect(data).not_to have_key('other_definitions')
+      expect(data['caveats']).to eq(['Where Ruby runs none of the definitions above, it calls the next ' \
+                                     'definition of pick: line 2 of the published source of Parent.'])
+    end
+
+    it 'does not count a different method sharing a line as covering the branch' do
+      child = <<~RUBY
+        class Child < Parent
+          if A then def pick = :a else def other = :b end
+          def pick = :c if B
+        end
+      RUBY
+      expect(called(child, A: false, B: false)).to eq(:parent)
+
+      data = child_answer(child)
+
+      expect(data['candidates'].map { |candidate| candidate.dig('member', 'line') }).to eq([2, 3])
+      expect(data).not_to have_key('other_definitions')
+      expect(data['caveats']).to eq(['Where Ruby runs none of the definitions above, it calls the next ' \
+                                     'definition of pick: line 2 of the published source of Parent.'])
+    end
+
+    it 'does not count a definition on the other side sharing a line as covering the branch' do
+      child = <<~RUBY
+        class Child < Parent
+          if A then def pick = :a else def self.pick = :b end
+          def pick = :c if B
+        end
+      RUBY
+      expect(called(child, A: false, B: false)).to eq(:parent)
+
+      data = child_answer(child)
+
+      expect(data['candidates'].map { |candidate| candidate.dig('member', 'line') }).to eq([2, 3])
+      expect(data).not_to have_key('other_definitions')
+      expect(data['caveats']).to eq(['Where Ruby runs none of the definitions above, it calls the next ' \
+                                     'definition of pick: line 2 of the published source of Parent.'])
+    end
+
+    it 'still counts two real definitions of the same method on the same line as exhaustive' do
+      child = "class Child < Parent\n  if A then def pick = :a else def pick = :b end\nend\n"
+      expect([called(child, A: true), called(child, A: false)]).to eq(%i[a b])
+
+      data = child_answer(child)
+
+      expect(data['candidates'].map { |candidate| candidate.dig('member', 'line') }).to eq([2, 2])
+      expect(data['other_definitions'].map { |entry| entry.values_at('unit', 'line') }).to eq([['Parent', 2]])
+      expect(data).not_to have_key('caveats')
+    end
+
+    it 'keeps the fallback when a published entry cannot uniquely identify its same-line node' do
+      child = "class Child < Parent\n  if A then def pick = :a else def pick = :b end\nend\n"
+      units = { 'Child' => service('Child', child, parent: 'Parent'), 'Parent' => service('Parent', parent) }
+      # Drop end_line so the published entries cannot identify their exact AST nodes.
+      units['Child']['metadata']['methods'].each { |entry| entry.delete('end_line') }
+
+      data = described_class.answer(units['Child'], described_class.parse('Child#pick'),
+                                    find_unit: ->(name, _type) { units[name] })
+
+      expect(data).not_to have_key('other_definitions')
+      expect(data['caveats']).to eq(['Where Ruby runs none of the definitions above, it calls the next ' \
+                                     'definition of pick: line 2 of the published source of Parent.'])
     end
   end
 end
