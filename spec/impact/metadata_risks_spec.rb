@@ -66,7 +66,10 @@ RSpec.describe Woods::Impact::MetadataRisks do
       { 'filter' => 'notify', 'type' => 'after_save', 'kind' => 'after', 'conditions' => {},
         'side_effects' => { 'jobs_enqueued' => ['ExampleJob'], 'operations' => [operation] } }
     end
-    let(:filter) { { 'kind' => 'before', 'filter' => 'set_post', 'line' => 4, 'file' => 'app/controllers/a.rb' } }
+    let(:filter) do
+      { 'kind' => 'before', 'filter' => 'set_post', 'line' => 4, 'file' => 'app/controllers/a.rb',
+        'declaration' => { 'line' => 4, 'end_line' => 4, 'file_line' => 4, 'file_end_line' => 4 } }
+    end
 
     def shifted(operation, by)
       nested = operation['then_ops'].map do |item|
@@ -86,7 +89,10 @@ RSpec.describe Woods::Impact::MetadataRisks do
     end
 
     it 'raises no filter-chain change, and a changed filter still raises one' do
-      moved = filter.merge('line' => 9)
+      moved = filter.merge(
+        'line' => 9,
+        'declaration' => { 'line' => 9, 'end_line' => 9, 'file_line' => 9, 'file_end_line' => 9 }
+      )
       expect(evaluate({ 'filters' => [filter] }, { 'filters' => [moved] }, 'controller')['risks']).to be_empty
       expect(evaluate({ 'filters' => [filter] }, { 'filters' => [moved.merge('only' => %w[show])] }, 'controller')
                .fetch('risks')).to contain_exactly(include('kind' => 'filter_chain_change'))

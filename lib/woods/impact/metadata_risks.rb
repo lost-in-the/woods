@@ -13,10 +13,11 @@ module Woods
       # Resolved filter applicability (W-8). A generation produced before W-8
       # lacks these keys, so they are compared only when both sides carry them.
       FILTER_APPLICABILITY_KEYS = %w[owner applies_to applicability].freeze
-      # Where a filter or a callback's operation sits in its file. Adding a
-      # line above moves them without changing behaviour (#1085), so they are
-      # left out of every comparison and kept in the evidence.
-      POSITION_KEYS = %w[line statement_line file].freeze
+      # Where a filter or a callback's operation sits in its file (including
+      # CallbackSites' `declaration` coordinate hash). Adding a line above moves
+      # them without changing behaviour (#1085), so they are left out of every
+      # comparison and kept in the evidence.
+      POSITION_KEYS = %w[line end_line file_line file_end_line statement_line file file_unit declaration].freeze
       # @param type [String] actual unit type
       def initialize(type, budget: RiskBudget.new(10_000))
         @type = type

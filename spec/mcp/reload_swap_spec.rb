@@ -327,7 +327,9 @@ RSpec.describe 'Index MCP transactional store reload' do
       expect(state.status).to eq(:hydrated)
       retrieval = call_tool('codebase_retrieve', query: 'BetaUnit service')
       expect(retrieval.error?).to be(false)
-      expect(parse_response(call_tool('woods_status'))['bootstrap']).not_to have_key('hydration_failures')
+      bootstrap = parse_response(call_tool('woods_status'))['bootstrap']
+      expect(bootstrap).not_to have_key('hydration_failures')
+      expect(bootstrap).not_to have_key('degraded_since')
     end
   end
 

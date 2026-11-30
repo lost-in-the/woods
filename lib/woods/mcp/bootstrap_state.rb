@@ -107,9 +107,10 @@ module Woods
         return self unless @status == :degraded && cleared.any? { |error| error.equal?(@reason) }
 
         if @hydration_failures.empty?
+          @degraded_since = nil
           mark(:hydrated, now: now)
         else
-          mark(:degraded, reason: @hydration_failures.values.first, now: now)
+          mark(:degraded, reason: @hydration_failures.values.first, now: @degraded_since || now)
         end
         self
       end

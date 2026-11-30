@@ -252,18 +252,23 @@ RSpec.describe Woods::MCP::BootstrapState do
       expect(state.hydration_failed?).to be(false)
       expect(state.status).to eq(:hydrated)
       expect(state.reason).to be_nil
+      expect(state.degraded_since).to be_nil
+      expect(state.to_h).not_to have_key(:degraded_since)
     end
 
     it 'keeps the failure of a store the reload did not replace, and stays degraded' do
+      boot_time = Time.utc(2026, 4, 23, 3, 42, 18)
+      reload_time = Time.utc(2026, 4, 23, 3, 45, 0)
       state.record_hydration_failure(:vector, vector_error)
       state.record_hydration_failure(:graph, graph_error)
-      state.mark(:degraded, reason: vector_error)
+      state.mark(:degraded, reason: vector_error, now: boot_time)
 
-      state.clear_hydration_failures!(%i[vector metadata])
+      state.clear_hydration_failures!(%i[vector metadata], now: reload_time)
 
       expect(state.hydration_failures.keys).to eq(%i[graph])
       expect(state.status).to eq(:degraded)
       expect(state.reason).to be(graph_error)
+      expect(state.degraded_since).to eq(boot_time)
     end
 
     it 'leaves a provider-unreachable degradation alone' do

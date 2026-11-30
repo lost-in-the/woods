@@ -473,6 +473,8 @@ RSpec.describe Woods::MCP::ToolResponseRenderer do
       tree = "- **A**\n  - B\n  - C\n  - **B**\n    - D\n    - **D**\n  - **C**"
       expect(described_class.for(:markdown).render(:dependencies, branching_result))
         .to eq("## Dependencies of A\n\n#{tree}")
+      expect(described_class.for(:markdown).render(:dependents, branching_result))
+        .to eq("## Dependents of A\n\n#{tree}")
       expect(described_class.for(:claude).render(:dependencies, branching_result)).to include(tree)
     end
 
