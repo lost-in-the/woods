@@ -152,7 +152,7 @@ module Woods
         unit
       rescue StandardError => e
         @warnings << "Failed to extract model #{model.name}: #{e.message}"
-        SourceInputs::ConsumerErrors.log(self, "Failed to extract model #{model.name}: #{e.message}")
+        log_schema_read_failure(model, "Failed to extract model #{model.name}: #{e.message}")
         nil
       end
 
@@ -292,7 +292,8 @@ module Woods
         return [] unless model.table_exists?
 
         read_table_schema(model, :foreign_keys)
-      rescue StandardError
+      rescue StandardError => e
+        log_schema_read_failure(model, "Failed to check the table of #{model.name}: #{e.message}")
         nil
       end
 
@@ -305,15 +306,40 @@ module Woods
       #
       # @param model [Class]
       # @param kind [Symbol] +:indexes+ or +:foreign_keys+
-      # @return [Array] what the connection returns for the table
+      # @return [Array, nil] what the connection returns for the table; nil
+      #   when the read failed, which {#log_schema_read_failure} records
       def read_table_schema(model, kind)
         model.connection_pool.with_connection { |connection| connection.public_send(kind, model.table_name) }
+      rescue StandardError => e
+        log_schema_read_failure(model, "Failed to read #{kind} for #{model.name}: #{e.message}")
+        nil
+      end
+
+      # Record the read being rescued, so a full run refuses a read that
+      # failed on a database it otherwise read
+      # ({SourceInputs::ConsumerErrors.schema_failed?}). The pool the error
+      # carries wins; the model's own pool stands in when it carries none.
+      #
+      # @param model [Class]
+      # @param message [String]
+      # @param pool [Object, nil] the pool already resolved by the caller, or nil
+      #   to fall back to {#model_pool}
+      # @return [void]
+      def log_schema_read_failure(model, message, pool: nil)
+        SourceInputs::ConsumerErrors.log(self, message, pool: pool || model_pool(model))
+      end
+
+      # @return [Object, nil] the model's connection pool, nil when it has none
+      def model_pool(model)
+        model.connection_pool
+      rescue StandardError
+        nil
       end
 
       # Read both indexes and foreign keys in one connection-pool checkout and
       # cache per +[connection_pool, table_name]+ for this extractor instance.
       # Independent rescues keep one failing section from hiding the other, and
-      # failed reads are not cached.
+      # failed reads are recorded via {#log_schema_read_failure} and not cached.
       def table_schema(model)
         pool = model.connection_pool
         table_name = model.table_name
@@ -322,19 +348,21 @@ module Woods
 
         result = pool.with_connection do |connection|
           {
-            indexes: safe_schema_read(connection, :indexes, table_name),
-            foreign_keys: safe_schema_read(connection, :foreign_keys, table_name)
+            indexes: safe_schema_read(model, connection, :indexes, table_name, pool: pool),
+            foreign_keys: safe_schema_read(model, connection, :foreign_keys, table_name, pool: pool)
           }
         end
         pool_cache[table_name] = result unless result[:indexes].nil? || result[:foreign_keys].nil?
         result
-      rescue StandardError
+      rescue StandardError => e
+        log_schema_read_failure(model, "Failed to read schema for #{model.name}: #{e.message}", pool: pool)
         { indexes: nil, foreign_keys: nil }
       end
 
-      def safe_schema_read(connection, kind, table_name)
+      def safe_schema_read(model, connection, kind, table_name, pool: nil)
         connection.public_send(kind, table_name)
-      rescue StandardError
+      rescue StandardError => e
+        log_schema_read_failure(model, "Failed to read #{kind} for #{model.name}: #{e.message}", pool: pool)
         nil
       end
 
@@ -1039,7 +1067,7 @@ module Woods
         deps.concat(through_chain_dependencies(model, deps))
 
         # The table unit this model reads, when the live schema has it.
-        table = (@table_catalog ||= TableCatalog.from_runtime).for_model(model)
+        table = (@table_catalog ||= TableCatalog.from_runtime(consumer: self)).for_model(model)
         deps << { type: :database_table, target: table.identifier, via: :table } if table
 
         # Included concerns add instance-level behavior
