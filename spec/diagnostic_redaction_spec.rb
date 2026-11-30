@@ -77,6 +77,20 @@ RSpec.describe Woods::DiagnosticRedaction do
         .to eq("host=[REDACTED] port=5432 sslmode=require; username: [REDACTED].\nhostname: [REDACTED], then retry")
     end
 
+    it 'redacts quoted and unquoted conninfo values containing an escaped newline' do
+      single_quoted = "password='abc\\\n#{marker}' port=5432"
+      double_quoted = "password=\"abc\\\n#{marker}\" port=5432"
+      unquoted = "password=abc\\\n#{marker} port=5432"
+      hash_inspect = %({password: "abc\\\n#{marker}", port: 5432})
+      quoted_phrase = %(for user "abc\\\n#{marker}" failed)
+
+      expect(described_class.redact(single_quoted)).to eq('password=[REDACTED] port=5432')
+      expect(described_class.redact(double_quoted)).to eq('password=[REDACTED] port=5432')
+      expect(described_class.redact(unquoted)).to eq('password=[REDACTED] port=5432')
+      expect(described_class.redact(hash_inspect)).to eq('{password: "[REDACTED]", port: 5432}')
+      expect(described_class.redact(quoted_phrase)).to eq('for user "[REDACTED]" failed')
+    end
+
     it 'keeps host name, network address and socket wording that quotes nothing' do
       text = 'host name resolution failed; the network address and socket path come from woods.json'
 
@@ -153,6 +167,16 @@ RSpec.describe Woods::DiagnosticRedaction do
       redacted = described_class.redact(text)
 
       expect(redacted).to eq('used [REDACTED] and [REDACTED], then [REDACTED]')
+    end
+
+    it 'removes every overlapping occurrence of a single registered value that overlaps itself' do
+      described_class.register(password: 'abc-abc')
+      described_class.register(password: 'ü-ü')
+
+      expect(described_class.redact('used abc-abc-abc and abc-abc-abc-abc, plus ü-ü-ü'))
+        .to eq('used [REDACTED] and [REDACTED], plus [REDACTED]')
+      expect(described_class.redact('kept xabc-abc and abc-abcx and abc-abc_abc-abc'))
+        .to eq('kept xabc-abc and abc-abcx and abc-abc_abc-abc')
     end
 
     it 'removes a registered non-ASCII password, however it and the text are encoded' do

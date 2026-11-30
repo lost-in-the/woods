@@ -38,7 +38,7 @@ module Woods
     KEY_PATTERN = CONNECTION_KEYS.map { |key| Regexp.escape(key) }.join('|')
     private_constant :KEY_PATTERN
 
-    QUOTED = %q{"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'}
+    QUOTED = %q{"(?:[^"\\\\]|\\\\[\s\S])*"|'(?:[^'\\\\]|\\\\[\s\S])*'}
     private_constant :QUOTED
 
     # Phrases a database client puts before a quoted host, socket, user or
@@ -63,8 +63,9 @@ module Woods
       [/\b((?:hostname|username|host|user|database|password)\s*:\s+)(?!"?#{Regexp.escape(MARK)})
         \S+?(?=[.,;]?(?:\s|$))/xi, "\\1#{MARK}"],
       # conninfo: password=x host='y'; an unquoted value runs to whitespace,
-      # a backslash escaping the next character, as libpq reads it
-      [/\b((?:#{KEY_PATTERN})\s*=\s*)(?:#{QUOTED}|(?:\\.|[^\s\\])+)/i, "\\1#{MARK}"],
+      # a backslash escaping the next character (including newlines), as libpq
+      # reads it
+      [/\b((?:#{KEY_PATTERN})\s*=\s*)(?:#{QUOTED}|(?:\\[\s\S]|[^\s\\])+)/i, "\\1#{MARK}"],
       # PostgreSQL, MySQL and MariaDB: server at "h" (10.0.0.1), for user "u",
       # database 'd', 'u'@'h', host name "h", server on 'h', through socket 's'
       [/\b((?:#{QUOTING_PHRASES})\s+)(?:#{QUOTED})(@(?:#{QUOTED}))?/i, "\\1\"#{MARK}\""],
@@ -196,9 +197,20 @@ module Woods
       end
 
       def registered_spans(text)
-        values.flat_map do |value|
-          text.enum_for(:scan, value_pattern(value)).map { [*byte_offsets(Regexp.last_match, 0), MARK] }
+        values.flat_map { |value| overlapping_spans(text, value_pattern(value)) }
+      end
+
+      # Step one character past each match's start so a value that overlaps
+      # itself (e.g. +abc-abc+ in +abc-abc-abc+) yields every occurrence before
+      # span merging.
+      def overlapping_spans(text, pattern)
+        spans = []
+        offset = 0
+        while (match = pattern.match(text, offset))
+          spans << [*byte_offsets(match, 0), MARK]
+          offset = match.begin(0) + 1
         end
+        spans
       end
 
       # Every character inside any span is removed, so spans that overlap or
