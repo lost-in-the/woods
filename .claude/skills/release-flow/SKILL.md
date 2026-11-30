@@ -260,6 +260,17 @@ the immediate pre-push tag check. Keep advisory details private until fixed
 gems are available. Tags, dispatch, publication and live rules remain maintainer
 steps; the approved pin does not perform them or skip their remaining gates.
 
+## Pending security maintenance profiles
+
+The separate `v1.6.5` and `v2.1.1` profiles remain disabled with `nil` approval
+pins.
+Follow CONTRIBUTING's pending-profile runbook.
+Preserve the published pins, verify the candidate's own release-branch CI
+triggers, and require protected-branch CI plus separate review before setting
+an exact new SHA.
+Local preparation is not publication authorization.
+Keep the embargo; do not push publicly merely to obtain CI.
+
 ## Anti-patterns
 
 - Do not "fix" the enforcement spec to match a hand-edited tree. It describes

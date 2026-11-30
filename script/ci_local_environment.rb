@@ -24,6 +24,7 @@ module CiLocalEnvironment
   # The rows a hosted pull request runs (`pr: true` in ci.yml); the others run on main and tags only.
   PULL_REQUEST_ROWS = %w[lint unit rails-4.0-8.1].freeze
   COMMAND_INPUTS = %w[.github/workflows/ci.yml script/ci-local script/ci_local_environment.rb
+                      script/parallel-booted script/parallel_booted.rb
                       script/parallel-rspec script/parallel_rspec.rb script/parallel_rspec_timings.json
                       bin/rake bin/rubocop bin/rspec .rspec spec/spec_helper.rb
                       spec/ci/ci_local_environment_spec.rb].freeze

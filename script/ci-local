@@ -5,7 +5,7 @@
 #
 #   script/ci-local --setup              # one time: install the bundles
 #   script/ci-local                      # lint, unit (with coverage), booted rows
-#   script/ci-local --only lint|unit|booted
+#   script/ci-local --only lint|unit|booted|c-locale|release
 #   script/ci-local --skip-booted        # quick run
 #   script/ci-local --full               # booted rows at 60 ops, seeds 1,2,3
 #   script/ci-local --hosted-pr          # PR rows only: Ruby 4.0 / Rails 8.1 at smoke depth
@@ -13,10 +13,14 @@
 #   script/ci-local --reference DIR --run-id ID --attempt N  # match captured toolchain
 #
 # These selected gates follow .github/workflows/ci.yml and stop at the first failure:
-#   lint    Ruby 3.3, base Gemfile: surface inventory + rubocop (the `lint` job)
-#   unit    Ruby 3.3, base Gemfile: retrieval gate + COVERAGE script/parallel-rspec
-#   booted  Ruby 4.0 / Rails 8.1 and Ruby 3.0 / Rails 6.0: the `rails-matrix`
-#           steps, one rspec process per CI step
+#   lint      Ruby 3.3, base Gemfile: surface inventory, rubocop, check-line-length,
+#             self-map accuracy, and actionlint (when runnable on PATH)
+#   unit      Ruby 3.3, base Gemfile: retrieval gate + COVERAGE script/parallel-rspec
+#   booted    Ruby 4.0 / Rails 8.1 and Ruby 3.0 / Rails 6.0: the `rails-matrix`
+#             specs parsed from ci.yml and delegated to script/parallel-booted
+#   c-locale  Ruby 3.3, base Gemfile: LC_ALL=C LANG=C over ci.yml's POSIX artifact-reader specs
+#   release   Ruby 3.3, base Gemfile: spec/release_v2, WOODS_RUN_PACKAGE_INSTALL=1 packaged gem
+#             smoke, and bin/rake release:preflight (when gh is authenticated)
 #
 # Rubies come from mise (`mise install ruby@3.0 ruby@3.3 ruby@4.0`) and are
 # located with `mise where`, then invoked by absolute path; no global config edits.
@@ -29,8 +33,10 @@
 # state_machines, components), the other Ruby/Rails rows, live backends,
 # the MCP transport job and the Node Inspector.
 require 'fileutils'
+require 'open3'
 require 'optparse'
 require 'shellwords'
+require 'yaml'
 require_relative 'ci_local_environment'
 
 # Keep gate construction, preflight refusals and subprocess order visible here.
@@ -40,31 +46,49 @@ require_relative 'ci_local_environment'
 ROOT = File.expand_path('..', __dir__)
 BUNDLE_ROOT = File.expand_path(ENV.fetch('WOODS_CI_LOCAL_BUNDLE',
                                          File.join(Dir.home, '.cache', 'woods-ci-local', 'bundle')), ROOT)
+GATES = %w[lint unit booted c-locale release].freeze
 
-# Booted steps, in ci.yml order. Each entry is one rspec process (a step that
-# lists several files in CI runs them together there, so it does here too).
-BOOTED_STEPS = [
-  %w[spec/integration/booted_extraction_spec.rb spec/integration/lazy_routes_equivalence_spec.rb
-     spec/integration/mailer_determinism_spec.rb spec/integration/validation_options_spec.rb
-     spec/integration/writer_fencing_booted_spec.rb],
-  %w[spec/integration/declaration_identity_spec.rb],
-  %w[spec/integration/session_controller_identity_spec.rb],
-  %w[spec/integration/multi_database_extraction_spec.rb],
-  %w[spec/integration/hook_refresh_spec.rb],
-  %w[spec/integration/source_input_drift_spec.rb spec/integration/source_output_spec.rb
-     spec/integration/source_manifest_capacity_spec.rb],
-  :incremental_equivalence,
-  %w[spec/extractors/flow_incremental_spec.rb],
-  %w[spec/integration/watch_daemon_spec.rb],
-  %w[spec/generators/install_generator_spec.rb],
-  %w[spec/integration/watch_startup_spec.rb spec/integration/managed_watch_spec.rb],
-  %w[spec/integration/multi_worktree_spec.rb],
-  %w[spec/integration/inflected_naming_spec.rb],
-  %w[spec/integration/assigned_value_classes_spec.rb],
-  %w[spec/integration/lookup_member_rails_macros_spec.rb],
-  %w[spec/integration/partial_run_source_scopes_spec.rb],
-  %w[spec/integration/git_version_notice_spec.rb]
-].freeze
+# Parses booted and POSIX-locale spec lists directly from .github/workflows/ci.yml
+# so ci-local cannot drift behind hosted workflow edits.
+module WorkflowSpecs
+  CI_WORKFLOW = '.github/workflows/ci.yml'
+
+  module_function
+
+  def load(root)
+    YAML.safe_load_file(File.join(root, CI_WORKFLOW), aliases: true)
+  end
+
+  def spec_args(job_name, step_name, root:)
+    steps = load(root).fetch('jobs').fetch(job_name).fetch('steps')
+    step = steps.find { |entry| entry['name'] == step_name }
+    raise CiLocalEnvironment::Error, "missing #{job_name} step #{step_name.inspect} in #{CI_WORKFLOW}" unless step
+
+    step.fetch('run').split.grep(%r{\Aspec/})
+  end
+
+  def booted_files(root:)
+    spec_args('rails-matrix', 'Run booted-app extraction', root: root)
+  end
+
+  def harness_files(root:)
+    spec_args('rails-matrix', 'Run incremental equivalence harness', root: root)
+  end
+
+  def c_locale_specs(root:)
+    spec_args('c-locale', 'Run artifact-reader specs under LC_ALL=C', root: root)
+  end
+
+  def booted_steps(root)
+    return [].freeze unless File.file?(File.join(root, CI_WORKFLOW))
+
+    [booted_files(root: root).freeze, :incremental_equivalence].freeze
+  end
+end
+
+# Derived from .github/workflows/ci.yml when present (absent only in minimal
+# isolated fixture checkouts that do not run booted gates).
+BOOTED_STEPS = WorkflowSpecs.booted_steps(ROOT)
 
 BOOTED_ROWS = [
   { ruby: '4.0', rails: '8.1' },
@@ -79,8 +103,8 @@ def options
            hosted_pr: false, check: false, reference: nil, run_id: nil, attempt: nil,
            rspec_seed: nil, report_dir: nil }
   OptionParser.new do |o|
-    o.banner = 'Usage: script/ci-local [--setup] [--only lint|unit|booted] [--skip-booted] [--full] [--match TEXT]'
-    o.on('--only GATE', %w[lint unit booted], 'Run one gate: lint, unit or booted') { |v| opts[:only] = v }
+    o.banner = "Usage: script/ci-local [--setup] [--only #{GATES.join('|')}] [--skip-booted] [--full] [--match TEXT]"
+    o.on('--only GATE', GATES, "Run one gate: #{GATES.join(', ')}") { |v| opts[:only] = v }
     o.on('--skip-booted', 'Skip the booted Rails rows') { opts[:skip_booted] = true }
     o.on('--full', 'Booted rows at 60 operations, seeds 1,2,3 (cheap default: 8 operations, seed 1)') do
       opts[:full] = true
@@ -147,21 +171,30 @@ def run_step(step, opts)
   if opts[:report_dir] && step.row.start_with?('rails-')
     directory = File.expand_path(opts[:report_dir])
     FileUtils.mkdir_p(directory)
-    name = "#{step.row}-#{Digest::SHA256.hexdigest(step.argv.join("\0"))[0, 12]}.json"
-    report = File.join(directory, name)
-    if File.exist?(report) || File.symlink?(report)
-      raise CiLocalEnvironment::Error, "refusing to overwrite report #{report}"
-    end
+    tag = "#{step.row}-#{Digest::SHA256.hexdigest(step.argv.join("\0"))[0, 12]}"
+    if step.argv.include?('script/parallel-booted')
+      report_dir = File.join(directory, tag)
+      if File.exist?(report_dir) || File.symlink?(report_dir)
+        raise CiLocalEnvironment::Error, "refusing to overwrite report directory #{report_dir}"
+      end
 
-    command += ['--format', 'progress', '--format', 'json', '--out', report]
+      command += ['--report-dir', report_dir]
+    else
+      report = File.join(directory, "#{tag}.json")
+      if File.exist?(report) || File.symlink?(report)
+        raise CiLocalEnvironment::Error, "refusing to overwrite report #{report}"
+      end
+
+      command += ['--format', 'progress', '--format', 'json', '--out', report]
+    end
   end
   # Record the checked-in command and the inputs relevant to this runner, never
   # the full inherited environment (which can contain credentials).
   keys = %w[BUNDLE_GEMFILE BUNDLE_FROZEN BUNDLE_IGNORE_CONFIG BUNDLE_PATH BUNDLE_WITH BUNDLE_WITHOUT
             BUNDLE_FORCE_RUBY_PLATFORM CI COVERAGE GEM_HOME GEM_PATH GEMRC GIT_CONFIG_GLOBAL LANG LC_ALL
             RUBYOPT RUBYLIB RSPEC_OPTS SPEC_OPTS TMPDIR TZ WOODS_PUMA_REQ WOODS_SQLITE3_REQ
-            WOODS_RUN_BOOTED_APP WOODS_DIFF_OPS WOODS_DIFF_SEEDS WOODS_PARALLEL_PROCESSES
-            WOODS_PARALLEL_REPORT_DIR WOODS_COVERAGE_DIR]
+            WOODS_RUN_BOOTED_APP WOODS_RUN_SELF_MAP WOODS_RUN_PACKAGE_INSTALL WOODS_DIFF_OPS
+            WOODS_DIFF_SEEDS WOODS_PARALLEL_PROCESSES WOODS_PARALLEL_REPORT_DIR WOODS_COVERAGE_DIR]
   effective = ENV.to_h.merge(env)
   visible = effective.slice(*keys)
   puts "  env #{visible.map { |key, value| "#{key}=#{value.nil? ? '<unset>' : Shellwords.escape(value)}" }.join(' ')}"
@@ -179,11 +212,49 @@ def run_step(step, opts)
   [ok, Process.clock_gettime(Process::CLOCK_MONOTONIC) - started]
 end
 
+def executable_on_path(name)
+  ENV.fetch('PATH', '').split(File::PATH_SEPARATOR).each do |dir|
+    next if dir.empty?
+
+    candidate = File.join(dir, name)
+    return candidate if File.file?(candidate) && File.executable?(candidate)
+  end
+  nil
+end
+
+def runnable_tool_on_path(name, *probe_args)
+  path = executable_on_path(name)
+  return nil unless path
+
+  _out, _err, status = Open3.capture3(path, *probe_args)
+  status.success? ? path : nil
+rescue Errno::ENOENT, Errno::EACCES
+  nil
+end
+
+def line_length_base(candidate_root = ROOT)
+  env = %w[GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR].to_h { |key| [key, nil] }
+  out, status = Open3.capture2(env, 'git', '-C', candidate_root, 'merge-base', 'origin/main', 'HEAD')
+  sha = out.strip
+  status.success? && sha.match?(/\A[0-9a-f]{40}\z/) ? sha : 'origin/main'
+rescue Errno::ENOENT
+  'origin/main'
+end
+
 def lint_steps
   env = bundle_env('lint')
-  [Step.new('release_v2:verify_surface_inventory', '3.3', env,
-            %w[bundle exec ruby bin/rake release_v2:verify_surface_inventory], 'lint'),
-   Step.new('rubocop', '3.3', env, %w[bundle exec ruby bin/rubocop], 'lint')]
+  steps = [
+    Step.new('release_v2:verify_surface_inventory', '3.3', env,
+             %w[bundle exec ruby bin/rake release_v2:verify_surface_inventory], 'lint'),
+    Step.new('rubocop', '3.3', env, %w[bundle exec ruby bin/rubocop], 'lint'),
+    Step.new('check-line-length', '3.3', env,
+             ['bundle', 'exec', 'ruby', 'script/check-line-length', line_length_base], 'lint'),
+    Step.new('self-map accuracy', '3.3', env.merge('WOODS_RUN_SELF_MAP' => '1'),
+             %w[bundle exec ruby bin/rspec spec/self_map_accuracy_spec.rb], 'lint')
+  ]
+  actionlint = runnable_tool_on_path('actionlint', '-version')
+  steps << Step.new('actionlint', '3.3', env, [actionlint], 'lint') if actionlint
+  steps
 end
 
 # GIT_CONFIG_GLOBAL is blanked so fixture repos in specs don't reach for a signing agent
@@ -196,8 +267,42 @@ def unit_steps
             %w[bundle exec ruby script/parallel-rspec], 'unit')]
 end
 
-def selected_steps(match)
-  BOOTED_STEPS.select { |files| match.nil? || files.inspect.include?(match) }
+def c_locale_steps
+  source = @profiles ? @profiles.fetch('lint') : ROOT
+  specs = WorkflowSpecs.c_locale_specs(root: source)
+  env = bundle_env('lint').merge(
+    'CI' => 'true',
+    'LC_ALL' => 'C',
+    'LANG' => 'C',
+    'GIT_CONFIG_GLOBAL' => File::NULL
+  )
+  [Step.new('c-locale artifact-reader specs', '3.3', env,
+            %w[bundle exec ruby script/parallel-rspec] + specs, 'lint')]
+end
+
+def release_steps
+  env = bundle_env('lint').merge('GIT_CONFIG_GLOBAL' => File::NULL)
+  steps = [
+    Step.new('release_v2 specs', '3.3', env, %w[bundle exec ruby bin/rspec spec/release_v2], 'lint'),
+    Step.new('packaged gem smoke', '3.3', env.merge('WOODS_RUN_PACKAGE_INSTALL' => '1'),
+             %w[bundle exec ruby bin/rspec spec/integration/packaged_gem_spec.rb], 'lint')
+  ]
+  if runnable_tool_on_path('gh', 'auth', 'status')
+    steps << Step.new('release:preflight', '3.3', env, %w[bundle exec ruby bin/rake release:preflight], 'lint')
+  end
+  steps
+end
+
+def matching_specs(files, match)
+  return files if match.nil?
+
+  files.select { |file| file.include?(match) }
+end
+
+def parallel_booted_argv(files, seed)
+  argv = %w[bundle exec ruby script/parallel-booted] + files
+  argv += ['--seed', seed.to_s] if seed
+  argv
 end
 
 def booted_steps(full, match = nil, hosted_pr: false, seed: nil)
@@ -207,16 +312,20 @@ def booted_steps(full, match = nil, hosted_pr: false, seed: nil)
 
     ops, seeds = CiLocalEnvironment.profile(full, hosted_pr, row[:ruby])
     env = bundle_env(name).merge('WOODS_RUN_BOOTED_APP' => '1')
-    selected_steps(match).map do |files|
-      step_env = env
-      if files == :incremental_equivalence
-        files = %w[spec/integration/incremental_equivalence_spec.rb]
-        step_env = env.merge('WOODS_DIFF_OPS' => ops, 'WOODS_DIFF_SEEDS' => seeds)
-      end
-      source = @profiles ? @profiles.fetch(name) : ROOT
-      argv = CiLocalEnvironment.rspec_argv(source, files, seed)
-      Step.new("[ruby #{row[:ruby]} / rails #{row[:rails]}] rspec #{files.join(' ')}", row[:ruby], step_env, argv, name)
+    source = @profiles ? @profiles.fetch(name) : ROOT
+    regular = matching_specs(WorkflowSpecs.booted_files(root: source), match)
+    harness = matching_specs(WorkflowSpecs.harness_files(root: source), match)
+    row_steps = []
+    unless regular.empty?
+      label = "[ruby #{row[:ruby]} / rails #{row[:rails]}] script/parallel-booted (#{regular.size} files)"
+      row_steps << Step.new(label, row[:ruby], env, parallel_booted_argv(regular, seed), name)
     end
+    unless harness.empty?
+      step_env = env.merge('WOODS_DIFF_OPS' => ops, 'WOODS_DIFF_SEEDS' => seeds)
+      label = "[ruby #{row[:ruby]} / rails #{row[:rails]}] script/parallel-booted #{harness.join(' ')}"
+      row_steps << Step.new(label, row[:ruby], step_env, parallel_booted_argv(harness, seed), name)
+    end
+    row_steps
   end
 end
 
@@ -240,6 +349,8 @@ def gates(opts)
     steps = case name
             when 'lint' then lint_steps
             when 'unit' then unit_steps
+            when 'c-locale' then c_locale_steps
+            when 'release' then release_steps
             else booted_steps(opts[:full], opts[:match], hosted_pr: opts[:hosted_pr], seed: opts[:rspec_seed])
             end
     raise CiLocalEnvironment::Error, '--match selected no booted steps' if name == 'booted' && steps.empty?

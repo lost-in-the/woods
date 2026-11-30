@@ -155,12 +155,15 @@ module ParallelBooted
   end
 
   # The command for one job: the repository's rspec, no project options file,
-  # a progress format, and the job's file arguments.
+  # a progress format, optional seed/JSON report output, and the job's file arguments.
   #
   # @return [Array<String>]
-  def self.command(job)
-    [RbConfig.ruby, File.join(ROOT, 'bin', 'rspec'), '--options', File::NULL, '--require', 'spec_helper',
-     '--format', 'progress', *job.arguments]
+  def self.command(job, seed: nil, report_path: nil)
+    argv = [RbConfig.ruby, File.join(ROOT, 'bin', 'rspec'), '--options', File::NULL, '--require', 'spec_helper',
+            '--format', 'progress']
+    argv += ['--seed', seed.to_s] if seed
+    argv += ['--format', 'json', '--out', report_path] if report_path
+    argv + job.arguments
   end
 
   # The environment a job's process adds: its own, the GC tuning unless

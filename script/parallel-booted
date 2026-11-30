@@ -20,19 +20,22 @@ require_relative 'parallel_booted'
 ROOT = ParallelBooted::ROOT
 REPORT_DIR = File.expand_path(ENV.fetch('WOODS_PARALLEL_REPORT_DIR', File.join(ROOT, 'tmp', 'parallel-booted')))
 
-options = { jobs: ParallelBooted.default_jobs, buckets: nil, list: false }
+options = { jobs: ParallelBooted.default_jobs, buckets: nil, list: false, seed: nil, report_dir: nil }
 files = []
 args = ARGV.dup
 until args.empty?
   case (arg = args.shift)
   when '--jobs' then options[:jobs] = Integer(args.shift)
   when '--buckets' then options[:buckets] = Integer(args.shift)
+  when '--seed' then options[:seed] = Integer(args.shift)
+  when '--report-dir' then options[:report_dir] = args.shift
   when '--list' then options[:list] = true
   when /\A--/ then abort "unknown option #{arg}"
   else files << arg
   end
 end
 abort 'no spec files given' if files.empty?
+abort '--seed must be nonnegative' if options[:seed]&.negative?
 options[:buckets] ||= options[:jobs]
 
 jobs = ParallelBooted.plan(files, buckets: options[:buckets])
@@ -43,6 +46,8 @@ end
 
 FileUtils.rm_rf(REPORT_DIR)
 FileUtils.mkdir_p(REPORT_DIR)
+json_report_dir = options[:report_dir] && File.expand_path(options[:report_dir])
+FileUtils.mkdir_p(json_report_dir) if json_report_dir
 tmp_base = Dir.mktmpdir('woods-booted')
 monotonic = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
 group = ENV.key?('GITHUB_ACTIONS')
@@ -66,8 +71,13 @@ begin
       tmpdir = File.join(tmp_base, (index + 1).to_s)
       FileUtils.mkdir_p(tmpdir)
       log = File.join(REPORT_DIR, "#{job.label}.log")
+      report_path = json_report_dir && File.join(json_report_dir, "#{job.label}.json")
+      if report_path && (File.exist?(report_path) || File.symlink?(report_path))
+        abort "refusing to overwrite report #{report_path}"
+      end
       env = ParallelBooted.environment(job, index + 1, tmpdir)
-      pid = Process.spawn(env, *ParallelBooted.command(job), chdir: ROOT, in: File::NULL, out: log, err: %i[child out])
+      command = ParallelBooted.command(job, seed: options[:seed], report_path: report_path)
+      pid = Process.spawn(env, *command, chdir: ROOT, in: File::NULL, out: log, err: %i[child out])
       running[pid] = { job: job, log: log, started: monotonic.call }
       puts "started #{job.label}"
     end

@@ -41,6 +41,9 @@ RSpec.describe 'release artifact identity resolution' do
         { 'name' => 'Live backends (pgvector + Qdrant + Solid Cache + Redis)', 'conclusion' => 'success' },
         { 'name' => 'MCP transports (official clients)', 'conclusion' => 'success' },
         { 'name' => 'Minimum runtime dependencies (Ruby 3.0)', 'conclusion' => 'success' },
+        { 'name' => 'Artifact readers under a POSIX locale', 'conclusion' => 'success' },
+        { 'name' => 'Packaged gem smoke', 'conclusion' => 'success' },
+        { 'name' => 'CI gate', 'conclusion' => 'success' },
         { 'name' => 'coverage', 'conclusion' => 'success' },
         { 'name' => 'security', 'conclusion' => 'success' },
         { 'name' => 'lint', 'conclusion' => 'success' },
@@ -61,45 +64,53 @@ RSpec.describe 'release artifact identity resolution' do
     }.merge(overrides)
   end
 
+  def fake_gh_script
+    <<~'RUBY'
+      #!/usr/bin/env ruby
+      require 'json'
+      endpoint = ARGV.fetch(-1)
+      File.open(ENV.fetch('GH_API_LOG'), 'a') { |file| file.puts(endpoint) }
+      slurp = lambda do |raw|
+        abort("expected --paginate --slurp for #{endpoint}") unless ARGV.include?('--paginate') && ARGV.include?('--slurp')
+        parsed = JSON.parse(raw)
+        JSON.generate(parsed.is_a?(Array) ? parsed : [parsed])
+      end
+      case endpoint
+      when %r{/actions/runs/\d+/artifacts\?per_page=100\z} then print slurp.call(ENV.fetch('GH_ARTIFACTS_JSON'))
+      when %r{/actions/runs/\d+/jobs\?per_page=100\z} then print slurp.call(ENV.fetch('GH_JOBS_JSON'))
+      when %r{/actions/runs/\d+\z} then print ENV.fetch('GH_RUN_JSON')
+      when %r{/actions/workflows/ci\.yml\z} then print ENV.fetch('GH_WORKFLOW_JSON')
+      when %r{/environments/release\z} then print ENV.fetch('GH_ENVIRONMENT_JSON')
+      else abort("unexpected endpoint: #{endpoint}")
+      end
+    RUBY
+  end
+
   def write_fake_gh(directory)
     fake_bin = File.join(directory, 'bin')
     FileUtils.mkdir_p(fake_bin)
     gh = File.join(fake_bin, 'gh')
-    File.write(gh, <<~'RUBY')
-      #!/usr/bin/env ruby
-      endpoint = ARGV.fetch(-1)
-      File.open(ENV.fetch('GH_API_LOG'), 'a') { |file| file.puts(endpoint) }
-      case endpoint
-      when %r{/actions/runs/\d+/artifacts\z} then print ENV.fetch('GH_ARTIFACTS_JSON')
-      when %r{/actions/runs/\d+/jobs\z} then print ENV.fetch('GH_JOBS_JSON')
-      when %r{/actions/runs/\d+\z} then print ENV.fetch('GH_RUN_JSON')
-      when %r{/actions/workflows/ci\.yml\z} then print ENV.fetch('GH_WORKFLOW_JSON')
-      when %r{/environments/release\z} then print ENV.fetch('GH_ENVIRONMENT_JSON')
-      else
-        warn "unexpected endpoint: #{endpoint}"
-        exit 1
-      end
-    RUBY
+    File.write(gh, fake_gh_script)
     FileUtils.chmod(0o755, gh)
     fake_bin
   end
 
+  def artifacts_payload(artifacts, artifact_pages)
+    artifact_pages ? artifact_pages.map { |page| { 'artifacts' => page } } : { 'artifacts' => artifacts }
+  end
+
   def validate_ci_run(run: ci_run,
                       workflow: { 'id' => 678, 'path' => '.github/workflows/ci.yml', 'name' => 'CI' },
-                      artifacts: [artifact])
+                      artifacts: [artifact],
+                      artifact_pages: nil)
     Dir.mktmpdir('woods-artifact-resolution') do |directory|
       env = {
-        'PATH' => "#{write_fake_gh(directory)}:#{ENV.fetch('PATH')}",
-        'CI_RUN_ID' => '12345',
-        'RELEASE_TAG' => 'v2.0.0',
-        'GITHUB_REPOSITORY' => 'lost-in-the/woods',
-        'GITHUB_OUTPUT' => File.join(directory, 'github-output'),
-        'GH_API_LOG' => File.join(directory, 'gh-api.log'),
-        'GH_RUN_JSON' => JSON.generate(run),
-        'GH_WORKFLOW_JSON' => JSON.generate(workflow),
-        'GH_JOBS_JSON' => default_jobs_json,
-        'GH_ENVIRONMENT_JSON' => default_environment_json,
-        'GH_ARTIFACTS_JSON' => JSON.generate('artifacts' => artifacts)
+        'PATH' => "#{write_fake_gh(directory)}:#{ENV.fetch('PATH')}", 'CI_RUN_ID' => '12345',
+        'RELEASE_TAG' => 'v2.0.0', 'GITHUB_REPOSITORY' => 'lost-in-the/woods',
+        'GITHUB_OUTPUT' => File.join(directory, 'github-output'), 'GH_API_LOG' => File.join(directory, 'gh-api.log'),
+        'GH_RUN_JSON' => JSON.generate(run), 'GH_WORKFLOW_JSON' => JSON.generate(workflow),
+        'GH_JOBS_JSON' => default_jobs_json, 'GH_ENVIRONMENT_JSON' => default_environment_json,
+        'GH_ARTIFACTS_JSON' => JSON.generate(artifacts_payload(artifacts, artifact_pages))
       }
 
       stdout, stderr, status = Open3.capture3(env, 'ruby', run_validator)
@@ -113,7 +124,7 @@ RSpec.describe 'release artifact identity resolution' do
     _stdout, stderr, status, outputs, calls = validate_ci_run
 
     expect(status).to be_success, stderr
-    expect(calls).to include('/repos/lost-in-the/woods/actions/runs/12345/artifacts')
+    expect(calls).to include('/repos/lost-in-the/woods/actions/runs/12345/artifacts?per_page=100')
     lines = outputs.lines(chomp: true)
     expect(lines).to include(
       "artifact-name=#{artifact_name}",
@@ -136,6 +147,35 @@ RSpec.describe 'release artifact identity resolution' do
 
     expect(status).not_to be_success
     expect(stderr).to include("2 artifacts named #{artifact_name} exist in CI run 12345, expected exactly one")
+  end
+
+  it 'fails closed when the resolved artifact is expired' do
+    _stdout, stderr, status, outputs, _calls = validate_ci_run(artifacts: [artifact('expired' => true)])
+
+    expect(status).not_to be_success
+    expect(stderr).to include("artifact #{artifact_name} (id 987654) in CI run 12345 is expired")
+    expect(outputs).to be_empty
+  end
+
+  it 'resolves the expected artifact from a later page of paginated artifact responses' do
+    page_one = Array.new(30) { |index| artifact('id' => 1000 + index, 'name' => "other-artifact-#{index}") }
+    page_two = [artifact('id' => 987_654, 'expired' => false)]
+
+    _stdout, stderr, status, outputs, _calls = validate_ci_run(artifact_pages: [page_one, page_two])
+
+    expect(status).to be_success, stderr
+    expect(outputs.lines(chomp: true)).to include('artifact-id=987654')
+  end
+
+  it 'fails closed when duplicate matching artifacts span multiple pages' do
+    page_one = [artifact('id' => 987_654)]
+    page_two = [artifact('id' => 987_655)]
+
+    _stdout, stderr, status, outputs, _calls = validate_ci_run(artifact_pages: [page_one, page_two])
+
+    expect(status).not_to be_success
+    expect(stderr).to include("2 artifacts named #{artifact_name} exist in CI run 12345, expected exactly one")
+    expect(outputs).to be_empty
   end
 
   it 'fails closed rather than trusting the co-shipped .sha256 when the API omits a digest' do

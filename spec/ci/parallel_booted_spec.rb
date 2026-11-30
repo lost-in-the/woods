@@ -164,6 +164,23 @@ RSpec.describe ParallelBooted do
     end
   end
 
+  describe '.command' do
+    it 'forwards optional seed and JSON report output before the spec arguments' do
+      job = described_class::Job.new(label: 'booted', arguments: ['spec/integration/booted_extraction_spec.rb'],
+                                     env: {}, weight: 1)
+
+      expect(described_class.command(job)).to eq(
+        [RbConfig.ruby, File.join(described_class::ROOT, 'bin', 'rspec'), '--options', File::NULL,
+         '--require', 'spec_helper', '--format', 'progress', 'spec/integration/booted_extraction_spec.rb']
+      )
+      expect(described_class.command(job, seed: 42, report_path: '/tmp/booted.json')).to eq(
+        [RbConfig.ruby, File.join(described_class::ROOT, 'bin', 'rspec'), '--options', File::NULL,
+         '--require', 'spec_helper', '--format', 'progress', '--seed', '42',
+         '--format', 'json', '--out', '/tmp/booted.json', 'spec/integration/booted_extraction_spec.rb']
+      )
+    end
+  end
+
   describe 'ci.yml' do
     it 'runs every booted file of the job through the runner, each shared group complete' do
       run = step('Run booted-app extraction').fetch('run')
