@@ -81,6 +81,48 @@ RSpec.describe 'script/ci-local workflow parity' do
       end
     end
 
+    it 'resolves the candidate origin/main merge-base commit so reference profiles do not depend on local main' do
+      Dir.mktmpdir('woods-ci-local-base') do |dir|
+        env = { 'GIT_CONFIG_GLOBAL' => File::NULL, 'GIT_AUTHOR_NAME' => 'Test', 'GIT_AUTHOR_EMAIL' => 't@example.com',
+                'GIT_COMMITTER_NAME' => 'Test', 'GIT_COMMITTER_EMAIL' => 't@example.com' }
+        remote = File.join(dir, 'remote.git')
+        candidate = File.join(dir, 'candidate')
+        profile = File.join(dir, 'profile')
+
+        expect(system(env, 'git', 'init', '--bare', '-b', 'main', remote, out: File::NULL, err: File::NULL)).to be(true)
+        expect(system(env, 'git', 'clone', remote, candidate, out: File::NULL, err: File::NULL)).to be(true)
+        File.write(File.join(candidate, 'README.md'), "base\n")
+        expect(system(env, 'git', '-C', candidate, 'add', 'README.md', out: File::NULL, err: File::NULL)).to be(true)
+        expect(system(env, 'git', '-C', candidate, 'commit', '-m', 'base',
+                      out: File::NULL, err: File::NULL)).to be(true)
+        expect(system(env, 'git', '-C', candidate, 'push', '-u', 'origin', 'main',
+                      out: File::NULL, err: File::NULL)).to be(true)
+        base_sha = Open3.capture2(env, 'git', '-C', candidate, 'rev-parse', 'origin/main').first.strip
+
+        # Work on a feature branch with no local main branch (the reference-profile case).
+        expect(system(env, 'git', '-C', candidate, 'checkout', '-b', 'feature',
+                      out: File::NULL, err: File::NULL)).to be(true)
+        expect(system(env, 'git', '-C', candidate, 'branch', '-D', 'main',
+                      out: File::NULL, err: File::NULL)).to be(true)
+        File.write(File.join(candidate, 'README.md'), "base\nfeature\n")
+        expect(system(env, 'git', '-C', candidate, 'commit', '-am', 'feature',
+                      out: File::NULL, err: File::NULL)).to be(true)
+        head_sha = Open3.capture2(env, 'git', '-C', candidate, 'rev-parse', 'HEAD').first.strip
+
+        resolved = runner.send(:line_length_base, candidate)
+        expect(resolved).to eq(base_sha)
+
+        # Cloned profile lacks origin/main, yet merge-base against the resolved SHA succeeds.
+        expect(system(env, 'git', 'clone', '--local', '--no-hardlinks', '--no-checkout', '--', candidate, profile,
+                      out: File::NULL, err: File::NULL)).to be(true)
+        expect(system(env, 'git', '-C', profile, 'checkout', '--detach', head_sha,
+                      out: File::NULL, err: File::NULL)).to be(true)
+        merge_base, status = Open3.capture2(env, 'git', '-C', profile, 'merge-base', resolved, 'HEAD')
+        expect(status).to be_success
+        expect(merge_base.strip).to eq(base_sha)
+      end
+    end
+
     it 'omits actionlint when absent or non-runnable on PATH' do
       [nil, 1].each do |exit_status|
         with_fake_tool('actionlint', exit_status: exit_status) do

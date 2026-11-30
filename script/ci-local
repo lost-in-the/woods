@@ -232,6 +232,15 @@ rescue Errno::ENOENT, Errno::EACCES
   nil
 end
 
+def line_length_base(candidate_root = ROOT)
+  env = %w[GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR].to_h { |key| [key, nil] }
+  out, status = Open3.capture2(env, 'git', '-C', candidate_root, 'merge-base', 'origin/main', 'HEAD')
+  sha = out.strip
+  status.success? && sha.match?(/\A[0-9a-f]{40}\z/) ? sha : 'origin/main'
+rescue Errno::ENOENT
+  'origin/main'
+end
+
 def lint_steps
   env = bundle_env('lint')
   steps = [
@@ -239,7 +248,7 @@ def lint_steps
              %w[bundle exec ruby bin/rake release_v2:verify_surface_inventory], 'lint'),
     Step.new('rubocop', '3.3', env, %w[bundle exec ruby bin/rubocop], 'lint'),
     Step.new('check-line-length', '3.3', env,
-             %w[bundle exec ruby script/check-line-length origin/main], 'lint'),
+             ['bundle', 'exec', 'ruby', 'script/check-line-length', line_length_base], 'lint'),
     Step.new('self-map accuracy', '3.3', env.merge('WOODS_RUN_SELF_MAP' => '1'),
              %w[bundle exec ruby bin/rspec spec/self_map_accuracy_spec.rb], 'lint')
   ]
