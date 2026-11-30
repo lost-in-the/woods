@@ -223,4 +223,55 @@ RSpec.describe 'Prepended controller filter forms against the runtime chain', :b
     expect(dispatched(InstrumentsController, 'show') & %w[flush_metrics record_view record_audit])
       .to eq(%w[record_audit record_view flush_metrics])
   end
+
+  describe 'GuardedReceiptsController (unconditional declaration + inactive if false redeclaration)' do
+    let(:metadata) { unit_metadata('GuardedReceiptsController') }
+    let(:actions) { metadata.fetch('actions') }
+
+    it 'keeps the real runtime chain and omits file/line instead of pointing at the inactive branch' do
+      expect(dispatched(GuardedReceiptsController, 'index')).to eq(%w[set_locale stamp_receipt load_receipt])
+      expect(dispatched(GuardedReceiptsController, 'show')).to eq(%w[set_locale stamp_receipt load_receipt])
+
+      filters = metadata.fetch('filters')
+      expect(filters.map { |entry| [entry['kind'], entry['filter']] })
+        .to eq(chain(GuardedReceiptsController).map { |cb| [cb.kind.to_s, runtime_name(cb)] })
+
+      %w[stamp_receipt load_receipt].each do |filter_name|
+        entry = filters.find { |candidate| candidate['filter'] == filter_name }
+        expect(entry).to include('owner' => 'GuardedReceiptsController', 'applies_to' => %w[index show])
+        expect(entry).not_to have_key('file')
+        expect(entry).not_to have_key('line')
+      end
+
+      inherited = filters.find { |candidate| candidate['filter'] == 'set_locale' }
+      expect(inherited).to include('owner' => 'ApplicationController',
+                                   'file' => 'app/controllers/application_controller.rb', 'line' => 6)
+    end
+
+    it 'omits file/line on ambiguously declared filters in both on-demand and precomputed flows' do
+      actions.each do |action|
+        identifier = "GuardedReceiptsController##{action}"
+        [on_demand_flow(identifier), precomputed_flow(identifier)].each do |flow|
+          ops = flow_operations(flow).select { |op| op['type'] == 'call' }
+          expect(ops.map { |op| op['method'] }).to eq(%w[set_locale stamp_receipt load_receipt])
+
+          %w[stamp_receipt load_receipt].each do |filter_name|
+            op = ops.find { |candidate| candidate['method'] == filter_name }
+            expect(op.values_at('file', 'line')).to eq([nil, nil])
+          end
+        end
+      end
+    end
+
+    it 'still records the later executed declaration line in the ReceiptsController control' do
+      receipts_filter = unit_metadata('ReceiptsController').fetch('filters')
+                                                           .find { |entry| entry['filter'] == 'stamp_receipt' }
+      expect(receipts_filter).to include('file' => 'app/controllers/receipts_controller.rb', 'line' => 8,
+                                         'applies_to' => ['show'])
+
+      show_ops = flow_operations(on_demand_flow('ReceiptsController#show')).select { |op| op['type'] == 'call' }
+      stamp_op = show_ops.find { |op| op['method'] == 'stamp_receipt' }
+      expect(stamp_op).to include('file' => 'app/controllers/receipts_controller.rb', 'line' => 8)
+    end
+  end
 end

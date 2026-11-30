@@ -352,10 +352,11 @@ module Woods
       end
 
       # Where a filter was declared, when that can be known rather than
-      # guessed: a proc filter's own source location, or the last
+      # guessed: a proc filter's own source location, or the last unconditional
       # `before_action :name` (of the callback's kind) in the first source of
       # the controller's app-defined ancestors, in method resolution order,
-      # that declares it.
+      # that declares it. Returns nil when that source declares the filter
+      # conditionally so runtime cannot prove which site installed it.
       #
       # @param controller [Class]
       # @param callback [ActiveSupport::Callbacks::Callback]
@@ -368,8 +369,11 @@ module Woods
 
         declaration = [callback.kind.to_sym, filter.to_s]
         declaring_sources(controller).each do |path|
-          line = filter_declarations(path)[declaration]
-          return { line: line, file: path.delete_prefix("#{Rails.root}/") } if line
+          declarations = filter_declarations(path)
+          next unless declarations.key?(declaration)
+
+          line = declarations[declaration]
+          return line ? { line: line, file: path.delete_prefix("#{Rails.root}/") } : nil
         end
         nil
       end

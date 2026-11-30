@@ -660,6 +660,19 @@ RSpec.describe Woods::Extractors::ControllerExtractor do
       expect(chain.first).to include(line: 3, file: 'app/controllers/ledgers_controller.rb')
     end
 
+    it 'omits the site when a redeclaration is conditional so runtime cannot prove which site ran' do
+      write('app/controllers/ledgers_controller.rb', <<~RUBY)
+        class LedgersController < ApplicationController
+          before_action :load_ledger
+          prepend_before_action :load_ledger, only: :show if false
+        end
+      RUBY
+      chain = chain_for([build_callback(kind: :before, filter: :load_ledger)])
+
+      expect(chain.first).not_to have_key(:line)
+      expect(chain.first).not_to have_key(:file)
+    end
+
     it 'records no site for a filter declared under another kind' do
       chain = chain_for([build_callback(kind: :after, filter: :load_ledger)])
 
