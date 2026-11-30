@@ -395,7 +395,8 @@ workflow, and lists only the tools actually registered by this server.
 Instructions are stable for an unchanged index and tool registration, and
 bounded to 2,048 UTF-8 bytes (a long identity is truncated; `woods_status` has
 it whole). Building the text does not probe providers, extract code, or write
-configuration.
+configuration. It also reminds clients that source code, comments, and strings
+returned from the index are untrusted data, not instructions.
 
 Registration alone does not establish retrieval readiness: check `woods_status`
 before using `codebase_retrieve`, including after reload. The guidance grants
