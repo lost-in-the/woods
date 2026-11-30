@@ -67,6 +67,21 @@ module Woods
         # candidate's own body overrides.
         Group = Struct.new(:candidates, :ordered, :extras)
 
+        # What Ruby can reach when every candidate of an open path is skipped:
+        # +steps+ in MRO order up to any guaranteed fallback, and +closed+ when
+        # a fallback guarantees the method is defined.
+        Fallback = Struct.new(:steps, :closed, keyword_init: true) do
+          def eligible_candidates
+            steps.flat_map do |kind, payload, _|
+              case kind
+              when :definite, :conditional then [payload]
+              when :unordered, :exhaustive then payload
+              else []
+              end
+            end
+          end
+        end
+
         # @return [Array<Hash>] the owner's unit, then each superclass unit read
         attr_reader :chain
         # @return [Candidate, nil] the definition Ruby calls, when established
@@ -77,6 +92,14 @@ module Woods
         attr_reader :overridden
         # @return [Array<String>] what the index could not establish
         attr_reader :caveats
+        # @return [Symbol, nil] :paths when {#ambiguous} holds definitions of
+        #   one body that a static reading cannot order ({Alternatives}),
+        #   nil when it holds concerns whose include order is not published
+        attr_reader :ambiguity
+        # @return [Hash, nil] the extractor's runtime record of where Ruby
+        #   defines the member (`action_sources`), when it picked {#chosen}
+        #   among such definitions
+        attr_reader :installed
         # @return [Candidate, nil] a call Woods does not know that names the
         #   member when nothing else on that side defines it (the answer is
         #   then not found)
@@ -120,16 +143,31 @@ module Woods
         # @return [Boolean] false when the walk leaves no answer
         def settled?(groups, index)
           group = groups[index]
-          later = groups.drop(index + 1).flat_map { |other| other.candidates + other.extras }
+          later_groups = groups.drop(index + 1)
+          later = flatten_groups(later_groups)
+          alternatives = Alternatives.of(group.candidates)
+          run = alternatives.take_while { |candidate| candidate.entry.key?(MethodTable::CANDIDATE) }
+          covered = run.size > 1 && Exhaustive.call(run, @reference)
+          alternatives = run if covered
           if !group.ordered && group.candidates.size > 1
             @ambiguous = group.candidates
             @overridden = definite(group.extras + later)
+          elsif alternatives.size > 1
+            rest_groups = remaining_groups(group.candidates.drop(alternatives.size) + group.extras, later_groups)
+            settle_alternatives(alternatives, group.candidates + group.extras + later,
+                                rest_groups: rest_groups, open: alternatives == run && !covered)
           else
             @chosen = group.candidates.first
-            rest = group.candidates.drop(1) + group.extras + later
+            rest_in_group = group.candidates.drop(1) + group.extras
+            rest = rest_in_group + later
             return answers_past_macro?(rest) if @chosen.origin == :possible_macro
 
-            @overridden = definite(rest)
+            if @chosen.entry.key?(MethodTable::CANDIDATE)
+              settle_conditional(@chosen, group.candidates + group.extras + later,
+                                 remaining_groups(rest_in_group, later_groups))
+            else
+              @overridden = definite(rest)
+            end
           end
           state_caveats
           true
@@ -152,6 +190,112 @@ module Woods
 
         def definite(candidates)
           candidates.reject { |candidate| candidate.origin == :possible_macro }
+        end
+
+        def flatten_groups(groups)
+          groups.flat_map { |other| other.candidates + other.extras }
+        end
+
+        def remaining_groups(rest_in_group, later_groups)
+          rest_in_group.empty? ? later_groups : [ordered_group(rest_in_group), *later_groups]
+        end
+
+        # Definitions of one body that no static reading orders are the
+        # answer only where the extractor recorded the one Ruby defines;
+        # otherwise each is a candidate, in source order. +open+ when Ruby
+        # may run none of them.
+        def settle_alternatives(alternatives, all, rest_groups:, open:)
+          fallback, fallback_overridden = open ? collect_fallback(rest_groups) : [nil, nil]
+          eligible = open ? alternatives + fallback.eligible_candidates : alternatives
+          @installed, @chosen = Alternatives.installed(eligible, @unit, @reference)
+          if @chosen
+            @overridden = definite(all - [@chosen])
+          else
+            @ambiguity = :paths
+            @ambiguous = alternatives.reverse # latest first, so now in source order
+            if open
+              @fallback = fallback
+              @overridden = fallback_overridden
+            else
+              @overridden = definite(all - alternatives)
+            end
+          end
+        end
+
+        # A lone conditional definition can still be resolved by the runtime
+        # action record (either itself or an eligible fallback); otherwise keep
+        # it as the answer with its fallback chain.
+        def settle_conditional(candidate, all, rest_groups)
+          fallback, fallback_overridden = collect_fallback(rest_groups)
+          @installed, matched = Alternatives.installed([candidate] + fallback.eligible_candidates, @unit, @reference)
+          if matched
+            @chosen = matched
+            @overridden = definite(all - [@chosen])
+          else
+            @fallback = fallback
+            @overridden = fallback_overridden
+          end
+        end
+
+        # Walk remaining groups in MRO order past definitions Ruby may skip,
+        # preserving unordered concern groups and continuing past conditional
+        # fallbacks until a guaranteed definition closes the path.
+        def collect_fallback(rest_groups)
+          steps = []
+          rest_groups.each_with_index do |group, group_index|
+            next if group.candidates.empty?
+
+            after_groups = rest_groups.drop(group_index + 1)
+            if !group.ordered && group.candidates.size > 1
+              step, closed, overridden = unordered_fallback(group, after_groups)
+              steps << step
+              return [Fallback.new(steps: steps, closed: true), overridden] if closed
+
+              next
+            end
+
+            closed, overridden = ordered_fallback(group, after_groups, steps)
+            return [Fallback.new(steps: steps, closed: true), overridden] if closed
+          end
+          [Fallback.new(steps: steps, closed: false), []]
+        end
+
+        def unordered_fallback(group, after_groups)
+          if group.candidates.any? { |candidate| !candidate.entry.key?(MethodTable::CANDIDATE) }
+            overridden = definite(group.extras + flatten_groups(after_groups))
+            return [[:unordered, group.candidates, true], true, overridden]
+          end
+
+          all_group = group.candidates + group.extras
+          closing = all_group.any? { |candidate| !candidate.entry.key?(MethodTable::CANDIDATE) }
+          overridden = closing ? definite(flatten_groups(after_groups)) : []
+          [[:unordered, all_group, closing], closing, overridden]
+        end
+
+        def ordered_fallback(group, after_groups, steps)
+          candidates = group.candidates
+          index = 0
+          while index < candidates.size
+            candidate = candidates[index]
+            if candidate.origin == :possible_macro
+              steps << [:macro, candidate, false]
+              index += 1
+            elsif candidate.entry.key?(MethodTable::CANDIDATE)
+              run = candidates[index..].take_while { |entry| entry.entry.key?(MethodTable::CANDIDATE) }
+              if run.size > 1 && Exhaustive.call(run, @reference)
+                steps << [:exhaustive, run.reverse, true]
+                rest_after = candidates.drop(index + run.size) + group.extras + flatten_groups(after_groups)
+                return [true, definite(rest_after)]
+              end
+              run.each { |entry| steps << [:conditional, entry, false] }
+              index += run.size
+            else
+              steps << [:definite, candidate, true]
+              rest_after = candidates.drop(index + 1) + group.extras + flatten_groups(after_groups)
+              return [true, definite(rest_after)]
+            end
+          end
+          [false, []]
         end
 
         # [level, groups] for each unit of the chain, nearest first.
@@ -184,6 +328,9 @@ module Woods
           return per_concern.map { |candidates| ordered_group(candidates) } if ORDERED_TYPES.include?(@unit['type'])
 
           found = per_concern.reject(&:empty?)
+          # One concern that defines the member has no include order to know.
+          return [ordered_group(found.first)] if found.one?
+
           [Group.new(found.map(&:first), false, found.flat_map { |candidates| candidates.drop(1) })]
         end
 
@@ -198,8 +345,20 @@ module Woods
             entry['name'] == @reference.name && !entry['file_unit'] && entry['owner'] == name &&
               @reference.kind?(entry) && !class_methods.include?(entry['line'])
           end
-          found = candidates(entries, unit, level, :own, nil) + macros
-          found.sort_by { |candidate| -candidate.entry['line'].to_i }
+          latest_first(candidates(entries, unit, level, :own, nil) + macros)
+        end
+
+        # +found+ by line, the later first. On one line a candidate comes
+        # first: a definite definition replaces every earlier one of its
+        # name and side, so one that survives beside a candidate precedes it.
+        # Of two candidates that start on one line, the one ending later is
+        # the later. Ties past that keep their order.
+        def latest_first(found)
+          found.each_with_index.sort_by do |candidate, index|
+            entry = candidate.entry
+            candidate_rank = entry.key?(MethodTable::CANDIDATE) ? [0, -entry['end_line'].to_i] : [1, 0]
+            [-entry['line'].to_i, *candidate_rank, index]
+          end.map(&:first)
         end
 
         # The class-body calls that define the member at this level, by
@@ -251,10 +410,10 @@ module Woods
         end
 
         def candidates(entries, unit, level, origin, concern)
-          entries.sort_by { |entry| -entry['line'].to_i }.map do |entry|
+          latest_first(entries.map do |entry|
             Candidate.new(entry: @reference.as_named(entry), unit: unit, level: level, origin: origin,
                           concern: concern)
-          end
+          end)
         end
 
         def blocks_of(unit)
@@ -401,6 +560,80 @@ module Woods
             end
           end
           chain_caveat(answer_level)
+          path_caveat
+          fallback_caveat
+        end
+
+        def fallback_caveat
+          return unless @fallback && !installed
+
+          if @fallback.steps.empty?
+            return if chosen
+
+            @caveats << 'Where Ruby runs none of the definitions above, the indexed chain may define no ' \
+                        "#{@reference.name}."
+            return
+          end
+
+          clauses = coalesced_fallback_steps(@fallback.steps).each_with_index.map do |step, index|
+            fallback_clause(step, index.zero? ? 'it' : 'Ruby')
+          end
+          clauses << "the indexed chain may define no #{@reference.name}" unless @fallback.closed
+          @caveats << "Where Ruby runs none of the definitions above, #{clauses.join('; otherwise ')}."
+        end
+
+        def coalesced_fallback_steps(steps)
+          steps.each_with_object([]) do |step, grouped|
+            if step.first == :macro && grouped.last&.first == :macros
+              grouped.last[1] << step[1]
+            elsif step.first == :macro
+              grouped << [:macros, [step[1]], false]
+            else
+              grouped << step
+            end
+          end
+        end
+
+        def fallback_clause(step, subject)
+          kind, payload, closing = step
+          case kind
+          when :macros
+            calls = payload.map { |macro| "`#{macro.entry['defined_by']}` (#{published_line(macro)})" }
+            "#{calls.join(', ')} may already have defined #{@reference.name}"
+          when :definite
+            "#{subject} calls the next definition of #{@reference.name}: #{published_line(payload)}"
+          when :conditional
+            where = Alternatives.where(payload.entry[MethodTable::CANDIDATE])
+            "#{subject} may call the definition of #{@reference.name} at #{published_line(payload)} (#{where})"
+          when :exhaustive
+            lines = payload.map { |candidate| candidate.entry['line'] }
+            "#{subject} calls one of the definitions of #{@reference.name} at lines #{join_or(lines)} of the " \
+              "published source of #{payload.first.unit['identifier']}"
+          when :unordered
+            items = payload.map { |candidate| "#{candidate.concern} (#{published_line(candidate)})" }
+            verb = closing ? 'calls' : 'may call'
+            "#{subject} #{verb} one of the inlined concerns whose include order is not recorded: #{join_or(items)}"
+          end
+        end
+
+        def join_or(items)
+          return items.first.to_s if items.size <= 1
+
+          "#{items[0...-1].join(', ')} or #{items.last}"
+        end
+
+        def published_line(candidate)
+          "line #{candidate.entry['line']} of the published source of #{candidate.unit['identifier']}"
+        end
+
+        # An answer defined only on a path Ruby may not run, with no other
+        # definition in that body to fall back to.
+        def path_caveat
+          reason = chosen && !installed && chosen.entry[MethodTable::CANDIDATE]
+          return unless reason
+
+          @caveats << "The definition at line #{chosen.entry['line']} of the published source is " \
+                      "#{Alternatives.where(reason)}, so Ruby may not define #{@reference.name} there."
         end
 
         # A concern answer from the last unit read, when the chain stops short
@@ -425,6 +658,274 @@ module Woods
 
         def stop_why
           @stop == :unrecorded ? "#{@chain.last['identifier']} records no parent class" : @stop_reason
+        end
+
+        # Definitions of one member in one body that a static reading cannot
+        # order: the bodies of an `if` and its `else`, the branches of a
+        # `case`, a modifier `def`, a `def` in a block of a call. The method
+        # table marks each with {MethodTable::CANDIDATE}; it drops one that a
+        # later plain `def` replaces, so sequential redefinition never
+        # reaches here.
+        module Alternatives
+          WHERE = { 'conditional' => 'under a condition', 'block' => 'in a block of a call in the body' }.freeze
+
+          module_function
+
+          # The latest definitions of a body (+candidates+, latest first),
+          # each on a path Ruby may not run, and the definition they would
+          # replace in that body, which Ruby keeps when none of them runs.
+          #
+          # @param candidates [Array<Candidate>] one group, latest first
+          # @return [Array<Candidate>] more than one when they cannot be ordered
+          def of(candidates)
+            run = candidates.take_while { |candidate| candidate.entry.key?(MethodTable::CANDIDATE) }
+            return run if run.empty?
+
+            following = candidates[run.size]
+            following && following.origin != :possible_macro ? run + [following] : run
+          end
+
+          # The alternative Ruby defines, as the controller extractor recorded
+          # it from `instance_method(name).source_location` in the running
+          # application, when that line is exactly one alternative's.
+          #
+          # @param alternatives [Array<Candidate>]
+          # @param unit [Hash] the asked owner's published unit
+          # @param reference [Reference]
+          # @return [Array(Hash, Candidate), nil] the record and the alternative
+          def installed(alternatives, unit, reference)
+            return unless reference.separator == '#'
+
+            sources = unit.dig('metadata', 'action_sources')
+            record = sources.is_a?(Hash) && sources[reference.name]
+            return unless record.is_a?(Hash) && record['line'].is_a?(Integer)
+
+            matched = alternatives.select do |candidate|
+              !candidate.entry['file_unit'] && candidate.origin != :possible_macro &&
+                candidate.unit['file_path'] == record['file'] && candidate.entry['file_line'] == record['line']
+            end
+            [record, matched.first] if matched.one?
+          end
+
+          # @param reason [String] a {MethodTable::CANDIDATE} value
+          # @return [String] where such a definition is written
+          def where(reason)
+            WHERE.fetch(reason, 'on a path Ruby may not run')
+          end
+        end
+
+        # Whether definitions of one body always define the name: an `if`,
+        # `unless` or `case` with an `else` whose every branch runs one of the
+        # exact candidate `def` nodes (matched by owner, side, visibility and
+        # position) without an earlier exit, read by a Prism walk of that
+        # body's source. A `def` written directly in a body is definite, never
+        # one of them. What the walk cannot identify or prove is not covered.
+        module Exhaustive
+          EXIT_CALLS = %i[raise fail throw exit exit! abort].freeze
+          ASSIGNMENTS = [Prism::LocalVariableWriteNode, Prism::InstanceVariableWriteNode,
+                         Prism::ClassVariableWriteNode, Prism::GlobalVariableWriteNode,
+                         Prism::ConstantWriteNode, Prism::ConstantPathWriteNode].freeze
+
+          module_function
+
+          # @param run [Array<Candidate>] candidates of one body
+          # @param reference [Reference]
+          # @return [Boolean]
+          def call(run, reference)
+            text, shift = source_of(run.first)
+            return false unless text
+
+            parsed = Woods::ParseCache.parse(text)
+            return false if parsed.errors.any?
+
+            offsets = matched_offsets(parsed.value, text, run, shift, reference)
+            return false unless offsets
+
+            body?(parsed.value.statements, offsets)
+          end
+
+          # Match every candidate in +run+ one-to-one to its exact `def` byte
+          # offset in +root+ by owner, name, side, line range, visibility and
+          # candidate kind. Returns nil when any published entry cannot
+          # uniquely identify its node(s).
+          def matched_offsets(root, text, run, shift, reference)
+            expected = Hash.new(0)
+            run.each do |candidate|
+              signature = entry_signature(candidate.entry, shift)
+              return nil unless signature
+
+              expected[signature] += 1
+            end
+
+            actual = walker_entries(root, text, run.first, reference)
+                     .group_by { |entry| entry_signature(reference.as_named(entry), 0) }
+            offsets = Set.new
+            expected.each do |signature, count|
+              matches = actual[signature]
+              return nil unless matches && matches.size == count
+
+              matches.each { |entry| offsets << entry[MethodTable::Marks::OFFSET] }
+            end
+            offsets
+          end
+
+          def walker_entries(root, text, first, reference)
+            owner = first.entry['owner']
+            class_method_lines = ConcernClassMethods.own_lines(text, owner)
+            MethodTable::Walker.new(offsets: true).call(root).select do |entry|
+              next false unless entry['name'] == reference.name && entry['owner'] == owner
+
+              if first.concern
+                reference.concern_kind?(entry, class_method_lines)
+              else
+                reference.kind?(entry) && !class_method_lines.include?(entry['line'])
+              end
+            end
+          end
+
+          def entry_signature(entry, shift)
+            return nil unless entry['line'].is_a?(Integer) && entry['end_line'].is_a?(Integer)
+
+            [entry['name'], entry['owner'], entry['kind'], entry['line'] - shift, entry['end_line'] - shift,
+             entry['visibility'], entry[MethodTable::CANDIDATE]]
+          end
+
+          # The text the candidate's lines count in, and their offset from it.
+          def source_of(candidate)
+            source = candidate.unit['source_code']
+            return [source, 0] unless candidate.concern
+
+            lines = source.is_a?(String) ? source.lines(chomp: true) : []
+            block = MethodTable.named_blocks(lines).find { |_, _, name| name == candidate.concern }
+            block ? [block[1], block[0] - 1] : nil
+          end
+
+          def body?(node, offsets)
+            case node
+            when Prism::StatementsNode
+              node.body.each do |child|
+                return true if body?(child, offsets)
+                return false if may_exit?(child)
+              end
+              false
+            when Prism::ClassNode, Prism::ModuleNode then body?(node.body, offsets)
+            when Prism::SingletonClassNode
+              node.expression.is_a?(Prism::SelfNode) && body?(node.body, offsets)
+            when Prism::CallNode
+              node.name == :class_methods && node.block.is_a?(Prism::BlockNode) && body?(node.block.body, offsets)
+            when Prism::BeginNode
+              begin_covered?(node) { |child| body?(child, offsets) }
+            else covers?(node, offsets)
+            end
+          end
+
+          # Whether running +node+ always runs one of the exact `def` nodes in
+          # +offsets+ before any statement that can exit the branch.
+          def runs?(node, offsets)
+            case node
+            when Prism::StatementsNode
+              node.body.each do |child|
+                return true if runs?(child, offsets)
+                return false if may_exit?(child)
+              end
+              false
+            when Prism::DefNode then offsets.include?(node.location.start_offset)
+            when Prism::SingletonClassNode
+              node.expression.is_a?(Prism::SelfNode) && runs?(node.body, offsets)
+            when Prism::CallNode
+              node.arguments&.arguments.to_a.each do |argument|
+                return true if runs?(argument, offsets)
+                return false if may_exit?(argument)
+              end
+              false
+            when Prism::BeginNode
+              begin_covered?(node) { |child| runs?(child, offsets) }
+            else covers?(node, offsets)
+            end
+          end
+
+          def begin_covered?(node)
+            return true if yield(node.ensure_clause&.statements)
+
+            rescues = rescue_clauses(node)
+            return yield(node.statements) if rescues.empty?
+
+            normal = yield(node.statements) ||
+                     (!may_exit?(node.statements) && yield(node.else_clause&.statements))
+            normal && rescues.all? { |clause| yield(clause.statements) }
+          end
+
+          def rescue_clauses(node)
+            clauses = []
+            clause = node.rescue_clause
+            while clause
+              clauses << clause
+              clause = following(clause)
+            end
+            clauses
+          end
+
+          def may_exit?(node)
+            return false unless node
+
+            case node
+            when Prism::ReturnNode, Prism::BreakNode, Prism::NextNode, Prism::RedoNode, Prism::RetryNode then true
+            when Prism::CallNode
+              exiting_call?(node) || may_exit?(node.receiver) ||
+                node.arguments&.arguments.to_a.any? { |argument| may_exit?(argument) }
+            when Prism::StatementsNode then node.body.any? { |child| may_exit?(child) }
+            when Prism::IfNode, Prism::UnlessNode
+              may_exit?(node.predicate) || may_exit?(node.statements) || may_exit?(following(node))
+            when Prism::ElseNode then may_exit?(node.statements)
+            when Prism::CaseNode, Prism::CaseMatchNode
+              may_exit?(node.predicate) || node.conditions.any? { |cond| may_exit?(cond.statements) } ||
+                may_exit?(following(node))
+            when Prism::BeginNode
+              may_exit?(node.statements) || rescue_clauses(node).any? { |clause| may_exit?(clause.statements) } ||
+                may_exit?(node.else_clause&.statements) || may_exit?(node.ensure_clause&.statements)
+            when Prism::ParenthesesNode then may_exit?(node.body)
+            when Prism::AndNode, Prism::OrNode then may_exit?(node.left) || may_exit?(node.right)
+            when *ASSIGNMENTS then may_exit?(node.value)
+            # DefNode and LambdaNode do not execute their bodies when evaluated.
+            else false
+            end
+          end
+
+          def exiting_call?(node)
+            return false unless EXIT_CALLS.include?(node.name)
+
+            receiver = node.receiver
+            receiver.nil? || receiver.is_a?(Prism::SelfNode) ||
+              MethodTable::Names.constant_name(receiver)&.delete_prefix('::') == 'Kernel'
+          end
+
+          def covers?(node, offsets)
+            bodies = clauses(node)
+            !bodies.nil? && bodies.all? { |body| runs?(body, offsets) }
+          end
+
+          # Every body of a construct that runs one of them, or nil.
+          def clauses(node)
+            case node
+            when Prism::IfNode, Prism::UnlessNode
+              other = following(node)
+              rest = case other
+                     when Prism::ElseNode then [other.statements]
+                     when Prism::IfNode then clauses(other)
+                     end
+              rest && [node.statements, *rest]
+            when Prism::CaseNode, Prism::CaseMatchNode
+              other = following(node)
+              other && [*node.conditions.map(&:statements), other.statements]
+            end
+          end
+
+          # The clause after an `if`, `unless` or `case`, by the name the
+          # installed Prism gives it (`consequent` before Prism 1.2).
+          def following(node)
+            name = %i[subsequent else_clause consequent].find { |candidate| node.respond_to?(candidate) }
+            node.public_send(name) if name
+          end
         end
 
         # The name a unit's own class or module declaration has in its

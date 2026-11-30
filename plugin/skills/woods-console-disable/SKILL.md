@@ -1,19 +1,16 @@
 ---
 name: woods-console-disable
-description: Turn off the deprecated Woods Console MCP server in a Rails app and verify it; keeps the Index Server.
+description: Turn off the Woods Console MCP server on 1.6.x/2.1.x or clean up removed Console configuration on 2.2+.
 ---
 
 # Turn the Woods Console off
 
-The Console Server is deprecated in Woods 2.2.0 and removed in Woods 3.0.
-Existing setups keep working; new setups should not enable it.
-Use this skill when a user wants the Console off, ahead of 3.0 or after a security notice.
-
-What to use instead:
-
-- **Structural questions** (associations, callbacks, dependents, routes, flows): the Index Server.
-- **A runtime observation in development**: `bin/rails runner` or a focused spec.
-- **Live data**: an agent owned by the application, with its own limited permissions.
+Woods 2.2.0 removed the Console MCP server.
+On Woods 2.2.0 and later, follow
+[Console removed](https://github.com/lost-in-the/woods/blob/main/docs/CONSOLE_REMOVED.md)
+to clean up leftover settings, mounts, tokens and client entries; this skill's inventory and edit helpers still apply.
+On Woods 2.1.x and 1.6.x, the Console still exists: do not enable it, and use this skill to turn it off and verify it.
+The Index Server is unchanged and stays configured.
 
 ## Rules
 
@@ -78,7 +75,10 @@ bundle info woods
 git status --short --branch
 ```
 
-Record the installed version: 1.6, 2.1, or 2.2 and later.
+Record the installed version: 1.6.x, 2.1.x, or 2.2.0 and later.
+On Woods 2.2.0 and later, the Console is already removed; route cleanup through
+[Console removed](https://github.com/lost-in-the/woods/blob/main/docs/CONSOLE_REMOVED.md)
+using the same secret-safe inventory and edit rules below.
 A few steps differ by line; see "Version differences".
 Note whether Rails runs on the host or through Docker Compose; run the Rails commands below where Rails runs.
 Record uncommitted changes, and do not edit over them without asking.
@@ -233,7 +233,8 @@ Stop if they decline.
 - Move `~/.woods/console.yml` aside with `mv`, without opening it.
 - Every other row is a manual step (see "Manual steps"): Compose files, Procfiles, scripts, env-file templates,
   client files in other formats, and any file the secret check flagged.
-- Keep the automatic Rails mount: with the switch off it passes every request through to the application.
+- On Woods 2.1.x, keep the automatic Rails mount: with the switch off it passes every request through to Rails.
+  Woods 2.2.0 removed the automatic mount.
 - Leave Rails credentials, CI secrets and password managers to the user; say which key to remove there.
 - To review an edit, rerun the inventory and use `git diff --stat`.
   Never show a diff of a Key only file.
@@ -272,32 +273,47 @@ Restart the Rails processes and the MCP client: Woods reads the switch at boot, 
 Then run, where Rails runs:
 
 ```bash
-bin/rails runner 'p Woods.configuration.console_mcp_enabled'   # expect false or nil
-bin/rake woods:console < /dev/null; echo "exit=$?"              # expect the disabled line and exit=1
+bin/rails runner 'p Woods.configuration.console_mcp_enabled'   # expect false or nil (nil on 2.2+)
+bin/rake woods:console < /dev/null; echo "exit=$?"              # expect the line for your version and exit=1
 ```
 
-On Woods 2.2 and later the rake check prints these two lines, then `exit=1`:
+On Woods 2.2.0 and later, the Console is removed: `bin/rake woods:console`, `exe/woods-console` and
+`woods-console-mcp` print this one line on stderr without loading Rails, then `exit=1`:
 
 ```text
-[woods] DEPRECATED: The Console MCP server is deprecated and will be removed in Woods 3.0. Existing setups keep working through 2.x; use the Index Server for structural questions (see docs/CONSOLE_MCP_SETUP.md).
+The Woods Console MCP server was removed in Woods 2.2.0. See docs/CONSOLE_REMOVED.md for the cleanup steps.
+```
+
+On Woods 2.1.x and 1.6.x, the rake check prints this one line, then `exit=1`:
+
+```text
 Woods Console MCP is disabled. Set Woods.configuration.console_mcp_enabled = true to enable. See docs/CONSOLE_MCP_SETUP.md for the full security posture.
 ```
 
-`exit=0` means the Console started and is still on: go back to step 1.
+`exit=0` on 2.1.x or 1.6.x means the Console started and is still on: go back to step 1.
 For an HTTP setup, send a request with no token and check its status:
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:3000/mcp/console
 ```
 
-`401` means the Console is still mounted and on; with it off the request reaches the application (usually `404`).
+`401` means the Console is still mounted and on; with it off (or removed on 2.2+) the request reaches the application
+(usually `404`).
 Rerun the inventory: it should report no `console` entry and no `console_mcp_enabled` line.
 Finally call `woods_status` through the client to confirm the Index Server still answers.
 
 ## Version differences
 
-- **2.1:** same keys and steps; the rake check prints only the "disabled" line.
-- **1.6:** there is no `console_mcp_http_enabled`.
+- **2.2.0 and later:** the Console MCP server is removed; see
+  [Console removed](https://github.com/lost-in-the/woods/blob/main/docs/CONSOLE_REMOVED.md).
+  Setting `console_mcp_enabled` or `console_embedded_read_tools` to a true value, or mounting
+  `Woods::Console::RackMiddleware`, raises `Woods::ConfigurationError` with the removal line at boot.
+  Every other former `console_*` setting is accepted, ignored and reads as `nil`.
+  `bin/rake woods:console`, `exe/woods-console` and `woods-console-mcp` print the one-line removal diagnostic on
+  stderr and exit `1` without loading Rails.
+- **2.1.x:** same keys and steps; the rake check prints only the disabled line above and exits `1`.
+  The automatic HTTP mount passes requests through to Rails once the switch is off.
+- **1.6.x:** there is no `console_mcp_http_enabled`.
   The automatic HTTP mount exists only while the switch is on at boot.
   A hand-written `Woods::Console::RackMiddleware` mount answers `410` with `woods_console_disabled`, meaning off.
   The `woods-console-mcp` launcher does not load the application's initializer and always reports "disabled".
@@ -310,6 +326,8 @@ Report each place found by file, line and key, what changed, and what the user s
 The report holds file paths, line numbers and key names only, never a value or a line's contents.
 The user's part covers every manual step: the token, secret stores, flagged files and other machines.
 Include the check results and the `woods_status` call.
-Point the user to the alternatives above for the questions they used the Console for.
 
-Canonical guide: [Turning the Console off](https://github.com/lost-in-the/woods/blob/main/docs/CONSOLE_MCP_SETUP.md#turning-the-console-off).
+Canonical guides:
+[Console removed](https://github.com/lost-in-the/woods/blob/main/docs/CONSOLE_REMOVED.md) (Woods 2.2.0 and later) and
+[Turning the Console off](https://github.com/lost-in-the/woods/blob/main/docs/CONSOLE_MCP_SETUP.md#turning-the-console-off)
+(Woods 2.1.x and 1.6.x).
