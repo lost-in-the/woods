@@ -200,15 +200,15 @@ RSpec.describe 'trusted maintenance release profile' do
       '/repos/lost-in-the/woods/actions/runs/123' => maintenance_run(sha),
       '/repos/lost-in-the/woods/actions/workflows/ci.yml' =>
         { 'id' => 678, 'path' => '.github/workflows/ci.yml', 'name' => 'CI' },
-      '/repos/lost-in-the/woods/actions/runs/123/jobs' => { 'jobs' => jobs },
-      '/repos/lost-in-the/woods/actions/runs/123/artifacts' => {
+      '/repos/lost-in-the/woods/actions/runs/123/jobs?per_page=100' => [{ 'jobs' => jobs }],
+      '/repos/lost-in-the/woods/actions/runs/123/artifacts?per_page=100' => [{
         'artifacts' => if artifact
                          [{ 'id' => 900, 'name' => "woods-release-#{sha}",
                             'digest' => "sha256:#{'f' * 64}" }]
                        else
                          []
                        end
-      },
+      }],
       '/repos/lost-in-the/woods/environments/release' => {
         'protection_rules' => [{ 'type' => 'required_reviewers' }], 'can_admins_bypass' => false
       }
@@ -221,7 +221,12 @@ RSpec.describe 'trusted maintenance release profile' do
     File.write(File.join(fake_bin, 'gh'), <<~SCRIPT)
       #!/usr/bin/env ruby
       require 'json'
-      puts JSON.generate(JSON.parse(ENV.fetch('RESPONSES')).fetch(ARGV.last))
+      endpoint = ARGV.last
+      if endpoint.include?('per_page=100') && !(ARGV.include?('--paginate') && ARGV.include?('--slurp'))
+        warn "expected --paginate --slurp for \#{endpoint}"
+        exit 1
+      end
+      puts JSON.generate(JSON.parse(ENV.fetch('RESPONSES')).fetch(endpoint))
     SCRIPT
     FileUtils.chmod(0o755, File.join(fake_bin, 'gh'))
     fake_bin

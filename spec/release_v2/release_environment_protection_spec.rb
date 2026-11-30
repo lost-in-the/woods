@@ -37,12 +37,16 @@ RSpec.describe 'release environment protection' do
       'rails-matrix' => 'Booted extraction (Ruby 4.0 / Rails 8.1)',
       'live-backends' => 'Live backends (pgvector + Qdrant + Solid Cache + Redis)',
       'http-transport' => 'MCP transports (official clients)',
-      'minimum-dependencies' => 'Minimum runtime dependencies (Ruby 3.0)'
+      'minimum-dependencies' => 'Minimum runtime dependencies (Ruby 3.0)',
+      'c-locale' => 'Artifact readers under a POSIX locale',
+      'package-smoke' => 'Packaged gem smoke',
+      'ci-gate' => 'CI gate'
     }
   end
 
   def full_job_set
-    %w[test rails-matrix live-backends http-transport minimum-dependencies coverage security lint build].map do |id|
+    %w[test rails-matrix live-backends http-transport minimum-dependencies c-locale package-smoke ci-gate
+       coverage security lint build].map do |id|
       { 'name' => matrixed_job_names.fetch(id, id), 'conclusion' => 'success' }
     end
   end
@@ -51,25 +55,33 @@ RSpec.describe 'release environment protection' do
     JSON.generate('artifacts' => [{ 'id' => 987_654, 'name' => artifact_name, 'digest' => "sha256:#{'b' * 64}" }])
   end
 
+  def fake_gh_script
+    <<~'RUBY'
+      #!/usr/bin/env ruby
+      require 'json'
+      endpoint = ARGV.fetch(-1)
+      File.open(ENV.fetch('GH_API_LOG'), 'a') { |file| file.puts(endpoint) }
+      slurp = lambda do |raw|
+        abort("expected --paginate --slurp for #{endpoint}") unless ARGV.include?('--paginate') && ARGV.include?('--slurp')
+        parsed = JSON.parse(raw)
+        JSON.generate(parsed.is_a?(Array) ? parsed : [parsed])
+      end
+      case endpoint
+      when %r{/actions/runs/\d+/artifacts\?per_page=100\z} then print slurp.call(ENV.fetch('GH_ARTIFACTS_JSON'))
+      when %r{/actions/runs/\d+/jobs\?per_page=100\z} then print slurp.call(ENV.fetch('GH_JOBS_JSON'))
+      when %r{/actions/runs/\d+\z} then print ENV.fetch('GH_RUN_JSON')
+      when %r{/actions/workflows/ci\.yml\z} then print ENV.fetch('GH_WORKFLOW_JSON')
+      when %r{/environments/release\z} then print ENV.fetch('GH_ENVIRONMENT_JSON')
+      else abort("unexpected endpoint: #{endpoint}")
+      end
+    RUBY
+  end
+
   def write_fake_gh(directory)
     fake_bin = File.join(directory, 'bin')
     FileUtils.mkdir_p(fake_bin)
     gh = File.join(fake_bin, 'gh')
-    File.write(gh, <<~'RUBY')
-      #!/usr/bin/env ruby
-      endpoint = ARGV.fetch(-1)
-      File.open(ENV.fetch('GH_API_LOG'), 'a') { |file| file.puts(endpoint) }
-      case endpoint
-      when %r{/actions/runs/\d+/artifacts\z} then print ENV.fetch('GH_ARTIFACTS_JSON')
-      when %r{/actions/runs/\d+/jobs\z} then print ENV.fetch('GH_JOBS_JSON')
-      when %r{/actions/runs/\d+\z} then print ENV.fetch('GH_RUN_JSON')
-      when %r{/actions/workflows/ci\.yml\z} then print ENV.fetch('GH_WORKFLOW_JSON')
-      when %r{/environments/release\z} then print ENV.fetch('GH_ENVIRONMENT_JSON')
-      else
-        warn "unexpected endpoint: #{endpoint}"
-        exit 1
-      end
-    RUBY
+    File.write(gh, fake_gh_script)
     FileUtils.chmod(0o755, gh)
     fake_bin
   end
