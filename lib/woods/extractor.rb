@@ -601,7 +601,7 @@ module Woods
       @symlinked_dirs = nil
       # A full run rewrites every unit file of every family it extracts and
       # sweeps the rest, so seeding those is work the run undoes.
-      profile_phase('payload seed') { begin_payload!(rewritten_dirs: replaced_type_dirs) }
+      profile_phase('payload seed') { begin_payload!(rewritten_dirs: replaced_payload_dirs) }
 
       # Eager load once — all extractors need loaded classes for introspection.
       profile_phase('eager load') { safe_eager_load! }
@@ -626,6 +626,7 @@ module Woods
 
       # Phase 1.6: Package membership. Runs before the graph is rebuilt so
       # registration copies metadata[:package] onto the node (#280).
+      Rails.logger.info '[Woods] Annotating units...'
       profile_phase('package annotation') { annotate_packages }
       # Container attribution (W-9) is a function of each unit's own type and
       # metadata, so the incremental path applies it per unit in
@@ -646,6 +647,7 @@ module Woods
       # full extraction has just registered every unit including duplicates,
       # and rebuilding from the deduped set is both cheaper and less
       # error-prone than unwinding registrations one at a time.
+      Rails.logger.info '[Woods] Rebuilding dependency graph...'
       profile_phase('graph rebuild') do
         @dependency_graph = DependencyGraph.new
         @results.each_value { |units| units.each { |u| @dependency_graph.register(u) } }
@@ -704,28 +706,33 @@ module Woods
         Rails.logger.info '[Woods] Precomputing request flows...'
         profile_phase('flows') { precompute_flows }
       else
-        withdraw_disabled_flows
+        profile_phase('flow withdrawal') { withdraw_disabled_flows }
       end
 
+      Rails.logger.info '[Woods] Writing dependency graph...'
       profile_phase('graph write') do
         write_dependency_graph
         write_graph_analysis
       end
+      Rails.logger.info '[Woods] Writing skipped files report...'
       profile_phase('skipped files') do
         write_skipped_files(@dependency_graph.registered_paths, flow_failures: Array(@flow_failures))
       end
-      profile_phase('commit table') { refresh_commit_table(full: true) }
+      Rails.logger.info '[Woods] Building git commit table...'
+      profile_phase('commit table') { refresh_commit_table }
+      Rails.logger.info '[Woods] Writing manifest...'
       profile_phase('manifest and summary') do
         write_manifest
         write_structural_summary
       end
-      @source_inputs.full_units(@results, consumers: @extractors)
+      profile_phase('source accounting') { @source_inputs.full_units(@results, consumers: @extractors) }
+      Rails.logger.info '[Woods] Publishing generation...'
       published = publish_generation('full')
       # After the publish, and only when it succeeded: an obsolete writer
       # (lock taken over) never reaches the snapshot store.
       profile_phase('snapshot') { capture_published_snapshot } if published
 
-      log_summary
+      profile_phase('summary') { log_summary }
 
       @results
     ensure
@@ -786,6 +793,7 @@ module Woods
       scope = render_scope(change_set)
       @hybrid_discovery_keys = hybrid_discovery_keys(change_set, affected_ids, scope: scope)
       affected_ids |= render_retarget_ids(change_set, scope: scope)
+      affected_ids |= reference_retarget_ids(scope)
       @flow_scope = profile_phase('flow radius') { flow_scope_for(change_set) }
       @flow_changed_units = flow_changed_units_for(change_set)
       @last_blast_radius_size = affected_ids.size
@@ -899,12 +907,13 @@ module Woods
       known, unknown = keys.partition { |key| EXTRACTORS.key?(key) }
       raise ArgumentError, "No known extractor in #{keys.inspect}" if known.empty?
 
+      prepare_incremental_run(operation: 'refresh')
+      known += dependent_families(known)
       known += ROUTE_CONSUMER_EXTRACTORS if known.include?(:routes)
       known += TABLE_CONSUMER_EXTRACTORS if known.include?(:database_tables)
       known += JS_NAME_CONSUMER_EXTRACTORS if known.include?(:js_modules)
       known.uniq!
 
-      prepare_incremental_run(operation: 'refresh')
       raise_on_unreadable_schema!(known)
       affected_types = Set.new
       touched = known.each_with_object(Set.new) do |key, acc|
@@ -924,6 +933,37 @@ module Woods
     ensure
       discard_unpromoted_stage
       log_profile_total('refresh', profile_started)
+    end
+
+    # The whole-app families a refresh re-runs with the named ones (#1124): each
+    # family whose rule ({PathDispatcher.whole_app_rules}) matches a file of a
+    # named family that the family's own `whole:` scope does not record yet.
+    # Without the re-run that new file stays missing from the scope, which the
+    # freshness check reads as drift, though nothing is stale.
+    #
+    # Only a file the family has never recorded: a file it already records,
+    # edited or not, keeps the identity of the bytes that family last read.
+    # Re-running a family because a refresh of another one read the same file
+    # would certify that file for a family nobody asked to refresh
+    # (docs/SOURCE_FRESHNESS.md: a named refresh does not certify unrelated
+    # application inputs).
+    #
+    # @param keys [Array<Symbol>] the named families
+    # @return [Array<Symbol>] the families to re-run with them
+    def dependent_families(keys)
+      return [] unless @source_inputs
+
+      scopes = keys.flat_map { |key| %W[file:#{key} whole:#{key}] }
+      paths = scopes.flat_map { |scope| @source_inputs.scope_paths(scope) }.uniq
+      return [] if paths.empty?
+
+      PathDispatcher.whole_app_rules.filter_map do |rule|
+        key = rule.extractor_key
+        next if keys.include?(key) || !EXTRACTORS.key?(key) || skip_by_configuration?(key)
+
+        unrecorded = paths & @source_inputs.unrecorded_paths("whole:#{key}")
+        key if unrecorded.any? { |path| rule.matches?(path) }
+      end.uniq
     end
 
     # Raise when the most recent extraction run wrote a payload but could not
@@ -1179,7 +1219,7 @@ module Woods
       skipped_changed = !published_skipped.nil? && skipped != published_skipped
       # HEAD can move while no indexed file does (a commit of files already
       # extracted), and the table must follow it like a full run would.
-      commits_changed = profile_phase('commit table') { refresh_commit_table(full: false) }
+      commits_changed = profile_phase('commit table') { refresh_commit_table }
 
       if touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed
         Rails.logger.info '[Woods] Incremental run changed nothing — leaving manifest timestamp untouched'
@@ -1769,17 +1809,22 @@ module Woods
       end
     end
 
-    # The per-type directories a full run writes in full and then sweeps
-    # ({#sweep_orphaned_unit_files}): every extractor family the configuration
-    # does not gate out. A gated family (`rails_source` with
-    # `include_framework_sources` off) keeps its seeded units, as before.
+    # The payload directories whose JSON a full run writes in full and then
+    # sweeps, so none of it is seeded:
+    #
+    # * every extractor family the configuration does not gate out
+    #   ({#sweep_orphaned_unit_files}). A gated family (`rails_source` with
+    #   `include_framework_sources` off) keeps its seeded units, as before.
+    # * `flows/`, in either mode: {#precompute_flows} writes every document
+    #   and the three indexes again and sweeps the rest, and
+    #   {#withdraw_disabled_flows} removes the directory.
     #
     # On the 11k-unit field app seeding was 3.4s of hardlinks that the run
     # then replaced one by one; the sweep then had nothing to find.
     #
     # @return [Array<String>]
-    def replaced_type_dirs
-      EXTRACTORS.keys.reject { |key| skip_by_configuration?(key) }.map(&:to_s)
+    def replaced_payload_dirs
+      EXTRACTORS.keys.reject { |key| skip_by_configuration?(key) }.map(&:to_s) + PAYLOAD_DIRS
     end
 
     # Uses {PayloadStore#link_or_copy} rather than a bare +FileUtils.ln+ for
@@ -3175,12 +3220,11 @@ module Woods
     # Runs after the graph is final, because the indexed path set is read
     # off it.
     #
-    # @param full [Boolean] whether this is a full extraction
     # @return [Symbol, nil] `:written` or `:withdrawn` when the payload's
     #   table changed, nil when it is unchanged
-    def refresh_commit_table(full:)
+    def refresh_commit_table
       published = published_commit_table
-      table = git_capture.commit_table(published, graph: @dependency_graph, full: full)
+      table = git_capture.commit_table(published, graph: @dependency_graph)
       return nil if table == published
 
       if table
@@ -3206,6 +3250,7 @@ module Woods
     # ──────────────────────────────────────────────────────────────────────
 
     def write_results
+      replace_existing = @payload_dir.nil?
       @results.each do |type, units|
         type_dir = payload_dir.join(type.to_s)
 
@@ -3213,7 +3258,8 @@ module Woods
           AtomicFile.write(
             type_dir.join(collision_safe_filename(unit.identifier)),
             json_serialize(unit.to_h),
-            durable: payload_writes_durable?
+            durable: payload_writes_durable?,
+            replace: replace_existing
           )
         end
 
@@ -3221,7 +3267,8 @@ module Woods
         AtomicFile.write(
           type_dir.join('_index.json'),
           json_serialize(type_index_entries(units)),
-          durable: payload_writes_durable?
+          durable: payload_writes_durable?,
+          replace: replace_existing
         )
       end
     end
@@ -3589,10 +3636,10 @@ module Woods
       summary << "Units: #{total_units} | Chunks: #{total_chunks} | Categories: #{stats.size}"
       summary << ''
 
-      stats.each do |type, s|
+      stats.sort_by { |type, _| type.to_s }.each do |type, s|
         summary << "## #{type.to_s.titleize} (#{s[:count]})"
 
-        ns_counts = s[:namespaces].sort_by { |_, count| -count }.first(5)
+        ns_counts = s[:namespaces].sort_by { |ns, count| [-count, ns] }.first(5)
         ns_parts = ns_counts.map { |ns, count| "#{ns} #{count}" }
         summary << "Namespaces: #{ns_parts.join(', ')}" unless ns_parts.empty?
         summary << ''
@@ -3940,6 +3987,36 @@ module Woods
         @dependency_graph.node(id, type: :controller)&.dig(:unresolved_render_count).to_i.positive?
       end
       unresolved | scope.controller_ids(ancestors_of: method(:controller_ancestor_names))
+    end
+
+    # A reference resolves by name against the loaded constants, so a constant
+    # added, removed or redefined anywhere can move what an untouched unit's
+    # reference names: a job nested under the referring class shadows the
+    # top-level one. The graph before the run holds no edge to the new
+    # constant, so the units naming a touched constant are added by name.
+    # A class that includes, extends or inherits a selected unit runs its code
+    # and records what it resolves (a concern's callback enqueues on the
+    # model), though its own source does not hold the reference.
+    # @param scope [RenderScope]
+    # @return [Array<String>] identifiers of units to re-extract
+    def reference_retarget_ids(scope)
+      leaves = scope.touched_leaves
+      leaves.empty? ? [] : structural_consumers(source_reference_owners_naming(leaves))
+    end
+
+    # +seeds+ and every unit that reaches one through {STRUCTURAL_VIAS} edges
+    # alone, in the pre-change graph. A graph read from JSON keys a via as a
+    # String, a registered unit as a Symbol.
+    # @param seeds [Array<String>] identifiers
+    # @return [Array<String>]
+    def structural_consumers(seeds)
+      vias = STRUCTURAL_VIAS + STRUCTURAL_VIAS.map(&:to_sym)
+      reached = seeds.to_set
+      queue = seeds.dup
+      while (current = queue.shift)
+        @dependency_graph.dependents_of(current, via: vias).each { |dep| queue << dep if reached.add?(dep) }
+      end
+      reached.to_a
     end
 
     # @param identifier [String] controller constant name
@@ -4414,7 +4491,15 @@ module Woods
       return table_family unless published
 
       current = Extractors::TableCatalog.from_runtime.ownership_facts
-      return keys - [:database_tables] if current == published
+      if current == published
+        # No schema trigger changed (checked above) and the live ownership
+        # equals the published one, and table units are a function of exactly
+        # those two. A re-run over today's files would write the units already
+        # published, so recording today's files as the family's inputs is the
+        # claim that re-run would make, not a guess (#1124).
+        @source_inputs&.adopt_new_paths(:database_tables)
+        return keys - [:database_tables]
+      end
       return table_family if current.keys.sort != published.keys.sort
 
       keys + (TABLE_CONSUMER_EXTRACTORS - [:external_consumers])

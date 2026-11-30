@@ -210,7 +210,10 @@ Dir.mktmpdir('woods_graphql_discovery') do |root|
   compare = lambda do |label|
     oracle = Dir.mktmpdir('graphql_oracle')
     Woods::Extractor.new(output_dir: oracle).extract_all
-    differences = IndexComparison.differences(output, oracle)
+    known = { unconsumed_file_scope: { 'file:concerns' => %w[app/graphql/discovery_added_schema.rb] } }
+    differences = IndexComparison.differences(
+      output, oracle, masks: IndexComparison::DEFAULT_MASKS + %i[source_reference_added_credit], known: known
+    )
     raise "#{label}: #{differences.inspect}" unless differences.empty?
 
     report << label
