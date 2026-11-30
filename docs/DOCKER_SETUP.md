@@ -189,10 +189,15 @@ machine. See [managed configuration](AGENT_SETUP.md#managed-claude-code-configur
 
 - `sh -c` turns `$PWD` into the session's directory, handed to the server as the client root.
   The server refuses an index that belongs to another checkout instead of answering from it.
-- A host path does not exist inside the container. Without a mount map, the entry hands over what the session's
-  checkout is instead (worktree kind, HEAD and branch, no path): a session in a linked worktree, or on another
-  commit or branch, is refused rather than served the mounted checkout's index; a session in the mounted checkout
-  starts with one warning that its checkout cannot be read.
+- Usually a host path does not exist inside the container.
+  Without a mount map, when the declared client root does not resolve inside the container, the
+  entry compares the session's checkout identity (worktree kind, HEAD and branch, no path)
+  against the mounted checkout: a linked worktree, or another commit or branch, is refused rather
+  than served the mounted checkout's index, while the mounted checkout starts with one warning
+  that its checkout cannot be read.
+  If the declared client root does resolve inside the container to the mounted checkout (for
+  example a same-path mount), the server serves it without running the identity comparison, so a
+  linked worktree at that same path can be served that index.
   Each developer can export their own map, for example `WOODS_MCP_CLIENT_ROOT_MAP=/host/src=/app`;
   the entry passes it through and stays free of host paths.
   See [the Docker process and path rule](MCP_SERVERS.md#docker-process-and-path-rule).

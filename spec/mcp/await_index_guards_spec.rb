@@ -21,8 +21,9 @@ RSpec.describe 'Index MCP server awaiting its first index: guards' do
   around do |example|
     Dir.mktmpdir('woods-await-guards') do |directory|
       @base = File.realpath(directory)
-      saved = %w[WOODS_MCP_ALLOW_MISMATCH WOODS_MCP_CLIENT_ROOT WOODS_MCP_CLIENT_ROOT_MAP WOODS_RETRIEVAL_MODE
-                 WOODS_SNAPSHOTS OPENAI_API_KEY].to_h { |key| [key, ENV.fetch(key, nil)] }
+      saved = %w[WOODS_MCP_ALLOW_MISMATCH WOODS_MCP_CLIENT_ROOT WOODS_MCP_CLIENT_ROOT_MAP
+                 WOODS_MCP_CLIENT_IDENTITY WOODS_RETRIEVAL_MODE WOODS_SNAPSHOTS OPENAI_API_KEY]
+              .to_h { |key| [key, ENV.fetch(key, nil)] }
       saved.each_key { |key| ENV.delete(key) }
       begin
         example.run
@@ -164,6 +165,112 @@ RSpec.describe 'Index MCP server awaiting its first index: guards' do
       publish(2, root: @main)
 
       expect_refused(call(server, 'lookup', identifier: 'Post'))
+    end
+  end
+
+  describe 'launch-time client identity across later commits' do
+    let(:sha_a) { 'a' * 40 }
+    let(:sha_b) { 'b' * 40 }
+    let(:sha_c) { 'c' * 40 }
+
+    def set_head(root, sha, branch: 'main')
+      git = File.join(root, '.git')
+      File.write(File.join(git, 'HEAD'), "ref: refs/heads/#{branch}\n")
+      FileUtils.mkdir_p(File.join(git, 'refs', 'heads'))
+      File.write(File.join(git, 'refs', 'heads', branch), "#{sha}\n")
+    end
+
+    def expect_identity_refused(server)
+      expect_tool_identity_refused(server)
+      expect_resource_and_status_refused(server)
+    end
+
+    def expect_tool_identity_refused(server)
+      result = call(server, 'lookup', identifier: 'Post')
+      expect(result).to include('isError' => true)
+      expect(result['_meta']).to include('error_code' => 'index_checkout_mismatch', 'retryable' => false)
+      expect(result.dig('content', 0, 'text')).to include('WOODS_MCP_CLIENT_ROOT_MAP', '--allow-mismatch')
+      expect(call(server, 'reload').dig('_meta', 'error_code')).to eq('index_checkout_mismatch')
+    end
+
+    def expect_resource_and_status_refused(server)
+      error = rpc(server, 'resources/read', uri: 'codebase://manifest').fetch('error')
+      expect(error['data']).to include('error_code' => 'index_checkout_mismatch', 'retryable' => false)
+      report = status(server)
+      expect(report).to include('ready' => false)
+      expect(report.dig('refusal', 'error_code')).to eq('index_checkout_mismatch')
+      expect(report.dig('identity', 'client_match_reason')).to eq('client_identity_differs')
+    end
+
+    it 'keeps serving tool calls and resource reads when HEAD advances after matching at launch' do
+      set_head(@topic, sha_a, branch: 'main')
+      ENV['WOODS_MCP_CLIENT_ROOT'] = '/host-only/topic'
+      ENV['WOODS_MCP_CLIENT_IDENTITY'] = "main:#{sha_a}:main"
+      server = build
+
+      # Developer commits in the served checkout before and after generation 1 lands.
+      set_head(@topic, sha_b, branch: 'main')
+      publish(1, root: @topic)
+
+      expect(call(server, 'lookup', identifier: 'Post')['isError']).to be(false)
+      expect(call(server, 'reload')['isError']).to be(false)
+      expect(rpc(server, 'resources/read', uri: 'codebase://manifest')).to have_key('result')
+
+      set_head(@topic, sha_c, branch: 'feature')
+      publish(2, root: @topic)
+
+      expect(call(server, 'lookup', identifier: 'Post')['isError']).to be(false)
+      expect(rpc(server, 'resources/read', uri: 'codebase://manifest')).to have_key('result')
+      report = status(server)
+      expect(report).not_to have_key('refusal')
+      expect(report).to include('ready' => true)
+      expect(report.fetch('identity')).to include('client_matches' => nil,
+                                                  'client_match_reason' => 'client_root_unresolved',
+                                                  'client_identity_agrees' => true)
+    end
+
+    it 'still refuses a client that differed at launch, even if HEAD stays different or later matches' do
+      set_head(@topic, sha_a, branch: 'main')
+      ENV['WOODS_MCP_CLIENT_ROOT'] = '/host-only/other'
+      ENV['WOODS_MCP_CLIENT_IDENTITY'] = "main:#{sha_b}:main"
+      server = build
+      publish(1, root: @topic)
+
+      expect_identity_refused(server)
+
+      # Even if the served checkout later advances to sha_b, launch already differed.
+      set_head(@topic, sha_b, branch: 'main')
+      publish(2, root: @topic)
+
+      expect_identity_refused(server)
+    end
+
+    it 'still refuses a linked worktree declared at launch when the served checkout is main' do
+      set_head(@topic, sha_a, branch: 'main')
+      ENV['WOODS_MCP_CLIENT_ROOT'] = '/host-only/linked-wt'
+      ENV['WOODS_MCP_CLIENT_IDENTITY'] = "linked:#{sha_a}:main"
+      server = build
+      publish(1, root: @topic)
+
+      expect_identity_refused(server)
+    end
+
+    it 'still enforces resolved-root and mapped-path ownership unchanged' do
+      set_head(@topic, sha_a, branch: 'main')
+      set_head(@main, sha_a, branch: 'main')
+      ENV['WOODS_MCP_CLIENT_ROOT'] = '/host-only/topic'
+      ENV['WOODS_MCP_CLIENT_ROOT_MAP'] = "/host-only=#{@base}"
+      ENV['WOODS_MCP_CLIENT_IDENTITY'] = "main:#{sha_a}:main"
+      server = build
+
+      set_head(@topic, sha_b, branch: 'main')
+      publish(1, root: @topic)
+      expect(call(server, 'lookup', identifier: 'Post')['isError']).to be(false)
+      expect(status(server).dig('identity', 'client_matches')).to be(true)
+
+      publish(2, root: @main)
+      expect(call(server, 'lookup', identifier: 'Post').dig('_meta', 'error_code')).to eq('index_checkout_mismatch')
+      expect(status(server).dig('identity', 'client_match_reason')).to eq('different_checkout')
     end
   end
 

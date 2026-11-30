@@ -140,9 +140,12 @@ module Woods
                   bootstrap_state: nil, response_format: nil, warmup: :after_handshake, retriever_reloader: nil,
                   await_index: false)
           launch_reader = await_index ? IndexReader.new(index_dir, require_index: false) : IndexReader.new(index_dir)
+          launch_identity = ServedIdentity.read(index_dir)
+          served_identities = ServedIdentity::LaunchSnapshot.new(index_dir: index_dir, initial: launch_identity)
           if await_index
             index_wait = IndexWait.new(index_dir: index_dir, reader: launch_reader,
-                                       boot: { snapshots: !snapshot_store.nil?, retriever: !retriever.nil? })
+                                       boot: { snapshots: !snapshot_store.nil?, retriever: !retriever.nil? },
+                                       served_identities: served_identities)
             awaiting = !index_wait.ready?
           end
           warmup = :none if awaiting
@@ -274,7 +277,8 @@ module Woods
           define_snapshot_tools(server, snapshot_store, respond, respond_err, snap_missing) if snapshot_store
           define_change_impact_tool(server, index_dir, respond, respond_err) if snapshot_store
           define_notion_sync_tool(server, launch_reader, index_dir, respond, respond_err) if notion_wired?
-          define_woods_status_tool(server, reader, retriever, router, bootstrap_state, hydration, respond, index_wait)
+          define_woods_status_tool(server, reader, retriever, router, bootstrap_state, hydration, respond,
+                                   index_wait, served_identities)
           register_resource_handler(server, launch_reader)
           WorktreeRouting.declare_root!(server)
           ToolContract.apply!(server)
@@ -293,7 +297,7 @@ module Woods
           # exists answers at once (see IndexWait).
           install_index_wait(server, index_wait) if index_wait
           server.instructions = InitializationGuidance.for(
-            server.tools.keys, identity: ServedIdentity.read(index_dir), awaiting: (index_dir.to_s if awaiting)
+            server.tools.keys, identity: launch_identity, awaiting: (index_dir.to_s if awaiting)
           )
 
           # Last, after every conditional registration above — the whole point is
@@ -2783,7 +2787,7 @@ module Woods
         end
 
         def define_woods_status_tool(server, reader, retriever, router, bootstrap_state, hydration, respond,
-                                     index_wait = nil)
+                                     index_wait = nil, served_identities = nil)
           server.define_tool(
             name: 'woods_status',
             description: 'Diagnose whether the Woods index and server are healthy. Leads with identity: the ' \
@@ -2818,11 +2822,13 @@ module Woods
             route = Thread.current[WorktreeRouting::THREAD_KEY]
             wait = index_wait if index_wait && (route.nil? || index_wait.launch_reader?(route.reader))
             status = if wait&.phase == :building
-                       Woods::MCP::Server.awaiting_status(wait, retriever, router.current_index_dir, bootstrap_state)
+                       Woods::MCP::Server.awaiting_status(wait, retriever, router.current_index_dir, bootstrap_state,
+                                                          served_identities)
                      else
                        Woods::MCP::Server.build_status(
                          reader: reader, retriever: retriever, index_dir: router.current_index_dir,
-                         bootstrap_state: bootstrap_state, source_check: source_check
+                         bootstrap_state: bootstrap_state, source_check: source_check,
+                         served_identities: served_identities
                        )
                      end
             Woods::MCP::Server.add_wait_findings(status, wait, router.current_reader) if wait
@@ -2903,29 +2909,31 @@ module Woods
         # provider in use. Without this, operators debugging "wrong provider" see
         # status claiming +embedding_model: "text-embedding-3-small"+ next to
         # +embedding_provider: "ollama"+ and reasonably distrust every field.
-        def build_status(reader:, retriever:, index_dir:, bootstrap_state: nil, source_check: 'quick')
+        def build_status(reader:, retriever:, index_dir:, bootstrap_state: nil, source_check: 'quick',
+                         served_identities: nil)
           # Pin the generation across the whole payload. Without this the
           # manifest can be read at generation N and `generation_fields` then
           # report N+1 — a status report that describes counts from one index
           # while announcing the number of another, which is precisely the
           # confusion this tool exists to resolve.
-          return build_status_payload(reader, retriever, index_dir, bootstrap_state, source_check) unless
-            reader.respond_to?(:with_pinned_generation)
+          unless reader.respond_to?(:with_pinned_generation)
+            return build_status_payload(reader, retriever, index_dir, bootstrap_state, source_check, served_identities)
+          end
 
           reader.with_pinned_generation do
-            build_status_payload(reader, retriever, index_dir, bootstrap_state, source_check)
+            build_status_payload(reader, retriever, index_dir, bootstrap_state, source_check, served_identities)
           end
         rescue Woods::Generation::InvalidMarker => e
-          degraded_status(e, retriever, index_dir, bootstrap_state)
+          degraded_status(e, retriever, index_dir, bootstrap_state, served_identities)
         end
 
         # The bounded report for a published generation marker that cannot
         # identify a generation. Nothing is read from the index (no payload is
         # guessed from directory order), so every other tool keeps refusing
         # while this one says what to do.
-        def degraded_status(error, retriever, index_dir, bootstrap_state)
+        def degraded_status(error, retriever, index_dir, bootstrap_state, served_identities = nil)
           {
-            identity: identity_section(index_dir, nil),
+            identity: identity_section(index_dir, nil, nil, served_identities),
             ready: false,
             server: { name: 'woods', version: Woods::VERSION, index_dir: index_dir.to_s,
                       update: Woods::UpdateCheck.status_hash(background: true) },
@@ -2949,9 +2957,9 @@ module Woods
         # as still building, never as a damaged publication.
         #
         # @return [Hash]
-        def awaiting_status(index_wait, retriever, index_dir, bootstrap_state)
+        def awaiting_status(index_wait, retriever, index_dir, bootstrap_state, served_identities = nil)
           {
-            identity: identity_section(index_dir, nil),
+            identity: identity_section(index_dir, nil, nil, served_identities),
             ready: false,
             server: { name: 'woods', version: Woods::VERSION, index_dir: index_dir.to_s,
                       update: Woods::UpdateCheck.status_hash(background: true) },
@@ -2984,7 +2992,7 @@ module Woods
           status
         end
 
-        def build_status_payload(reader, retriever, index_dir, bootstrap_state, source_check)
+        def build_status_payload(reader, retriever, index_dir, bootstrap_state, source_check, served_identities = nil)
           manifest = safe_manifest(reader)
           extracted_at = manifest && manifest['extracted_at']
           staleness = staleness_seconds(extracted_at)
@@ -2995,7 +3003,7 @@ module Woods
           resolved = bootstrap_state&.resolved_config
 
           {
-            identity: identity_section(index_dir, manifest, reader),
+            identity: identity_section(index_dir, manifest, reader, served_identities),
             ready: manifest && !manifest['counts'].to_h.empty?,
             server: {
               name: 'woods',
@@ -3026,15 +3034,19 @@ module Woods
         # the pin cannot pair the new generation number with the old manifest.
         #
         # @return [Hash, nil]
-        def identity_section(index_dir, manifest, reader = nil)
+        def identity_section(index_dir, manifest, reader = nil, served_identities = nil)
           return unless index_dir
 
           route = Thread.current[WorktreeRouting::THREAD_KEY]
           cwd = route.respond_to?(:root) ? route.root.to_s : nil
+          snapshot = served_identities unless cwd
           if reader.respond_to?(:loaded_marker)
-            ServedIdentity.pinned(index_dir, reader: reader, manifest: manifest, cwd: cwd).to_h
+            ServedIdentity.pinned(
+              index_dir,
+              reader: reader, manifest: manifest, cwd: cwd, served_identities: snapshot
+            ).to_h
           else
-            ServedIdentity.read(index_dir, cwd: cwd).to_h
+            ServedIdentity.read(index_dir, cwd: cwd, served_identities: snapshot).to_h
           end
         rescue StandardError => e
           { error: e.class.name }

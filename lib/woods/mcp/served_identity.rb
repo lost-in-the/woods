@@ -60,6 +60,43 @@ module Woods
       # Branch values provenance records for a detached or unresolved HEAD.
       NO_BRANCH = %w[HEAD unknown].freeze
 
+      # Launch-time checkout identities, keyed by checkout root.
+      #
+      # `--client-identity` is captured once at launch, so later checks during
+      # the same session compare it against what a served checkout was at
+      # launch (or when first seen, if no checkout was known at launch), never
+      # against a HEAD or branch that moved after a later commit.
+      class LaunchSnapshot
+        # @param index_dir [String, Pathname]
+        # @param initial [ServedIdentity, nil] startup read of +index_dir+
+        def initialize(index_dir:, initial: nil)
+          @mutex = Mutex.new
+          @identities = {}
+          seed(index_dir, initial)
+        end
+
+        # @param checkout [String, nil]
+        # @return [Hash, nil]
+        def identity_for(checkout)
+          return unless checkout
+
+          @mutex.synchronize do
+            return @identities[checkout] if @identities.key?(checkout)
+
+            @identities[checkout] = ServedIdentity.checkout_identity(checkout)&.freeze
+          end
+        end
+
+        private
+
+        def seed(index_dir, initial)
+          initial ||= ServedIdentity.read(index_dir)
+          checkouts = [initial.recorded_checkout,
+                       ServedIdentity.checkout_root(ServedIdentity.index_location(index_dir))]
+          checkouts.compact.uniq.each { |checkout| identity_for(checkout) }
+        end
+      end
+
       class << self
         # @param env [Hash]
         # @return [Boolean]
@@ -186,12 +223,15 @@ module Woods
         # @param build [BuildIdentity] this reader's build
         # @param manifest [Hash, nil] a manifest to describe instead (specs);
         #   a pinned reader's caller uses {.pinned}
+        # @param served_identities [LaunchSnapshot, nil] launch-time identities
+        #   of served checkouts, for session-scoped `--client-identity` checks
         # @return [ServedIdentity]
-        def read(index_dir, cwd: nil, build: BuildIdentity.current, manifest: nil)
+        def read(index_dir, cwd: nil, build: BuildIdentity.current, manifest: nil, served_identities: nil)
           generation = Woods::Generation.new(output_dir: index_dir)
           marker = current_marker(generation)
           manifest ||= read_manifest(generation, marker) if marker
-          new(index_dir: index_dir, marker: marker, manifest: manifest, build: build, **client_for(cwd))
+          new(index_dir: index_dir, marker: marker, manifest: manifest, build: build,
+              served_identities: served_identities, **client_for(cwd))
         end
 
         # The identity of what a pinned reader serves: its loaded generation's
@@ -202,10 +242,22 @@ module Woods
         # @param manifest [Hash, nil] the manifest the caller read inside the pin
         # @param cwd [String, nil] as for {.read}
         # @param build [BuildIdentity]
+        # @param served_identities [LaunchSnapshot, nil] as for {.read}
         # @return [ServedIdentity]
-        def pinned(index_dir, reader:, manifest:, cwd: nil, build: BuildIdentity.current)
+        def pinned(index_dir, reader:, manifest:, cwd: nil, build: BuildIdentity.current, served_identities: nil)
           marker = reader.loaded_marker || Woods::Generation::UNPUBLISHED
-          new(index_dir: index_dir, marker: marker, manifest: manifest, build: build, **client_for(cwd))
+          new(index_dir: index_dir, marker: marker, manifest: manifest, build: build,
+              served_identities: served_identities, **client_for(cwd))
+        end
+
+        # The index directory, or its nearest existing ancestor while no index
+        # has been written there yet.
+        #
+        # @param index_dir [String, Pathname]
+        # @return [String, nil]
+        def index_location(index_dir)
+          Pathname.new(File.expand_path(index_dir.to_s)).ascend { |dir| return dir.to_s if dir.directory? }
+          nil
         end
 
         # The checkout containing +path+: the nearest ancestor holding a
@@ -348,8 +400,10 @@ module Woods
       # @param client_root_map_error [String, nil] why the map was refused
       # @param client_identity [Hash, nil] what the client's checkout is, as a
       #   launch that cannot read it declared ({.parse_client_identity})
+      # @param served_identities [LaunchSnapshot, nil] launch-time served
+      #   checkout identities for session-scoped `--client-identity` checks
       def initialize(index_dir:, marker:, manifest:, cwd:, build:, declared_client_root: nil, client_root_map: [],
-                     client_root_map_error: nil, client_identity: nil)
+                     client_root_map_error: nil, client_identity: nil, served_identities: nil)
         @index_dir = index_dir.to_s
         @marker = marker || Woods::Generation::UNPUBLISHED
         @manifest = manifest.is_a?(Hash) ? manifest : {}
@@ -357,6 +411,7 @@ module Woods
         @declared_client_root = declared_client_root
         @client_root_map_error = client_root_map_error
         @client_identity = client_identity
+        @served_identities = served_identities
         mapped = !declared_client_root.nil? && !client_root_map.empty?
         @mapped_client_root, @client_root_map_entry =
           (self.class.map_client_root(declared_client_root, client_root_map) if mapped)
@@ -661,8 +716,7 @@ module Woods
       # The index directory, or its nearest existing ancestor while no index
       # has been written there yet.
       def index_location
-        Pathname.new(File.expand_path(@index_dir)).ascend { |dir| return dir.to_s if dir.directory? }
-        nil
+        self.class.index_location(@index_dir)
       end
 
       def branch_warning
@@ -715,7 +769,11 @@ module Woods
       def served_identity
         return @served_identity if defined?(@served_identity)
 
-        @served_identity = self.class.checkout_identity(recorded_checkout)
+        @served_identity = if @served_identities
+                             @served_identities.identity_for(recorded_checkout)
+                           else
+                             self.class.checkout_identity(recorded_checkout)
+                           end
       end
 
       def describe_identity(identity)
