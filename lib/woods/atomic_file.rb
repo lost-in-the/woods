@@ -180,9 +180,7 @@ module Woods
     # The last resort is what keeps the guarantee honest: the chain never
     # silently does nothing, it only ever gets slower.
     #
-    # Fiddle is a default gem through Ruby 3.4 and a bundled gem from 3.5, so
-    # the require lives inside a rescue and Fiddle is deliberately not in the
-    # gemspec. A host without it lands on +sync -f+.
+    # Fiddle is optional. Hosts that cannot use it start with +sync -f+.
     #
     # @param directory [String, Pathname] the tree to flush
     # @return [Symbol, nil] the strategy that ran (+:syncfs+, +:sync_f+,
@@ -207,24 +205,31 @@ module Woods
       nil
     end
 
-    # Resolved once per process, and nil for the whole process when it cannot
-    # be. `dlopen` is not free, and a failed `require 'fiddle'` prints a
-    # bundled-gem warning on every attempt from Ruby 3.5 onward, and a publish
-    # must not emit one line of noise per generation.
+    # Resolve the libc symbol once per process, including when it is unavailable.
     #
     # @return [Fiddle::Function, nil]
     def syncfs_function
       return @syncfs_function if defined?(@syncfs_function)
 
-      @syncfs_function = begin
-        require 'fiddle'
-        Fiddle::Function.new(Fiddle.dlopen(nil)['syncfs'], [Fiddle::TYPE_INT], Fiddle::TYPE_INT)
-      rescue LoadError, StandardError
-        # No Fiddle in the bundle, no libc symbol (macOS has none), or the
-        # handle would not open. `sync -f` is next in the chain.
-        nil
-      end
+      @syncfs_function = resolve_syncfs_function
     end
+
+    def resolve_syncfs_function
+      unless defined?(Fiddle.dlopen)
+        # Ruby 3.4 warns on undeclared Fiddle requires under Bundler, and 4.0
+        # moved it out of the default gems. Bundler activates declared gems at setup.
+        return if defined?(Bundler) && Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.4') &&
+                  !Gem.loaded_specs.key?('fiddle')
+
+        require 'fiddle'
+      end
+
+      Fiddle::Function.new(Fiddle.dlopen(nil)['syncfs'], [Fiddle::TYPE_INT], Fiddle::TYPE_INT)
+    rescue LoadError, StandardError
+      # Fiddle or the libc symbol is unavailable. Try the next flush strategy.
+      nil
+    end
+    private_class_method :resolve_syncfs_function
 
     # @return [Symbol, nil] +:sync_f+ when `sync -f` exited 0
     def sync_f(directory)
