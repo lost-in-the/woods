@@ -8,11 +8,11 @@ RSpec.describe Woods::GraphAnalyzer, 'top-level domain seeding' do
   let(:graph) { Woods::DependencyGraph.new }
   let(:analyzer) { described_class.new(graph) }
 
-  def register(identifier, type:, dependencies: [], package: nil)
+  def register(identifier, type:, dependencies: [], package: nil, into: graph)
     unit = Woods::ExtractedUnit.new(type: type, identifier: identifier, file_path: "/app/#{identifier}.rb")
     unit.dependencies = dependencies.map { |target, via| { target: target, via: via || :code_reference } }
     unit.metadata = package ? { package: package } : {}
-    graph.register(unit)
+    into.register(unit)
   end
 
   # An idiomatic Rails app: core models and their resources at top level, a
@@ -35,12 +35,16 @@ RSpec.describe Woods::GraphAnalyzer, 'top-level domain seeding' do
       ['ReportBuilder', :service, [['Tools::Export'], ['Tools::Import']]],
       ['Billing::Plan', :model, []],
       ['Billing::Charge', :model, [['Billing::Plan', :belongs_to]]],
-      ['Billing::Invoice', :model, [['Billing::Charge', :has_many]]]
+      ['Billing::Invoice', :model, [['Billing::Charge', :has_many]]],
+      ['Shipment', :model, [], 'packs/shipping'],
+      ['ShipmentsController', :controller, [['Shipment']], 'packs/shipping']
     ]
   end
 
-  def register_mixed_app(units = mixed_app)
-    units.each { |identifier, type, dependencies| register(identifier, type: type, dependencies: dependencies) }
+  def register_mixed_app(units = mixed_app, into: graph)
+    units.each do |identifier, type, dependencies, package|
+      register(identifier, type: type, dependencies: dependencies, package: package, into: into)
+    end
   end
 
   def cluster_named(clusters, name)
@@ -175,15 +179,13 @@ RSpec.describe Woods::GraphAnalyzer, 'top-level domain seeding' do
   end
 
   it 'produces identical clusters whatever order units were registered in' do
-    forward = described_class.new(graph.tap { register_mixed_app }).domain_clusters
+    register_mixed_app
+    forward = analyzer.domain_clusters
+    expect(forward.map { |cluster| cluster[:name] }).to include('Ledger', 'packs/shipping')
 
     mixed_app.each_index do |offset|
       rotated = Woods::DependencyGraph.new
-      mixed_app.rotate(offset).each do |identifier, type, dependencies|
-        unit = Woods::ExtractedUnit.new(type: type, identifier: identifier, file_path: "/app/#{identifier}.rb")
-        unit.dependencies = dependencies.map { |target, via| { target: target, via: via || :code_reference } }
-        rotated.register(unit)
-      end
+      register_mixed_app(mixed_app.rotate(offset), into: rotated)
 
       expect(described_class.new(rotated).domain_clusters).to eq(forward), "rotation #{offset} changed the clusters"
     end
