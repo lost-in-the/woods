@@ -295,6 +295,7 @@ module Woods
         end
         @identifier_map = nil
         @index_cache = {}
+        @index_identifier_sets = {}
         @manifest = nil
         @summary = nil
         @dependency_graph = nil
@@ -380,12 +381,9 @@ module Woods
           return with_pinned_generation do
             dir = UNIT_TYPE_TO_DIR[type] || TYPE_TO_DIR[type]
             next nil unless dir
-            raise IOError, "symlink unit directory: #{dir}" if current_payload_dir.join(dir).symlink?
 
-            next nil unless search_index_entries(dir).any? { |entry| entry['identifier'] == identifier }
-
-            unit = read_published_unit(dir, identifier)
-            unit if unit['type'] == type || !UNIT_TYPE_TO_DIR.key?(type)
+            unit = typed_unit(dir, identifier)
+            unit if unit && (unit['type'] == type || !UNIT_TYPE_TO_DIR.key?(type))
           end
         end
         ensure_fresh!
@@ -393,6 +391,42 @@ module Woods
         return nil unless location
 
         load_unit(location[:type_dir], location[:filename])
+      end
+
+      # The unit +identifier+ names in a directory family, whatever its member
+      # type: a `gem_source` unit under `rails_source`, any GraphQL subtype
+      # under `graphql`. Same guards as a typed {#find_unit}; one read. This is
+      # the family-alias meaning {Woods::PublishedIndex} documents, kept apart
+      # from {#find_unit}, where `rails_source` names the unit type.
+      #
+      # @param identifier [String]
+      # @param family [String] directory family name (`graphql`, `rails_source`)
+      # @return [Hash, nil] nil when +family+ is not a directory or does not
+      #   list +identifier+
+      # @raise [IOError] when the read fails a payload guard
+      def find_family_unit(identifier, family)
+        with_pinned_generation do
+          dir = TYPE_TO_DIR[family]
+          next nil unless dir
+
+          typed_unit(dir, identifier)
+        end
+      end
+
+      # The actual unit types a +type:+ argument stands for: itself for a unit
+      # type (`model`, `gem_source`), every member of the directory for a family
+      # name (`graphql`, and `rails_source`, which is also a member and comes
+      # first), nothing for an unknown type. {Woods::PublishedIndex#unit} uses
+      # this to expand a family alias over {#find_unit}.
+      #
+      # @param type [String]
+      # @return [Array<String>]
+      def unit_types_for(type)
+        dir = UNIT_TYPE_TO_DIR[type] || TYPE_TO_DIR[type]
+        return [] unless dir
+
+        members = UNIT_TYPES_BY_DIR.fetch(dir)
+        TYPE_TO_DIR[type] == dir ? members : [type]
       end
 
       # List units, optionally filtered by type.
@@ -1321,19 +1355,37 @@ module Woods
 
       def search_index_entries(dir)
         entries = published_unit_entries(dir)
-        seen = Set.new
-        entries.each do |entry|
-          id = entry.is_a?(Hash) && entry['identifier']
-          unless id.is_a?(String) && !id.empty? && seen.add?(id)
-            raise IOError, "invalid or duplicate unit identifier in #{dir}/_index.json"
-          end
-        end
+        index_identifier_set(dir, entries)
         entries
       end
 
+      # The validated identifier set of one directory, built once per cached
+      # index. Returned rather than re-read from the ivar so a caller holds the
+      # set it validated even if {#reload!} replaces the memo meanwhile.
+      def index_identifier_set(dir, entries = published_unit_entries(dir))
+        (@index_identifier_sets ||= {})[dir] ||= begin
+          seen = Set.new
+          entries.each do |entry|
+            id = entry.is_a?(Hash) && entry['identifier']
+            unless id.is_a?(String) && !id.empty? && seen.add?(id)
+              raise IOError, "invalid or duplicate unit identifier in #{dir}/_index.json"
+            end
+          end
+          seen
+        end
+      end
+
+      # One guarded typed read: the directory must not be a symlink, the
+      # validated index must list +identifier+, and the unit body must name it
+      # (see {#read_published_unit}). Callers hold the generation pin.
+      def typed_unit(dir, identifier)
+        return nil unless index_identifier_set(dir).include?(identifier)
+
+        read_published_unit(dir, identifier)
+      end
+
       def published_unit_entries(dir)
-        index_path = current_payload_dir.join(dir, '_index.json')
-        raise IOError, "symlink unit index: #{dir}" if index_path.symlink?
+        index_path = checked_index_path(dir)
 
         expected = manifest.dig('counts', dir)
         raise IOError, "missing unit index: #{dir}/_index.json" if !index_path.file? && expected.to_i.positive?
@@ -1350,14 +1402,12 @@ module Woods
       def read_published_unit(dir, identifier)
         base = identifier.gsub('::', '__').gsub(/[^a-zA-Z0-9_-]/, '_')
         filename = "#{base}_#{Digest::SHA256.hexdigest(identifier)[0, 8]}.json"
-        path = current_payload_dir.join(dir, filename)
+        path = checked_unit_directory(dir).join(filename)
         raise IOError, "symlink unit file: #{dir}/#{filename}" if path.symlink?
 
         raise IOError, "non-regular unit file: #{dir}/#{filename}" unless path.lstat.file?
 
-        data = File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
-          raise IOError, "non-regular unit file: #{dir}/#{filename}" unless file.stat.file?
-
+        data = open_unit(path.to_s) do |file|
           # Decode the checked descriptor's bytes as UTF-8, independent of the
           # process locale. JSON parsers may accept invalid UTF-8 verbatim, so
           # validate before parsing instead of replacing malformed source bytes.
@@ -1379,11 +1429,13 @@ module Woods
 
       # Read and cache an _index.json file for a type directory.
       def read_index(dir)
+        path = checked_index_path(dir)
         @index_cache ||= {}
-        @index_cache[dir] ||= begin
-          path = current_payload_dir.join(dir, '_index.json')
-          path.file? ? JSON.parse(read_utf8(path)) : []
-        end
+        @index_cache[dir] ||= if path.file?
+                                open_unit(path.to_s) { |file| JSON.parse(file.read.force_encoding(Encoding::UTF_8)) }
+                              else
+                                []
+                              end
       end
 
       # Load a unit JSON file with LRU cache eviction.
@@ -1402,7 +1454,9 @@ module Woods
       # Values are unaffected either way: both threads parse the same file.
       def load_unit(type_dir, filename)
         cache_key = "#{type_dir}/#{filename}"
-        path = current_payload_dir.join(type_dir, filename)
+        path = checked_index_path(type_dir).dirname.join(filename)
+        raise IOError, "symlink unit file: #{type_dir}/#{filename}" if path.symlink?
+
         open_unit(path.to_s) do |file|
           signature = unit_file_signature(file.stat)
           cached = @cache_mutex.synchronize do
@@ -1443,8 +1497,27 @@ module Woods
         [stat.dev, stat.ino, stat.size, stat.mtime.to_r, stat.ctime.to_r]
       end
 
-      def open_unit(path, &block)
-        File.open(path, 'rb', &block)
+      def checked_index_path(dir)
+        path = checked_unit_directory(dir).join('_index.json')
+        raise IOError, "symlink unit index: #{dir}" if path.symlink?
+
+        path
+      end
+
+      def checked_unit_directory(dir)
+        directory = current_payload_dir.join(dir)
+        raise IOError, "symlink unit directory: #{dir}" if directory.symlink?
+
+        directory
+      end
+
+      def open_unit(path)
+        File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+          raise IOError, "symlink unit directory: #{File.dirname(path)}" if File.symlink?(File.dirname(path))
+          raise IOError, "non-regular unit file: #{path}" unless file.stat.file?
+
+          yield file.binmode
+        end
       end
 
       # Read an index artifact as UTF-8, whatever the host locale.

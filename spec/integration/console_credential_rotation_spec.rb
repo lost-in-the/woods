@@ -174,10 +174,19 @@ RSpec.describe 'Console encrypted credential rotation', :booted_app do
     expect(response(@server)).not_to include(old_secret)
   end
 
-  it 'allows an intentionally empty valid credential file to replace the index' do
+  it 'accepts empty credentials while retaining the preceding set until the next changed snapshot' do
+    # Establish this example's current snapshot independently of test order.
+    rebuild
     credentials.write("{}\n")
 
     expect(rebuild).to be_empty
+    expect(response(@server)).not_to include(old_secret)
+    expect(response(build_server)).not_to include(old_secret)
+    expect(rebuild).to be_empty
+    expect(response(@server)).not_to include(old_secret)
+
+    write_credentials(new_secret)
+    rebuild
     expect(response(@server)).to include(old_secret)
   end
 end

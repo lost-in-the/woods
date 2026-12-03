@@ -70,7 +70,7 @@ RSpec.describe Woods::Extractors::RakeTaskExtractor do
     # and parse counts below fail on the pre-fix shape.
     it 'reads and parses each .rake file once per run' do
       reads = Hash.new(0)
-      allow(File).to receive(:read).and_wrap_original do |method, path|
+      allow_any_instance_of(described_class).to receive(:read_application_source).and_wrap_original do |method, path|
         reads[path.to_s] += 1
         method.call(path)
       end

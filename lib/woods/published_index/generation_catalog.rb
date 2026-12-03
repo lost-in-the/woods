@@ -41,7 +41,7 @@ module Woods
         return [] if marker.number.zero?
 
         payloads = Woods::PayloadStore.new(root)
-        return [] unless payloads.root.directory?
+        return [] unless payloads.root.directory? && !payloads.root.symlink?
 
         payloads.root.children.filter_map { |child| published_number(child, marker.number) }.sort
       end
@@ -54,7 +54,7 @@ module Woods
       # @param pointer [Integer] the currently published generation number
       # @return [Integer, nil]
       def self.published_number(child, pointer)
-        return nil unless child.directory?
+        return nil unless child.directory? && !child.symlink?
 
         match = child.basename.to_s.match(/\Agen-(\d+)\z/)
         return nil unless match

@@ -1,0 +1,95 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'fileutils'
+require 'tmpdir'
+require 'woods/filename_utils'
+require 'woods/published_index'
+require 'woods/extractors/configuration_extractor'
+require 'woods/extractors/rake_task_extractor'
+
+RSpec.describe 'Index and source containment' do
+  include Woods::FilenameUtils
+
+  describe Woods::PublishedIndex do
+    around do |example|
+      Dir.mktmpdir do |dir|
+        @root = Pathname(dir)
+        @root.join('manifest.json').write('{}')
+        example.run
+      end
+    end
+
+    let(:models) { @root.join('models') }
+    let(:unit_file) { models.join(collision_safe_filename('Post')) }
+
+    %i[directory index unit].each do |kind|
+      it "rejects a symlinked #{kind} for both typed and untyped reads" do
+        if kind == :directory
+          File.symlink(@root.join('absent'), models)
+        else
+          models.mkdir
+          index_path = models.join('_index.json')
+          if kind == :index
+            File.symlink(@root.join('absent'), index_path)
+          else
+            index_path.write(JSON.generate([{ identifier: 'Post' }]))
+            File.symlink(@root.join('absent'), unit_file)
+          end
+        end
+
+        described_class.open(@root) do |index|
+          expect { index.unit('Post', type: 'model') }.to raise_error(IOError, /symlink/)
+          expect { index.unit('Post') }.to raise_error(IOError, /symlink/)
+        end
+      end
+    end
+
+    it 'rechecks the backing paths on a cache hit' do
+      models.mkdir
+      index_path = models.join('_index.json')
+      index_path.write(JSON.generate([{ identifier: 'Post' }]))
+      unit_file.write(JSON.generate(identifier: 'Post', type: 'model'))
+
+      described_class.open(@root) do |index|
+        expect(index.unit('Post')).to include('type' => 'model')
+        index_path.rename(models.join('saved.json'))
+        File.symlink('saved.json', index_path)
+        expect { index.unit('Post') }.to raise_error(IOError, /symlink unit index/)
+      end
+    end
+
+    it 'validates the body identity on a typed read' do
+      models.mkdir
+      models.join('_index.json').write(JSON.generate([{ identifier: 'Post' }]))
+      unit_file.write(JSON.generate(identifier: 'Author', type: 'model'))
+      described_class.open(@root) do |index|
+        expect { index.unit('Post', type: 'model') }.to raise_error(IOError, /identity mismatch/)
+      end
+    end
+  end
+
+  describe 'source extractors' do
+    include_context 'extractor setup'
+
+    it 'keeps files linked within the root and skips files reached outside it' do
+      Dir.mktmpdir do |other|
+        %w[config/environments/local.rb lib/tasks/local.rake].each do |name|
+          inside = create_file(name, 'task :sample')
+          outside = File.join(other, File.basename(name))
+          File.write(outside, 'task :other')
+          %w[inside outside].zip([inside, outside]).each do |label, target|
+            File.symlink(target, File.join(File.dirname(inside), "#{label}#{File.extname(name)}"))
+          end
+        end
+
+        config = Woods::Extractors::ConfigurationExtractor.new
+        rake = Woods::Extractors::RakeTaskExtractor.new
+        expect(config.extract_configuration_file(File.join(tmp_dir, 'config/environments/inside.rb'))).to be_truthy
+        expect(config.extract_configuration_file(File.join(tmp_dir, 'config/environments/outside.rb'))).to be_nil
+        expect(rake.extract_rake_file(File.join(tmp_dir, 'lib/tasks/inside.rake')).map(&:identifier)).to eq(['sample'])
+        expect(rake.extract_all.map(&:identifier)).to eq(['sample'])
+      end
+    end
+  end
+end

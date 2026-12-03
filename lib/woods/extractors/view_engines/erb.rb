@@ -2,6 +2,7 @@
 
 require 'set'
 require_relative 'base'
+require_relative '../form_action_scan'
 
 module Woods
   module Extractors
@@ -24,11 +25,9 @@ module Woods
         # has no dependency on that module, so it keeps its own copy.
         ROUTE_HELPER_PATTERN = /\b(\w+)_(path|url)\b/
 
-        # Matches form_with / form_for calls whose action is a named
-        # route helper. ERB-flavored (`[^%]*?` stops at the next `%`
-        # which appears at ERB tag terminators and HAML tag starts) —
-        # when HAML/Slim land they will define their own form pattern.
-        FORM_ACTION_HELPER = /form_(with|for)\b[^%]*?(\w+)_(path|url)/
+        # Where a form call's argument span ends: the `%` of an ERB tag
+        # terminator. See {FormActionScan}.
+        FORM_SPAN_STOP = /%/
 
         # Common Rails view helper methods to detect in template source.
         COMMON_HELPERS = %w[
@@ -148,7 +147,7 @@ module Woods
           link_to_candidates = source.scan(ROUTE_HELPER_PATTERN).map do |route_name, suffix|
             { helper: "#{route_name}_#{suffix}", via: :link_to }
           end
-          form_candidates = source.scan(FORM_ACTION_HELPER).map do |_form_kind, route_name, suffix|
+          form_candidates = FormActionScan.route_helpers(source, stop: FORM_SPAN_STOP).map do |route_name, suffix|
             { helper: "#{route_name}_#{suffix}", via: :form_action }
           end
           link_to_candidates + form_candidates

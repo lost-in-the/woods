@@ -533,3 +533,28 @@ jobs:
           bundler-cache: true
       - name: Build the gem, install it, and boot it
         run: bundle exec rspec spec/integration/packaged_gem_spec.rb
+
+  ci-gate:
+    name: CI gate
+    if: always()
+    needs:
+      - test
+      - minimum-dependencies
+      - rails-matrix
+      - live-backends
+      - lint
+      - c-locale
+      - http-transport
+      - coverage
+      - security
+      - build
+      - package-smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job to succeed or be skipped
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "${RESULTS}"
+          test "${FAILED}" = false

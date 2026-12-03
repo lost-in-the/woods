@@ -110,7 +110,7 @@ module Woods
           # no subscriber naming the event either, the event unit did not
           # exist at all (EXTB-3). The AS::Notifications and `.on(` scans
           # already accept parens.
-          source.scan(/\b(?:publish|broadcast)\s*\(?\s*:(\w+)/) do |m|
+          source.scan(/\b(?:publish|broadcast)\s*(?:\(\s*)?:(\w+)/) do |m|
             register_publisher(event_map, m[0], file_path, :wisper)
           end
         end

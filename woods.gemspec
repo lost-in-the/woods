@@ -75,6 +75,10 @@ Gem::Specification.new do |spec|
   # pin blocks patch releases and user dependency resolution; the SDK-internal
   # touchpoints already guard shape drift defensively.
   spec.add_dependency 'mcp', '>= 1.2', '< 2.0'
+  # Railties reaches Crass through Action View's HTML sanitizer. Keep the
+  # resolver above the CSS-tokenization security fix even when a host lockfile
+  # already contains an older otherwise-compatible 1.0.x release.
+  spec.add_dependency 'crass', '>= 1.0.8', '< 2'
   # Older supported Active Support encoders pass quirks_mode, removed in JSON 3.
   spec.add_dependency 'json', '>= 2.19.9', '< 3'
   spec.add_dependency 'msgpack', '>= 1.8.2', '< 2'

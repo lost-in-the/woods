@@ -109,6 +109,8 @@ The reader wraps `Woods::MCP::IndexReader` with `auto_refresh: false`; the unit 
 
 `Woods::MCP::IndexReader#find_unit` keys its identifier map on identifier alone. If two type directories both list the same identifier (a model and a service both named `Foo`, for example), whichever type sorts last in `Woods::MCP::IndexReader::TYPE_DIRS` silently wins, and `unit(identifier)` returns that one. Pass `type:` to read a specific type's unit file directly and skip the collision entirely; `#table_database_map` always does this internally (`type: 'model'`), so a same-named non-model unit can never shadow a model's `table_name`/`database`.
 
+Published generation discovery skips symlinked generation directories and requires a real `payloads/` directory. Typed and untyped unit reads raise `IOError` for symlinked type directories, directory indexes or unit files. Typed reads also verify the identifier and type in the unit body.
+
 ### Actual unit types and directory families
 
 Included in Woods `2.0.0`: `unit` and `units` accept actual published

@@ -96,6 +96,19 @@ RSpec.describe Woods::PublishedIndex do
       expect(described_class.available_generations(@index_dir)).to eq([1, 2])
     end
 
+    it 'skips symlinks for retained generations and the payloads directory' do
+      payloads = Pathname(@index_dir).join('payloads')
+      FileUtils.mv(payloads.join('gen-1'), payloads.join('original'))
+      File.symlink('original', payloads.join('gen-1'))
+      expect(described_class.available_generations(@index_dir)).to eq([2])
+      expect { described_class.new(@index_dir, generation: 1) }.to raise_error(ArgumentError, /not published/)
+
+      FileUtils.mv(payloads, "#{payloads}-original")
+      File.symlink("#{payloads}-original", payloads)
+      expect(described_class.available_generations(@index_dir)).to be_empty
+      expect { described_class.new(@index_dir) }.to raise_error(ArgumentError, /not published/)
+    end
+
     it 'raises for a generation numbered above the published pointer' do
       expect { described_class.new(@index_dir, generation: 9) }.to raise_error(ArgumentError, /gen-9/)
     end

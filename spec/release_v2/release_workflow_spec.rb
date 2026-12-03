@@ -52,13 +52,27 @@ RSpec.describe 'release workflow contract' do
     )
   end
 
+  it 'gates every CI job and propagates failures and cancellations' do
+    jobs = ci.fetch('jobs')
+    gate = jobs.fetch('ci-gate')
+    expect(gate.fetch('name')).to eq('CI gate')
+    expect(gate.fetch('if')).to eq('always()')
+    expect(gate.fetch('needs')).to match_array(jobs.keys - ['ci-gate'])
+    step = steps(gate).last
+    failed = "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}"
+    expect(step.dig('env', 'FAILED')).to eq(failed)
+    expect(step.fetch('run')).to include('test "${FAILED}" = false')
+  end
+
   it 'accepts only an explicit release repository dispatch without concurrency' do
     ci_trigger = ci.fetch('on') { ci.fetch(true) }
     dispatch = release_trigger['repository_dispatch']
 
     expect(ci_trigger.dig('push', 'tags')).to contain_exactly('v*')
-    expect(ci_trigger.dig('push', 'branches')).to contain_exactly('main', 'release/1.6.4', 'release/2.0.1', 'release/2.1.1')
-    expect(ci_trigger.dig('pull_request', 'branches')).to contain_exactly('main', 'release/1.6.4', 'release/2.0.1', 'release/2.1.1')
+    %w[push pull_request].each do |event|
+      expect(ci_trigger.dig(event, 'branches'))
+        .to contain_exactly('main', 'release/1.6.4', 'release/2.0.1', 'release/2.1.1')
+    end
     expect(release_trigger.keys).to contain_exactly('repository_dispatch')
     expect(dispatch.fetch('types')).to contain_exactly('release')
     expect(release_source).not_to include('workflow_dispatch:')

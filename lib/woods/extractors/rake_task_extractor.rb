@@ -98,8 +98,8 @@ module Woods
       # @return [Hash{Symbol => String, Array<Hash>}, nil] `{ source:, tasks: }`
       def rake_file_data(file)
         (@rake_file_data ||= {})[file] ||= begin
-          source = File.read(file)
-          { source: source, tasks: parse_tasks(source) }
+          source = read_application_source(file)
+          { source: source, tasks: parse_tasks(source) } if source
         end
       rescue StandardError => e
         SourceInputs::ConsumerErrors.log(self, "Failed to scan rake tasks in #{file}: #{e.message}")

@@ -9,10 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Report the combined result of all maintenance CI jobs through the required CI gate.
 - Keep ordinary unaliased `console_sql` joins and `JOIN ... USING (...)` available while retaining the redaction rules for whole-row values and relation column alias lists.
 
 ### Security
 
+- Refuse symlinked type directories, unit indexes and unit files on published index reads. Typed reads also check the unit's identifier and type.
+- Skip configuration and Rake task sources that resolve outside the Rails application root.
+- Bound scan work in retrieval query classification, trace identifiers, chunk boundaries, inlined concern displays, Wisper publication, form actions and dependency references.
+- Require dependency releases containing the MCP OAuth-discovery and Crass CSS-tokenization fixes. Update the development Inspector and its dependencies.
 - Apply credential-aware scanning and bounded messages consistently to Woods-owned Console diagnostic logs, including credential refresh.
 - Retain the immediately preceding credential set through one rotation window across live response and diagnostic scanners.
 - Bound Console responses with configurable whole-value and encoded-result budgets, and apply a default SQL row cap before fetching. Oversized results receive a content-free refusal; EXPLAIN remains subject to byte limits without a row wrapper. See the Console guide for compatibility and allocation limits.

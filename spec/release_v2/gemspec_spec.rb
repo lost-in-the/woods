@@ -63,6 +63,18 @@ RSpec.describe 'release gemspec dependency contract' do
     expect(requirement).not_to be_satisfied_by(Gem::Version.new('3.0.0'))
   end
 
+  it 'requires dependency releases containing the MCP and CSS parser security fixes' do
+    mcp = runtime_requirement('mcp')
+    crass = runtime_requirement('crass')
+
+    expect(mcp).to be_satisfied_by(Gem::Version.new('1.2.0'))
+    expect(mcp).not_to be_satisfied_by(Gem::Version.new('1.1.9'))
+    expect(mcp).not_to be_satisfied_by(Gem::Version.new('2.0.0'))
+    expect(crass).to be_satisfied_by(Gem::Version.new('1.0.8'))
+    expect(crass).not_to be_satisfied_by(Gem::Version.new('1.0.7'))
+    expect(crass).not_to be_satisfied_by(Gem::Version.new('2.0.0'))
+  end
+
   it 'supports Rails 6 through 8 without admitting Rails 9' do
     requirement = runtime_requirement('railties')
 

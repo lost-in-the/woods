@@ -66,7 +66,9 @@ module Woods
       # @param file_path [String] Path to the configuration file
       # @return [ExtractedUnit, nil] The extracted unit or nil on failure
       def extract_configuration_file(file_path)
-        source = File.read(file_path)
+        source = read_application_source(file_path)
+        return unless source
+
         identifier = build_identifier(file_path)
         config_type = detect_config_type(file_path)
 

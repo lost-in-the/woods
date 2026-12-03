@@ -41,6 +41,23 @@ module Woods
         directories.flat_map { |dir| Dir[dir.join(pattern).to_s] }
       end
 
+      # Read configuration and task files only through a regular descriptor
+      # whose resolved target belongs to the application. Internal links retain
+      # their original logical names in the published unit.
+      def read_application_source(path)
+        root = File.realpath(Rails.root).delete_suffix(File::SEPARATOR) + File::SEPARATOR
+        resolved = File.realpath(path)
+        return unless resolved.start_with?(root)
+
+        File.open(resolved, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+          next unless file.stat.file? && File.identical?(file, resolved) && File.realpath(path) == resolved
+
+          file.read
+        end
+      end
+
+      private :read_application_source
+
       # Check whether a path points to application source (under app_root, but
       # not inside vendor/ or node_modules/ directories).
       #
