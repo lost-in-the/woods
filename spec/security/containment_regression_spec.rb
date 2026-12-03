@@ -52,6 +52,31 @@ RSpec.describe 'Output-directory and source-root symlink containment' do
 
       expect { reader.find_unit('Post') }.to raise_error(IOError, /symlink unit directory/)
     end
+
+    it 'refuses a symlinked SUMMARY.md escaping the index root' do
+      secret = File.join(outside_dir, 'secret_summary.md')
+      File.write(secret, 'TOP_SECRET_SUMMARY')
+      File.symlink(secret, File.join(index_dir, 'SUMMARY.md'))
+
+      expect { reader.summary }.to raise_error(IOError, /symlink index artifact/)
+    end
+
+    it 'refuses a symlinked dependency_graph.json escaping the index root' do
+      secret = File.join(outside_dir, 'secret_graph.json')
+      File.write(secret, JSON.generate(nodes: { 'Secret' => {} }, reverse: {}))
+      File.symlink(secret, File.join(index_dir, 'dependency_graph.json'))
+
+      expect { reader.raw_graph_data }.to raise_error(IOError, /symlink index artifact/)
+    end
+
+    it 'degrades cleanly when dependency_graph.json is valid non-Hash JSON during search' do
+      File.write(File.join(index_dir, 'models', '_index.json'),
+                 JSON.generate([{ identifier: 'Post', type: 'model' }]))
+      File.write(File.join(index_dir, 'dependency_graph.json'), '[]')
+
+      result = reader.search('Post', limit: 10)
+      expect(result[:results].map { |r| r[:identifier] }).to eq(['Post'])
+    end
   end
 
   describe 'extractor source-root containment' do

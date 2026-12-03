@@ -1226,8 +1226,11 @@ module Woods
       # HEAD can move while no indexed file does (a commit of files already
       # extracted), and the table must follow it like a full run would.
       commits_changed = profile_phase('commit table') { refresh_commit_table }
+      namespace_files_changed =
+        touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed &&
+        namespace_files_changed?
 
-      if touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed
+      if touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed && !namespace_files_changed
         Rails.logger.info '[Woods] Incremental run changed nothing — leaving manifest timestamp untouched'
         return
       end
@@ -3483,6 +3486,19 @@ module Woods
       return {} unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
 
       NamespaceFiles.new(root: Rails.root).build(@dependency_graph)
+    end
+
+    def namespace_files_changed?
+      return false unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
+
+      graph_path = payload_dir.join('dependency_graph.json')
+      return false unless graph_path.file?
+
+      published = JSON.parse(AtomicFile.read(graph_path))
+      previous = published.is_a?(Hash) && published['namespace_files'].is_a?(Hash) ? published['namespace_files'] : {}
+      build_namespace_files != previous
+    rescue JSON::ParserError, IOError, SystemCallError
+      false
     end
 
     # @return [Array(Hash, Hash)] the report for the reconciled graph and the

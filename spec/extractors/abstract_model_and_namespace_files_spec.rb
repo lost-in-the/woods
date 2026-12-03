@@ -144,6 +144,47 @@ RSpec.describe 'Abstract ActiveRecord base extraction and active namespace_files
       expect(unit.metadata[:database_roles]).to eq(writing: :billing, reading: :billing_replica)
     end
 
+    it 'skips table-edge lookup for abstract AR bases even when table_name is set' do
+      declare('app/models/abstract_model_fixture/legacy_base.rb', <<~RUBY)
+        class AbstractModelFixture::LegacyBase < ActiveRecord::Base
+          self.abstract_class = true
+          def self.table_name = 'posts'
+        end
+      RUBY
+
+      catalog = instance_double(Woods::Extractors::TableCatalog)
+      allow(Woods::Extractors::TableCatalog).to receive(:from_runtime).and_return(catalog)
+      allow(catalog).to receive(:for_model).and_return(double(identifier: 'table:posts'))
+
+      unit = Woods::Extractors::ModelExtractor.new.extract_model(AbstractModelFixture::LegacyBase)
+      expect(unit.metadata[:abstract_class]).to be(true)
+      expect(unit.metadata[:table_name]).to be_nil
+      expect(unit.dependencies.map { |d| d[:via] }).not_to include(:table)
+    end
+
+    it 'rejects an externally defined abstract AR base reopened at an app path' do
+      outside = Dir.mktmpdir('woods-external-abstract')
+      begin
+        ext_file = File.join(outside, 'external_base.rb')
+        File.write(ext_file, <<~RUBY)
+          class AbstractModelFixture::ExternalBase < ActiveRecord::Base
+            self.abstract_class = true
+          end
+        RUBY
+        load ext_file
+        declare('app/models/abstract_model_fixture/external_base.rb', <<~RUBY)
+          class AbstractModelFixture::ExternalBase
+            def helper_method; end
+          end
+        RUBY
+
+        expect(Woods::Extractors::ModelExtractor.new.discoverable_classes)
+          .not_to include(AbstractModelFixture::ExternalBase)
+      ensure
+        FileUtils.remove_entry(outside)
+      end
+    end
+
     it 'emits :inheritance edges from subclasses to application-owned abstract AR bases' do
       declare('app/models/abstract_model_fixture/application_record.rb', <<~RUBY)
         class AbstractModelFixture::ApplicationRecord < ActiveRecord::Base
@@ -194,6 +235,20 @@ RSpec.describe 'Abstract ActiveRecord base extraction and active namespace_files
       graph.register(root_unit)
 
       expect(described_class.new(root: tmp_dir).build(graph)).to eq({})
+    end
+
+    it 'ignores symlinked namespace files escaping Rails.root' do
+      outside = Dir.mktmpdir('woods-outside-ns')
+      begin
+        secret = File.join(outside, 'catalog.rb')
+        File.write(secret, "module Catalog\nend\n")
+        FileUtils.mkdir_p(File.join(tmp_dir, 'app/models'))
+        File.symlink(secret, File.join(tmp_dir, 'app/models/catalog.rb'))
+
+        expect(described_class.new(root: tmp_dir).build(graph)).to eq({})
+      ensure
+        FileUtils.remove_entry(outside)
+      end
     end
   end
 end

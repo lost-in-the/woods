@@ -32,8 +32,9 @@ Check actual installed capabilities before acting:
 
 - **Missing `woods-map`:** offer to add it only when the user asks to install it;
   installing this plugin does not install or upgrade either gem.
-- **Woods `< 2.2.0` (excluding `2.2.0.alpha` / Git builds of 2.2):** stop before
-  adding `woods-map` `0.1.0` — it requires `woods >= 2.2.0, < 2.3.0.a`.
+- **Woods outside `>= 2.2.0, < 2.3.0.a`:** stop before adding `woods-map`
+  `0.1.0` — its gemspec requires stable Woods `2.2.x` (`>= 2.2.0`, `< 2.3.0.a`),
+  which excludes `2.1.x`, `2.2.0.alpha`, and `2.3.0.alpha`.
 - **Prerelease or Git checkout of `woods` / `woods-map`:** pin the exact
   prerelease version or Git/path source instead of a stable `~>` constraint.
 
@@ -110,8 +111,9 @@ When a host mounts Woods Map (default `/woods`), hand humans clickable deep
 links alongside MCP evidence. Record the MCP generation number alongside unit
 and impact links (which open the current generation when clicked); Trail links
 accept `?gen=N` to pin a retained generation. Note that `.mmd` and `.md` export
-routes ignore `?token=` and require an `Authorization: Bearer` header or an
-established session cookie.
+routes ignore `?token=` query exchange; authenticate with any other configured
+policy (`Authorization: Bearer`, session cookie, HTTP Basic, `authorize`, or
+loopback).
 
 | Goal | URL shape |
 |---|---|
@@ -141,7 +143,7 @@ established session cookie.
    to clear it.
 4. **Missing 2.2 features (multi-word search, abstract AR bases, namespace
    base files, dynamic-dispatch notices):** confirm `bundle info woods` is
-   `2.2.0` or later (or a 2.2 prerelease/Git checkout) and run one full
+   `>= 2.2.0` (under `< 2.3.0.a` for `woods-map` `0.1.0`) and run one full
    `bin/rails woods:extract` to refresh the index.
 5. **CSP or asset issues:** Woods Map serves its own vendored JS/CSS with a
    strict CSP (no inline `style=` attributes); check host middleware does not

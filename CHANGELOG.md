@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade Notes
 
-- **Read these before upgrading from 2.1.** Run one full `woods:extract` after upgrading: `woods:incremental` and `woods:refresh` refuse an index written by 2.1 until it has run. These changes can affect existing callers, and each is described in full below:
+- **Read these before upgrading from 2.1.** Run one full `woods:extract` after upgrading: `woods:incremental` and `woods:refresh` refuse an index written by 2.1 that carries qualifying Ruby source units until it has run (an index with none can proceed with an empty baseline). These changes can affect existing callers, and each is described in full below:
   - Migration, database view, event, HTTP-call and mixin edges carry new `via` kinds.
   - `lookup` and `domain_clusters` return less by default; each answer says how to page or raise it.
   - `incremental_blast_radius_depth` defaults to `:structural`. Set it to `nil` for the previous closure.

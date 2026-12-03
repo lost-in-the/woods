@@ -159,6 +159,20 @@ RSpec.describe 'Tokenized multi-word, path-aware, centrality-ranked search and p
 
       expect(identifiers(result)).to eq(%w[Ledger LedgerEntry BillingLedger AccountBook])
     end
+
+    it 'ranks segment-boundary token matches above incidental substring matches regardless of centrality' do
+      publish_units('model', [
+                      ['BlogPost', 'app/models/blog_post.rb'],
+                      ['Compostable', 'app/models/compostable.rb']
+                    ])
+      publish_graph(reverse: {
+                      'BlogPost' => [],
+                      'Compostable' => %w[A B C D E F]
+                    })
+
+      result = reader.search('post', limit: 10)
+      expect(identifiers(result)).to eq(%w[BlogPost Compostable])
+    end
   end
 
   describe 'total match count and offset/limit pagination' do

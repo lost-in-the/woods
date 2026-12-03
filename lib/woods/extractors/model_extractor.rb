@@ -204,6 +204,13 @@ module Woods
         return nil unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
 
         app_root = Rails.root.to_s
+        defined_at = SourceOrigin.constant_definition_path(klass)
+        if defined_at
+          return defined_at if File.file?(defined_at) && app_source?(defined_at, app_root)
+
+          return nil
+        end
+
         convention = Rails.root.join("app/models/#{klass.name.underscore}.rb").to_s
         return convention if File.file?(convention) && app_source?(convention, app_root)
 
@@ -1118,9 +1125,11 @@ module Woods
 
         deps.concat(through_chain_dependencies(model, deps))
 
-        # The table unit this model reads, when the live schema has it.
-        table = (@table_catalog ||= TableCatalog.from_runtime(consumer: self)).for_model(model)
-        deps << { type: :database_table, target: table.identifier, via: :table } if table
+        # The table unit this model reads, when concrete and the live schema has it.
+        unless abstract_class?(model)
+          table = (@table_catalog ||= TableCatalog.from_runtime(consumer: self)).for_model(model)
+          deps << { type: :database_table, target: table.identifier, via: :table } if table
+        end
 
         # Included concerns add instance-level behavior
         (included_modules || extract_included_modules(model)).each do |mod|

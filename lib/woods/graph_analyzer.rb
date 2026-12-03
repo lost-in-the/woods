@@ -767,11 +767,19 @@ module Woods
       return @graph.dependencies_of(identifier) + @graph.dependents_of(identifier) unless model_node?(identifier, nodes)
 
       forward = @graph.edge_records(identifier).filter_map do |edge|
+        next if edge[:via].to_s == 'inheritance'
+
         target = edge[:target]
         target if ASSOCIATION_VIAS.include?(edge[:via].to_s) || model_node?(target, nodes)
       end
       associated = @graph.dependents_of(identifier, via: ASSOCIATION_VIA_KEYS).to_set
-      forward + @graph.dependents_of(identifier).select { |dep| associated.include?(dep) || model_node?(dep, nodes) }
+      reverse = @graph.dependents_of(identifier).select do |dep|
+        next true if associated.include?(dep)
+        next false unless model_node?(dep, nodes)
+
+        @graph.edge_records(dep).any? { |edge| edge[:target] == identifier && edge[:via].to_s != 'inheritance' }
+      end
+      forward + reverse
     end
 
     # Assign units with no namespace prefix to their most-connected cluster.

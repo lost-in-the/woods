@@ -434,7 +434,7 @@ Before `2.2.0`, or without `sh`, name the application root (per machine; do not 
 Normally leave `MCP_PROTOCOL_VERSION` unset. The SDK negotiates with legacy clients through `initialize` and supports newer discovery in the same process. Pin only as a temporary workaround for a client known to require one revision; a pin reduces compatibility and is announced on stderr.
 
 Update agent prompts that refer to the old inventory.
-Standard Index launch provides 14 tools.
+Standard Index launch provides 16 tools (14 in 2.1; 2.2 adds `path` and `diagram`).
 See [MCP servers](MCP_SERVERS.md).
 
 Structural reads still work from a read-only index mount, but the `reload` tool does not: its transactional refresh takes the same on-disk writer lock as extraction and embedding, so the MCP process needs write access to the index directory. Without it, `reload` returns a typed degraded error and keeps serving the previous aligned generation rather than swapping in a partial one. Grant write access, or restart the MCP process after publishing. [MCP servers](MCP_SERVERS.md) owns the detail.

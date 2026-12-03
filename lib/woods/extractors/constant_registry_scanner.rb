@@ -14,6 +14,7 @@ module Woods
       HANDLER = /(?:Webhook|Event)Handler\z|(?:\A|::)(?:WebhookHandlers|EventHandlers|(?:Webhooks|Events)::Handlers)::/
       EVENT_NAMESPACE = /(?:\A|::)(?:Webhooks?|Events?)(?:::|\z)/
       NAME = SourceReferences::RuntimeLookup::CONSTANT
+      COLLECTION_MUTATORS = %i[clear delete delete_if keep_if pop reject! replace shift].freeze
 
       # @param source [String] original Ruby source
       # @return [Array<Hash>] JSON-compatible owner hints and candidate constant paths
@@ -66,10 +67,27 @@ module Woods
                                  .group_by(&:name).transform_values do |writes|
           literal_collection(writes.first.value) if writes.one?
         end.compact
+        mutated_constants(node.body).each { |name| @collections.delete(name) }
         return if @collections.empty?
 
         @class_receiver = true
         scan(node.body, {})
+      end
+
+      def mutated_constants(node)
+        mutated = Set.new
+        pending = [node].compact
+        until pending.empty?
+          current = pending.pop
+          next if %i[class_node module_node].include?(current.type) && !current.equal?(node)
+
+          if current.type == :call_node && COLLECTION_MUTATORS.include?(current.name) &&
+             current.receiver&.type == :constant_read_node
+            mutated.add(current.receiver.name)
+          end
+          pending.concat(current.compact_child_nodes)
+        end
+        mutated
       end
 
       def handler?(owner, parent, statements)

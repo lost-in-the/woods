@@ -251,10 +251,10 @@ Resolve the pointer once and pin the manifest during a complete read/copy; never
 select the highest payload directory or treat a missing root graph as no index.
 Confirm the installed release and filesystem support retention locks before
 using the pinning examples; flat layouts need writers stopped for a consistent copy.
-Current source also adds persistent `woods:pin[N]` / `woods:unpin[N]` tasks for
+Woods `2.2.0` adds persistent `woods:pin[N]` / `woods:unpin[N]` tasks for
 retained generation numbers, with pins listed by `woods:stats`. Check installed
-task availability first (`bin/rails -T woods`); do not assume the installed gem
-contains this unreleased addition. See the [current retention contract](https://github.com/lost-in-the/woods/blob/main/docs/INDEX_LAYOUT.md#persistent-retention-pins).
+task availability first (`bin/rails -T woods`); older versions lack these tasks.
+See the [retention contract](https://github.com/lost-in-the/woods/blob/v2.2.0/docs/INDEX_LAYOUT.md#persistent-retention-pins).
 Persistent pins protect payload retention only; they do not protect temporal
 snapshots or `woods:clean`. Coordinate ownership before releasing a shared pin.
 
@@ -614,8 +614,8 @@ verify `WoodsMap.configuration.index_dir` points at the same published directory
 that `woods:validate` checks, verify remote requests satisfy an explicit policy
 (`authorize`, `basic_auth`, `allowed_cidrs` + `allowed_origins`, or `token`;
 loopback-only returns `403` remotely by design), confirm `bundle info woods` is
-on Woods `2.2` (`>= 2.2.0`, or a 2.2 prerelease/Git checkout) for 2.2 features,
-and see the `woods-map` skill for full engine troubleshooting.
+`>= 2.2.0` (`< 2.3.0.a` for `woods-map` `0.1.0`), and see the `woods-map` skill
+for full engine troubleshooting.
 
 ## Report
 

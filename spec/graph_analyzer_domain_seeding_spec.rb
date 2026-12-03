@@ -170,6 +170,16 @@ RSpec.describe Woods::GraphAnalyzer, 'top-level domain seeding' do
     end
   end
 
+  it 'does not collapse unrelated concrete models inheriting ApplicationRecord into one domain' do
+    register('ApplicationRecord', type: :model)
+    %w[Invoice Shipment Ticket].each do |name|
+      register(name, type: :model, dependencies: [['ApplicationRecord', :inheritance]])
+    end
+
+    clusters = analyzer.domain_clusters(min_size: 2)
+    expect(clusters.map { |cluster| cluster[:name] }).not_to include('ApplicationRecord')
+  end
+
   it 'seeds nothing from units the type filter excludes' do
     register_mixed_app
 

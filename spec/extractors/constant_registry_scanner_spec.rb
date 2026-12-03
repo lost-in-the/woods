@@ -126,4 +126,14 @@ RSpec.describe Woods::Extractors::ConstantRegistryScanner do
       { 'owner' => owner, 'role' => 'handler' }
     end)
   end
+
+  it 'does not emit constant_registry candidates from a literal collection cleared in the owner body' do
+    expect(candidates(<<~RUBY)).to be_empty
+      TYPES = %w[Stripe PayPal]
+      TYPES.clear
+      def self.load_all
+        TYPES.each { |name| Object.const_get(name) }
+      end
+    RUBY
+  end
 end

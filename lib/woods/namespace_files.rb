@@ -75,8 +75,19 @@ module Woods
       globs.flat_map { |glob| Dir.glob(glob, File::FNM_EXTGLOB, base: @root) }.uniq.sort.select do |relative|
         relative.end_with?('.rb') &&
           PathDispatcher::UNSWEPT_PREFIXES.none? { |prefix| relative.start_with?(prefix) } &&
-          File.file?(File.join(@root, relative))
+          contained_source_file?(File.join(@root, relative))
       end
+    end
+
+    def contained_source_file?(abs_path)
+      return false if File.lstat(abs_path).symlink?
+      return false unless File.file?(abs_path)
+
+      root_real = @root_real ||= File.realpath(@root)
+      target_real = File.realpath(abs_path)
+      target_real.start_with?("#{root_real}#{File::SEPARATOR}")
+    rescue SystemCallError
+      false
     end
 
     def declared_namespace_only_modules(abs_path)

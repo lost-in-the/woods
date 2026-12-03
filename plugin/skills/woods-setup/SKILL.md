@@ -56,9 +56,9 @@ This skill describes the Woods 2.x line; the authoritative minimum version lives
 ## Install and inspect
 
 Choose the published version using the canonical
-[installation guide](https://github.com/lost-in-the/woods/blob/v2.1.0/docs/GETTING_STARTED.md#1-install-the-gem)
-and confirm the selected version on RubyGems. For the 2.1 line, use
-`gem "woods", "~> 2.1"` in the development group. Older releases and prereleases
+[installation guide](https://github.com/lost-in-the/woods/blob/v2.2.0/docs/GETTING_STARTED.md#1-install-the-gem)
+and confirm the selected version on RubyGems. For the 2.2 line, use
+`gem "woods", "~> 2.2"` in the development group. Older releases and prereleases
 need their matching tag docs; a stable constraint does not select prereleases.
 Verify installed capabilities: installing this plugin does not update the gem.
 Then run:
@@ -110,8 +110,8 @@ settings before booting (see `woods-console-disable`).
 
 After `woods:extract` and `woods:validate` succeed, offer the companion
 `woods-map` Rails Engine when the user wants a visual browser UI over the
-published index (`gem "woods-map", "~> 0.1", group: :development` once
-released, guarded by `if defined?(WoodsMap::Engine) && (Rails.env.development? || ENV["WOODS_MAP"] == "1")`
+published index (`gem "woods-map", "~> 0.1", group: :development`, guarded by
+`if defined?(WoodsMap::Engine) && (Rails.env.development? || ENV["WOODS_MAP"] == "1")`
 in `config/routes.rb`). Keep remote access fail-closed beyond loopback and
 follow the `woods-map` skill for remote auth, guarded initializers,
 reverse-proxy origins, and the optional RubyLLM Guide.

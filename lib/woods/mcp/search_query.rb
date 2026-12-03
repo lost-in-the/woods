@@ -58,7 +58,8 @@ module Woods
         return [rank_identifier(identifier, in_degree), 'identifier'] if pattern.match?(identifier)
         return nil unless tokenized?
 
-        return [[3, -in_degree, identifier.length, 0], 'identifier'] if tokens_match_identifier?(identifier)
+        return [[3, -in_degree, identifier.length, 0], 'identifier'] if segment_tokens_match_identifier?(identifier)
+        return [[4, -in_degree, identifier.length, 0], 'identifier'] if tokens_match_identifier?(identifier)
 
         return nil unless file_path && !file_path.empty? && matches_path?(identifier, file_path)
 
@@ -97,7 +98,7 @@ module Woods
           return [2, -in_degree, form.length, index]
         end
 
-        tier = tokenized? && tokens_match_identifier?(identifier) ? 3 : 4
+        tier = tokenized? && segment_tokens_match_identifier?(identifier) ? 3 : 4
         [tier, -in_degree, id.length, 0]
       end
 
@@ -123,6 +124,11 @@ module Woods
           normalized.sub(/\A[a-z_]+:(?!:)/, ''),
           *normalized.split('/').reject(&:empty?)
         ].compact.uniq
+      end
+
+      def segment_tokens_match_identifier?(identifier)
+        segments = self.class.tokenize_segments(identifier)
+        @tokens.all? { |token| segments.any? { |segment| segment.start_with?(token) } }
       end
 
       def tokens_match_identifier?(identifier)
