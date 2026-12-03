@@ -20,7 +20,7 @@ module Woods
     # Runtime lookup is repeated every run: source text alone cannot fingerprint
     # changed ancestors, aliases or lexical shadows in a reloaded application.
     class Pass # rubocop:disable Metrics/ClassLength -- keep ownership, policy and edge merging together
-      Result = Struct.new(:dependencies, :references, :cache, :paths, keyword_init: true)
+      Result = Struct.new(:dependencies, :references, :dispatch, :cache, :paths, keyword_init: true)
 
       # @param root [String, Pathname] application root
       # @param session [SourceInputs::Session] original source capture
@@ -71,6 +71,7 @@ module Woods
       def build_result
         dependencies = {}
         references = {}
+        @dispatch = {}
         owners = @units.filter_map do |unit|
           key = [unit['type'], unit['identifier']]
           path = @inputs.relative(unit['file_path'])
@@ -82,15 +83,44 @@ module Woods
         end
         owners.sort_by! { |owner| [owner['type'], owner['identifier']] }
         cache = { 'version' => Cache::VERSION, 'callers' => @policy.to_h, 'files' => @files, 'owners' => owners }
-        Result.new(dependencies: dependencies, references: references, cache: cache, paths: @files.keys)
+        Result.new(dependencies: dependencies, references: references, dispatch: @dispatch,
+                   cache: cache, paths: @files.keys)
       end
 
       def resolved_caller(unit, key)
         base = original_dependencies(unit, key)
         occurrences = resolved_occurrences(unit)
-        edges = occurrences.filter_map(&:first).uniq.sort_by { |edge| edge.values_at('type', 'target', 'via') }
+        candidates = occurrences.filter_map(&:first) + registry_edges(unit, key)
+        edges = candidates.uniq.sort_by { |edge| edge.values_at('type', 'target', 'via') }
         additions = edges.reject { |edge| pair_present?(base, edge) }
         [base + additions, additions, occurrences.map(&:last)]
+      end
+
+      # Re-resolve retained names against this generation. A registry lookup
+      # can name an implementation without a literal source span for its name.
+      def registry_edges(unit, key)
+        roles = []
+        edges = reference_paths(unit).flat_map do |path|
+          own = dispatch_records(unit, path)
+          roles.concat(own.map { |record| record['role'] })
+          own.filter_map { |record| registry_edge(unit, record, path) if record['name'] }
+        end
+        @dispatch[key] = { 'roles' => roles.uniq.sort } unless roles.empty?
+        edges
+      end
+
+      def dispatch_records(unit, path)
+        records = @files.dig(path, 'analysis', 'dispatch')
+        return [] unless records && @registry.owner?(unit['identifier'], file_path: path)
+
+        records.select { |record| record['owner'] == unit['identifier'] }
+      end
+
+      def registry_edge(unit, record, path)
+        result = @registry.registry_member(record, file_path: path)
+        return unless result && @policy.permits?(unit['type'], result['type'])
+
+        { 'type' => result.fetch('type'), 'target' => result.fetch('target'), 'via' => 'constant_registry' }
       end
 
       def owner_record(unit, path, additions)

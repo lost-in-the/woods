@@ -621,6 +621,47 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       Object.send(:remove_const, :ReferenceGraphTarget) if Object.const_defined?(:ReferenceGraphTarget, false)
     end
 
+    it 'indexes registry implementations and retains handler hints after the last caller disappears' do
+      caller_path = write_file('app/services/widget_registry.rb', <<~RUBY)
+        class WidgetRegistry
+          ITEMS = %i[widget_event_handler unknown_handler string]
+          def self.implementations
+            ITEMS.map { |key| key.to_s.camelize.safe_constantize }
+          end
+        end
+      RUBY
+      target_path = write_file('app/models/widget_event_handler.rb', <<~RUBY)
+        class WidgetEventHandler
+          def call(event)
+            event
+          end
+        end
+      RUBY
+      [caller_path, target_path].each { |path| load app_path(path) }
+      index = full_extraction
+      require 'woods/mcp/index_reader'
+      reader = Woods::MCP::IndexReader.new(index)
+      caller = reader.find_unit('WidgetRegistry', type: 'service')
+      expect(caller.fetch('dependencies').select { |edge| edge['via'] == 'constant_registry' }).to eq(
+        [{ 'type' => 'poro', 'target' => 'WidgetEventHandler', 'via' => 'constant_registry' }]
+      )
+      expect(caller.dig('metadata', 'dynamic_dispatch', 'roles')).to eq(['registry'])
+      reverse = -> { read_json(index, 'dependency_graph.json').fetch('reverse').fetch('WidgetEventHandler', []) }
+      expect(reverse.call).to include('WidgetRegistry')
+
+      File.unlink(app_path(caller_path))
+      Object.send(:remove_const, :WidgetRegistry)
+      Woods::Extractor.new(output_dir: index).extract_changed([caller_path])
+      expect(reverse.call).to be_empty
+      expect(reader.find_unit('WidgetEventHandler', type: 'poro').dig('metadata', 'dynamic_dispatch', 'roles'))
+        .to eq(['handler'])
+      expect(differences(index, full_extraction)).to be_empty
+    ensure
+      %i[WidgetRegistry WidgetEventHandler].each do |name|
+        Object.send(:remove_const, name) if Object.const_defined?(name, false)
+      end
+    end
+
     it 'reports every unit that calls a service object as its dependent, before and after a caller stops' do
       sources = {
         'app/services/gadget_pricer.rb' => "class GadgetPricer\n  def self.call(gadget)\n    gadget\n  end\nend\n",
@@ -721,7 +762,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       end
     end
 
-    it 'requires a full rebuild of format 8 before either public incremental writer can advance' do
+    it 'requires a full rebuild of format 9 before either public incremental writer can advance' do
       caller_path = write_file('app/models/reference_upgrade_caller.rb', <<~RUBY)
         class ReferenceUpgradeCaller
           def call
@@ -735,8 +776,8 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       token = generation.current.token
       cache_path = generation.payload_dir.join('source_references.json')
       cache = read_json(index, 'source_references.json')
-      expect(cache.fetch('version')).to eq(9)
-      cache['version'] = 8
+      expect(cache.fetch('version')).to eq(10)
+      cache['version'] = 9
       File.binwrite(cache_path, JSON.generate(cache))
       previous_cache = File.binread(cache_path)
       previous_units = unit_snapshot(index)
@@ -750,7 +791,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       end
 
       Woods::Extractor.new(output_dir: index).extract_all
-      expect(read_json(index, 'source_references.json').fetch('version')).to eq(9)
+      expect(read_json(index, 'source_references.json').fetch('version')).to eq(10)
       Woods::Extractor.new(output_dir: index).extract_changed([caller_path])
       expect(differences(index, full_extraction)).to be_empty
     ensure

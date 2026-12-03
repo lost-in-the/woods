@@ -1190,7 +1190,7 @@ the same way.
 |---|---|
 | `reflected` | Rails, or the runtime it booted, reported the relationship: an association from reflection, a route in the route table, a loaded class's `superclass`, a foreign key from the schema. No source text was read to find the target. |
 | `verified` | Woods read source text and resolved what it names against live runtime tables: a constant the reference pass resolved, a `_path` helper found in `named_routes`, a rendered component constant, a table name found in the live schema. |
-| `static` | A source-text match nothing checked against the runtime: a naming pattern such as `FooJob.perform_later`, a name inferred from a class or file name, a declaration parsed from a file, a name resolved only against files on disk. |
+| `static` | A relationship inferred from source, such as a job enqueue, a file naming convention, a declaration or a literal registry's possible dispatch to an indexed implementation. |
 | `unknown` | This build has no classification for the pair. An unlisted pair, an unlabelled edge and an unknown unit type are `unknown`, never a default class. |
 
 None of the classes means the code path executes.
@@ -1241,36 +1241,36 @@ the booted extraction spec fails on an extracted pair the catalog does not list)
 <!-- edge-evidence-catalog:start -->
 | Source type | `reflected` | `verified` | `static` |
 |---|---|---|---|
-| `action_cable_channel` | `inheritance` | `extend`, `include` | `code_reference`*, `job_enqueue`, `reads_config`, `service_call` |
+| `action_cable_channel` | `inheritance` | `extend`, `include` | `code_reference`*, `constant_registry`, `job_enqueue`, `reads_config`, `service_call` |
 | `caching` |  |  | `code_reference`, `job_enqueue`, `reads_config`, `service_call` |
-| `component` | `inheritance` | `code_reference`, `extend`, `form_action`, `helper_method`, `link_to`, `render`, `slot` | `alpine_data`, `call`, `custom_element`, `data_dependency`, `helper_call`*, `include`*, `reads_config`, `stimulus_controller` |
-| `concern` |  |  | `code_reference`*, `extend`*, `include`*, `job_enqueue`, `reads_config`, `service_call` |
+| `component` | `inheritance` | `code_reference`, `extend`, `form_action`, `helper_method`, `link_to`, `render`, `slot` | `alpine_data`, `call`, `constant_registry`, `custom_element`, `data_dependency`, `helper_call`*, `include`*, `reads_config`, `stimulus_controller` |
+| `concern` |  |  | `code_reference`*, `constant_registry`, `extend`*, `include`*, `job_enqueue`, `reads_config`, `service_call` |
 | `configuration` | `behavioral_profile` |  | `code_reference`, `configuration`, `job_enqueue`, `reads_config`, `service_call` |
-| `controller` | `action_source`, `inheritance` | `extend`, `helper_method`, `include`*, `redirect_to`, `render` | `code_reference`*, `helper_call`*, `job_enqueue`, `reads_config`, `service_call` |
+| `controller` | `action_source`, `inheritance` | `extend`, `helper_method`, `include`*, `redirect_to`, `render` | `code_reference`*, `constant_registry`, `helper_call`*, `job_enqueue`, `reads_config`, `service_call` |
 | `database_table` | `foreign_key` |  |  |
 | `database_view` |  | `table_name`, `view_source` |  |
-| `decorator` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `decoration`, `job_enqueue`, `reads_config`, `service_call` |
+| `decorator` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `decoration`, `job_enqueue`, `reads_config`, `service_call` |
 | `doc` |  |  | `doc_link`, `documents` |
 | `engine` | `engine_route` |  |  |
 | `event` |  |  | `published_by`, `subscribed_by` |
 | `external_consumer` |  |  | `reads_table`, `writes_table` |
 | `factory` |  |  | `factory_association`, `factory_for`, `factory_parent` |
-| `graphql_mutation` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
+| `graphql_mutation` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
 | `graphql_operation` |  | `root_field`, `type_reference` | `fragment_spread` |
-| `graphql_query` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
-| `graphql_resolver` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
-| `graphql_type` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
-| `job` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `external_call`, `job_enqueue`, `reads_config`, `service_call` |
+| `graphql_query` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
+| `graphql_resolver` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
+| `graphql_type` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
+| `job` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `external_call`, `job_enqueue`, `reads_config`, `service_call` |
 | `js_module` |  |  | `import` |
-| `lib` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `job_enqueue`, `reads_config`, `service_call` |
-| `mailer` | `inheritance` | `extend`, `form_action`, `helper_method`, `include`, `link_to` | `code_reference`*, `helper_call`*, `reads_config`, `service_call` |
-| `manager` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `delegation`, `job_enqueue`, `reads_config`, `service_call` |
+| `lib` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `job_enqueue`, `reads_config`, `service_call` |
+| `mailer` | `inheritance` | `extend`, `form_action`, `helper_method`, `include`, `link_to` | `code_reference`*, `constant_registry`, `helper_call`*, `reads_config`, `service_call` |
+| `manager` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `delegation`, `job_enqueue`, `reads_config`, `service_call` |
 | `migration` |  | `migrates`, `reference`, `table_name` | `code_reference`, `job_enqueue`, `reads_config`, `service_call` |
-| `model` | `belongs_to`, `has_and_belongs_to_many`, `has_many`, `has_one`, `inheritance`, `table`, `through_chain` | `extend`*, `include`* | `code_reference`*, `job_enqueue`, `polymorphic_interface`, `reads_config`, `service_call` |
+| `model` | `belongs_to`, `has_and_belongs_to_many`, `has_many`, `has_one`, `inheritance`, `table`, `through_chain` | `extend`*, `include`* | `code_reference`*, `constant_registry`, `job_enqueue`, `polymorphic_interface`, `reads_config`, `service_call` |
 | `package` |  |  | `package_dependency` |
-| `policy` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `job_enqueue`, `policy_evaluation`, `reads_config`, `service_call` |
-| `poro` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `job_enqueue`, `reads_config`, `service_call` |
-| `pundit_policy` |  | `extend`, `include`, `inheritance`* | `authorization`, `code_reference`*, `reads_config`, `service_call` |
+| `policy` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `job_enqueue`, `policy_evaluation`, `reads_config`, `service_call` |
+| `poro` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `job_enqueue`, `reads_config`, `service_call` |
+| `pundit_policy` |  | `extend`, `include`, `inheritance`* | `authorization`, `code_reference`*, `constant_registry`, `reads_config`, `service_call` |
 | `rake_task` |  |  | `code_reference`, `job_enqueue`, `method_call`, `reads_config`, `service_call`, `task_dependency`*, `task_invoke` |
 | `route` | `drawn_in`, `mount`, `route_dispatch` |  |  |
 | `route_file` |  |  | `draw` |
@@ -1279,13 +1279,13 @@ the booted extraction spec fails on an extracted pair the catalog does not list)
 | `ruby_method` |  |  | `method_call` |
 | `ruby_module` |  |  | `definition_of`, `extend`, `include`, `inheritance` |
 | `scheduled_job` |  |  | `scheduled` |
-| `serializer` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `reads_config`, `serialization`, `service_call` |
-| `service` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `external_call`, `job_enqueue`, `reads_config`, `service_call` |
+| `serializer` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `reads_config`, `serialization`, `service_call` |
+| `service` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `external_call`, `job_enqueue`, `reads_config`, `service_call` |
 | `state_machine` |  |  | `job_enqueue`, `service_call`, `state_machine`, `state_machine_callback` |
 | `test_mapping` |  | `exercises_route` | `behaves_like`, `includes_context`, `includes_helper`, `test_coverage`, `uses_matcher` |
 | `test_support` |  |  | `behaves_like`, `includes_context`, `includes_helper`, `uses_matcher` |
-| `validator` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `reads_config`, `service_call`, `validation` |
-| `view_component` | `inheritance` | `code_reference`, `extend`, `form_action`, `helper_method`, `link_to`, `render`, `slot` | `alpine_data`, `custom_element`, `data_dependency`, `helper_call`*, `include`*, `reads_config`, `stimulus_controller` |
+| `validator` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `reads_config`, `service_call`, `validation` |
+| `view_component` | `inheritance` | `code_reference`, `extend`, `form_action`, `helper_method`, `link_to`, `render`, `slot` | `alpine_data`, `constant_registry`, `custom_element`, `data_dependency`, `helper_call`*, `include`*, `reads_config`, `stimulus_controller` |
 | `view_template` |  | `form_action`, `helper_method`, `link_to`, `view_render` | `alpine_data`, `custom_element`, `helper_call`*, `render`*, `stimulus_controller` |
 <!-- edge-evidence-catalog:end -->
 

@@ -53,6 +53,22 @@ module Woods
         target_result(target, owner: reference['owner'], spelling: spelling)
       end
 
+      # A derived registry name needs its own indexed implementation. A value
+      # read through a class or a same-named constant inherited from elsewhere
+      # cannot stand in for that member (const_get may disable inheritance).
+      #
+      # @param record [Hash] a registry candidate with lexical nesting
+      # @param file_path [String] the registry declaration's source
+      # @return [Hash, nil] resolved typed member
+      def registry_member(record, file_path:)
+        result = explain(record, file_path: file_path)
+        return unless result['status'] == 'resolved' && !result['spelling']
+
+        names = lexical_names(record)
+        target = result['target']
+        result if names.include?(target) || names.include?("Object::#{target}")
+      end
+
       # Unresolved reasons whose source evidence still names a candidate: the
       # runtime lookup did not contradict a lexical reading of the spelling.
       # A runtime target outside the index, an unverifiable owner or a

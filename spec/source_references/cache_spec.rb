@@ -74,10 +74,21 @@ RSpec.describe Woods::SourceReferences::Cache do
     expect(described_class.read(path)).to eq(data)
   end
 
-  it 'requires format 9 and refuses format 8 so unchanged callers gain mixin edge labels after a full rebuild' do
-    expect(described_class::VERSION).to eq(9)
-    write_json(data.merge('version' => 8))
+  it 'requires format 10 so rebuilt callers gain registry candidates' do
+    expect(described_class::VERSION).to eq(10)
+    write_json(data.merge('version' => 9))
     expect { described_class.read(path) }.to raise_error(described_class::Invalid, /unsupported version/)
+  end
+
+  it 'round trips registry evidence and rejects dispatch candidates with mismatched ownership' do
+    record = { 'owner' => 'Caller', 'role' => 'registry', 'name' => '::TokenCodec', 'nesting' => ['Caller'] }
+    analysis['dispatch'] = [record]
+    data['owners'].first['added'].first['via'] = 'constant_registry'
+    described_class.write(path, data)
+    expect(described_class.read(path)).to eq(data)
+
+    record['nesting'] = ['Other']
+    expect { described_class.write(path, data) }.to raise_error(described_class::Invalid, /registry owner/)
   end
 
   it 'round trips declaration macros and rejects a macro outside the declaration set' do

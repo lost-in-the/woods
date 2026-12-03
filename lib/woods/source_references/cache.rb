@@ -46,9 +46,9 @@ module Woods
       # Analysis record groups and the validator of each record.
       CHECKS = { 'declarations' => :declaration!, 'references' => :reference!, 'skipped' => :skipped!,
                  'macros' => :macro! }.freeze
-      VERSION = 9
-      # Edge labels the pass adds: a verified constant read, or a mixin of one (#959).
-      PASS_VIAS = %w[code_reference include extend].freeze
+      VERSION = 10
+      # Edge labels owned and reconciled by the reference pass.
+      PASS_VIAS = %w[code_reference include extend constant_registry].freeze
       MAX_BYTES = 64 * 1024 * 1024
       MAX_FILES = 100_000
       MAX_OWNERS = 200_000
@@ -146,13 +146,27 @@ module Woods
         end
 
         def analysis!(analysis)
-          shape!(analysis, %w[declarations references skipped macros parse_error])
+          shape!(analysis, %w[declarations references skipped macros parse_error], %w[dispatch])
           groups = CHECKS.keys.to_h { |key| [key, records!(analysis[key])] }
-          total = groups.values.sum(&:size)
+          dispatch = records!(analysis.fetch('dispatch', []))
+          dispatch.each { |record| dispatch!(record) }
+          total = groups.values.sum(&:size) + dispatch.size
           require!(total <= MAX_RECORDS, 'candidate record limit exceeded')
           groups.each { |key, records| records.each { |record| send(CHECKS.fetch(key), record) } }
           parse_error!(analysis['parse_error'], total)
           total
+        end
+
+        def dispatch!(record)
+          shape!(record, %w[owner role], %w[name nesting])
+          constant!(record['owner'])
+          require!(%w[handler registry].include?(record['role']), 'invalid dispatch role')
+          return unless record.key?('name') || record.key?('nesting')
+
+          require!(record['role'] == 'registry', 'invalid registry candidate')
+          constant!(record['name'], rooted: true)
+          nesting!(record['nesting'])
+          require!(record['nesting'].first == record['owner'], 'invalid registry owner')
         end
 
         def declaration!(record)

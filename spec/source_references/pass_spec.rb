@@ -53,6 +53,39 @@ RSpec.describe Woods::SourceReferences::Pass do
     expect(result.cache['files'].keys).to match_array(sources.keys)
   end
 
+  it 'never dispatches through application methods or autoloads a registry member' do
+    sources['app/models/ref_caller.rb'] = <<~RUBY
+      class RefCaller
+        ITEMS = %i[target external pending unknown]
+        def self.implementations
+          ITEMS.map { |item| const_get(item.to_s.camelize, false) }
+        end
+      end
+    RUBY
+    sources['app/models/ref_target.rb'] = 'class RefCaller::Target; end'
+    units.last['identifier'] = 'RefCaller::Target'
+    stub_const('RefCaller::Target', Class.new)
+    stub_const('RefCaller::External', Class.new)
+    RefCaller.autoload(:Pending, '/must-not-load-wds-262')
+    %i[const_get const_missing implementations].each do |name|
+      RefCaller.define_singleton_method(name) { |*| raise "executed #{name}" }
+    end
+
+    result = run_pass
+    expect(result.dependencies.fetch(%w[poro RefCaller])).to eq(
+      [{ 'type' => 'poro', 'target' => 'RefCaller::Target', 'via' => 'constant_registry' }]
+    )
+    expect(RefCaller.autoload?(:Pending)).to eq('/must-not-load-wds-262')
+  end
+
+  it 'publishes a hint for an event handler with zero static callers' do
+    sources['app/models/ref_target.rb'] = 'class RefTarget < WebhookHandler; end'
+    sources['app/models/ref_caller.rb'] = 'class RefCaller; end'
+    result = run_pass
+    expect(result.dependencies.values.flatten).to be_empty
+    expect(result.dispatch).to eq(%w[poro RefTarget] => { 'roles' => ['handler'] })
+  end
+
   it 'publishes selector evidence on admitted receivers without verifying method existence or changing edges' do
     sources['app/models/ref_caller.rb'] =
       'class RefCaller; RefTarget.missing; RefTarget.new.execute; consume(RefTarget); RefTarget; Missing.call; end'

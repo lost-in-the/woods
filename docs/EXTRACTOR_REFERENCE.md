@@ -70,12 +70,21 @@ A pending library autoload can supply a target only when its exact registered
 constant and absolute file path match the captured library declaration. Woods
 does not execute the autoload. Pending namespaces, unverified owner scopes,
 mismatched registration paths and non-library autoload targets remain unresolved.
-Dynamic constant lookup, uncertain aliases, ambiguous typed identities and
+General dynamic constant lookup, uncertain aliases, ambiguous typed identities and
 unsupported scopes remain unresolved. In particular, references inside
 `class << self` are recorded as candidates but currently skipped during resolution;
 ordinary `def self.method` bodies are supported. A source reference does not prove
 execution, and an absent edge does not prove there are no callers. The internal cache retains parsed candidates, their scope, and collector skip
 reasons; it does not establish complete reference coverage.
+
+**Constant registries.** A literal array or hash of symbols or strings can supply class names to `const_get`,
+`constantize` or `safe_constantize`.
+For example, `ITEMS.map { |key| Catalog.const_get(key.to_s.camelize) }` can link the registry to `Catalog::Header`.
+Woods follows literal collections through iteration, hash lookups, simple local assignments and namespace interpolation.
+A `Registry.fetch(key)` or `Registry.resolve(key)` can also supply candidates from a single conventional list like `ITEMS`.
+Only a candidate resolving to an indexed class or module receives a `constant_registry` edge, with static evidence.
+The optional `metadata.dynamic_dispatch.roles` array identifies a `registry` or a potential webhook/event `handler`.
+A handler hint can explain an empty caller list when application code dispatches by name.
 
 Forward edges and reverse relationships publish together. Incremental extraction
 and targeted refresh reconsider cached references when targets appear, disappear

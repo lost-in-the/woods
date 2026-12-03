@@ -24,15 +24,20 @@ module Woods
         records = units.map { |unit| reference_record(unit) }
         result = reference_pass(records, full: true)
         @source_reference_occurrences = result.references
-        units.each do |unit|
-          edges = result.dependencies[[unit.type.to_s, unit.identifier]]
-          next unless edges
-
-          # Full extraction only adds records, so retain each extractor's exact
-          # in-memory representations for its existing specialized relationships.
-          unit.dependencies += internal_reference_edges(edges.drop(unit.dependencies.size))
-        end
+        units.each { |unit| apply_source_references_full(unit, result) }
         write_source_reference_cache(result)
+      end
+
+      def apply_source_references_full(unit, result)
+        identity = [unit.type.to_s, unit.identifier]
+        edges = result.dependencies[identity]
+        return unless edges
+
+        hint = result.dispatch[identity]
+        unit.metadata[:dynamic_dispatch] = hint if hint
+        # Full extraction only adds records, so retain each extractor's exact
+        # in-memory representations for its existing specialized relationships.
+        unit.dependencies += internal_reference_edges(edges.drop(unit.dependencies.size))
       end
 
       # Full extraction builds line maps after the reference pass. Projection
@@ -134,12 +139,9 @@ module Woods
         result.dependencies.each do |identity, edges|
           record = records.fetch(identity)
           next unless record[:path]
+          next unless update_reference_record(record, identity, edges, result, projector)
 
-          data = record.fetch(:data)
-          references = projector.call(data, result.references.fetch(identity))
-          next if source_reference_unchanged?(data, edges, references)
-
-          rewrite_source_references(record, edges, references, affected_types)
+          rewrite_source_reference_edges(record, edges, affected_types)
           touched.add(identity.last)
         end
         write_source_reference_cache(result)
@@ -170,8 +172,21 @@ module Woods
         end.to_set
       end
 
-      def source_reference_unchanged?(data, edges, references)
-        data.fetch('dependencies', []) == edges && data.dig('metadata', 'references') == references
+      def update_reference_record(record, identity, edges, result, projector)
+        data = record.fetch(:data)
+        metadata = (data['metadata'] ||= {})
+        references = projector.call(data, result.references.fetch(identity))
+        hint = result.dispatch[identity]
+        return if data.fetch('dependencies', []) == edges && metadata['references'] == references &&
+                  metadata['dynamic_dispatch'] == hint
+
+        metadata['references'] = references
+        if hint
+          metadata['dynamic_dispatch'] = hint
+        else
+          metadata.delete('dynamic_dispatch')
+        end
+        true
       end
 
       # A retained unit ({Extractor#retain_unit}) is fresh to the pass, which
@@ -225,12 +240,6 @@ module Woods
 
       def source_reference_policy
         CallerPolicy.new(Woods.configuration.source_reference_callers)
-      end
-
-      def rewrite_source_references(record, edges, references, affected_types)
-        data = record.fetch(:data)
-        (data['metadata'] ||= {})['references'] = references
-        rewrite_source_reference_edges(record, edges, affected_types)
       end
 
       # Shared with documentation: preserve metadata unless the owning pass changed it.

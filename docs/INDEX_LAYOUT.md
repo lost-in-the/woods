@@ -271,8 +271,8 @@ receiverless call that mixed it in:
 - Like `method`, it records syntax. It does not prove that the module exists at
   runtime or that the call ran.
 
-The generation-local internal reference cache is format 9 for this writer; Woods 2.1 wrote format 3.
-An incremental write or targeted refresh refuses format 8 and earlier and asks for one full `woods:extract`
+The generation-local internal reference cache is format 10 for this writer; Woods 2.1 wrote format 3.
+An incremental write or targeted refresh refuses format 9 and earlier and asks for one full `woods:extract`
 when the index holds a model, controller, service or other class-based unit whose Ruby file is under `app/` or `lib/`.
 An index without such a unit runs on with an empty cache baseline.
 Readers may continue to serve their original generation throughout a refused
