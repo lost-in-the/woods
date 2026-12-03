@@ -117,7 +117,7 @@ module Woods
       def summary
         @summary ||= begin
           path = @index_dir.join('SUMMARY.md')
-          path.file? ? path.read : nil
+          path.exist? || path.symlink? ? read_contained_file(path) : nil
         end
       end
 
@@ -488,6 +488,7 @@ module Woods
       # @raise [IOError] when the type directory or unit file is a symlink
       def load_unit(type_dir, filename)
         cache_key = "#{type_dir}/#{filename}"
+        checked_index_path(type_dir)
         path = checked_unit_directory(type_dir).join(filename)
         raise IOError, "symlink unit file: #{type_dir}/#{filename}" if path.symlink?
 
@@ -530,19 +531,35 @@ module Woods
       # Read a regular file without following a link swapped in after the
       # caller's symlink check.
       def read_contained_file(path)
-        File.open(path.to_s, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+        assert_contained_parent!(path)
+        flags = File::RDONLY | File::NONBLOCK
+        flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
+        File.open(path.to_s, flags) do |file|
           raise IOError, "non-regular index file: #{path}" unless file.stat.file?
 
-          file.read.force_encoding(Encoding::UTF_8)
+          file.binmode.read.force_encoding(Encoding::UTF_8)
         end
       rescue Errno::ELOOP
-        raise IOError, "symlink unit file: #{path}"
+        raise IOError, "symlink index artifact: #{path}"
+      end
+
+      def assert_contained_parent!(path)
+        root_real = File.realpath(@index_dir.to_s)
+        parent = File.dirname(path.to_s)
+        raise IOError, "symlink index directory: #{parent}" if File.lstat(parent).symlink?
+
+        parent_real = File.realpath(parent)
+        return if parent_real == root_real || parent_real.start_with?("#{root_real}#{File::SEPARATOR}")
+
+        raise IOError, "index artifact outside root: #{path}"
+      rescue Errno::ENOENT
+        nil
       end
 
       # Parse a JSON file relative to the index directory.
       def parse_json(filename)
         path = @index_dir.join(filename)
-        JSON.parse(path.read)
+        JSON.parse(read_contained_file(path))
       end
 
       # BFS traversal in either direction.

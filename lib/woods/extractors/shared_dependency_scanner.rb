@@ -4,6 +4,8 @@ require 'set'
 require_relative '../model_name_cache'
 require_relative 'route_helper_resolver'
 
+require_relative 'form_action_scan'
+
 module Woods
   module Extractors
     # Common dependency scanning patterns shared across extractors.
@@ -262,6 +264,8 @@ module Woods
         deps
       end
 
+      FORM_ACTION_STOP = /%/
+
       # Scan source for form_with/form_for calls targeting named route helpers.
       #
       # Gated by +Woods.configuration.extract_navigation_edges+.
@@ -274,7 +278,7 @@ module Woods
 
         seen = Set.new
         deps = []
-        source.scan(FORM_ACTION_HELPER).each do |_, route_name, suffix|
+        FormActionScan.route_helpers(source, stop: FORM_ACTION_STOP).each do |route_name, suffix|
           resolved = resolve_route_helper("#{route_name}_#{suffix}")
           next unless resolved
 

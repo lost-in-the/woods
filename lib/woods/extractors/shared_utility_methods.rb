@@ -45,9 +45,19 @@ module Woods
         resolved = File.realpath(path.to_s)
         return unless resolved.start_with?(root)
 
-        File.open(resolved, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
-          file.read if file.stat.file?
+        parent = File.dirname(resolved)
+        return if File.lstat(parent).symlink? || !File.realpath(parent).start_with?(root.delete_suffix(File::SEPARATOR))
+
+        flags = File::RDONLY | File::NONBLOCK
+        flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
+        File.open(resolved, flags) do |file|
+          next unless file.stat.file?
+          next unless File.realpath(resolved).start_with?(root)
+
+          file.read
         end
+      rescue SystemCallError
+        nil
       end
 
       # Check whether a path points to application source (under app_root, but
