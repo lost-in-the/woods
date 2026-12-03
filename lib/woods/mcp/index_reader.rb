@@ -970,9 +970,14 @@ module Woods
 
           # Intentionally outlives this method; the last overlapping pin
           # closes it in #release_payload_retention_pin.
-          file = File.open( # rubocop:disable Style/FileOpen
-            expected_dir.join('manifest.json').to_s, File::RDONLY
-          )
+          manifest_path = expected_dir.join('manifest.json').to_s
+          flags = File::RDONLY | File::NONBLOCK
+          flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
+          file = File.open(manifest_path, flags) # rubocop:disable Style/FileOpen
+          unless file.stat.file?
+            file.close
+            raise IOError, "non-regular index artifact: #{manifest_path}"
+          end
           file.flock(File::LOCK_SH)
           marker = published_marker
           resolved = resolve_payload_dir(marker)
@@ -985,6 +990,9 @@ module Woods
           file.flock(File::LOCK_UN)
           file.close
           load_generation(marker) unless marker.number.zero?
+        rescue Errno::ELOOP
+          file&.close unless file&.closed?
+          raise IOError, "symlink index artifact: #{expected_dir.join('manifest.json')}"
         rescue Woods::Generation::InvalidMarker
           file&.close unless file&.closed?
           raise

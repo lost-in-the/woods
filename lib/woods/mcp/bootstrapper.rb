@@ -831,7 +831,7 @@ module Woods
 
         generation = Woods::Generation.new(output_dir: artifact.output_dir)
         graph_json = generation.payload_dir(marker || generation.current).join('dependency_graph.json')
-        return nil unless graph_json.exist?
+        return nil unless graph_json.exist? || graph_json.symlink?
 
         require_relative '../dependency_graph'
         require_relative '../storage/graph_store'

@@ -96,6 +96,7 @@ RSpec.describe 'Index and source containment' do
     end
 
     it 'refuses symlinked precomputed flows in MCP Server' do
+      require 'woods/flow_document'
       require 'woods/mcp/server'
       Dir.mktmpdir do |outside|
         flows_dir = @root.join('flows')
@@ -108,6 +109,20 @@ RSpec.describe 'Index and source containment' do
           Woods::MCP::Server.send(:load_precomputed_flow, @root.to_s, 'PostsController#create')
         end.to raise_error(IOError, /symlink index artifact/)
       end
+    end
+
+    it 'refuses a FIFO at payload manifest.json during retention pin without blocking' do
+      payload_dir = @root.join('payloads', 'gen-1')
+      payload_dir.mkpath
+      payload_dir.join('manifest.json').write('{}')
+      Woods::Generation.new(output_dir: @root).bump!(reason: 'full', payload: 'payloads/gen-1')
+
+      reader = Woods::MCP::IndexReader.new(@root)
+      expect(reader.manifest).to eq({})
+      payload_dir.join('manifest.json').delete
+      File.mkfifo(payload_dir.join('manifest.json').to_s)
+
+      expect { reader.with_pinned_generation { reader.manifest } }.to raise_error(IOError, /non-regular/)
     end
   end
 

@@ -74,15 +74,9 @@ module Woods
     #
     # @return [Pathname, nil]
     def latest_dump_path
-      return nil unless latest_pointer_path.exist?
+      return nil unless latest_pointer_path.exist? || latest_pointer_path.symlink?
 
-      # AtomicFile.read, never a bare Pathname#read (H1): the pointer sits on
-      # the load_or_empty path of both snapshotters, and a bare read tags its
-      # content with Encoding.default_external. The pointer content is
-      # generated (a strftime dirname), so ASCII by construction — the guard
-      # keeps the pattern out of the artifact-read surface rather than fixing
-      # an observed failure.
-      dirname = Woods::AtomicFile.read(latest_pointer_path).strip
+      dirname = Woods::AtomicFile.read_contained(latest_pointer_path, root: @root).strip
       return nil if dirname.empty?
 
       dir = dumps_root.join(dirname)
@@ -121,12 +115,14 @@ module Woods
       dump_dir = latest_dump_path
       if dump_dir
         embedded = dump_config_path(dump_dir)
-        return JSON.parse(embedded.read(encoding: Encoding::UTF_8)) if embedded.exist?
+        if embedded.exist? || embedded.symlink?
+          return JSON.parse(Woods::AtomicFile.read_contained(embedded, root: @root))
+        end
       end
 
-      return nil unless config_path.exist?
+      return nil unless config_path.exist? || config_path.symlink?
 
-      JSON.parse(config_path.read(encoding: Encoding::UTF_8))
+      JSON.parse(Woods::AtomicFile.read_contained(config_path, root: @root))
     end
 
     # Creates a new timestamped dump directory and returns its path.
