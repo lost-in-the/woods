@@ -273,7 +273,7 @@ module Woods
       #   extractor rejects this class
       def family_type(family, parent)
         case family
-        when :models then :model unless abstract_model?(parent) || habtm_join_model?(parent)
+        when :models then :model unless habtm_join_model?(parent)
         when :view_components then :view_component unless preview?(parent)
         when :graphql then graphql_type(parent)
         else FAMILY_TYPES[family]
@@ -290,13 +290,6 @@ module Woods
         return :poro if keys.empty? && PathDispatcher.poro_path?(relative)
 
         :poro if (keys - FALLBACK_KEYS).empty? && PathDispatcher.fallback_candidate?(relative)
-      end
-
-      # Guarded as ModelExtractor#abstract_class? is: a class that raises is kept.
-      def abstract_model?(parent)
-        parent.respond_to?(:abstract_class?) && parent.abstract_class?
-      rescue StandardError
-        false
       end
 
       def habtm_join_model?(parent)

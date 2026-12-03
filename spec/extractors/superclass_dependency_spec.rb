@@ -48,7 +48,7 @@ RSpec.describe Woods::Extractors::SuperclassDependency do
       .to eq(type: :model, target: 'InheritanceFixture::User', via: :inheritance)
   end
 
-  it 'emits nothing for an abstract Active Record base, which the model extractor never publishes' do
+  it 'types an application-owned abstract Active Record base as a model unit' do
     declare('app/models/inheritance_fixture/application_record.rb', <<~RUBY)
       class InheritanceFixture::ApplicationRecord < ActiveRecord::Base
         self.abstract_class = true
@@ -57,7 +57,8 @@ RSpec.describe Woods::Extractors::SuperclassDependency do
     declare('app/models/inheritance_fixture/post.rb',
             "class InheritanceFixture::Post < InheritanceFixture::ApplicationRecord\nend\n")
 
-    expect(resolver.call(InheritanceFixture::Post)).to be_nil
+    expect(resolver.call(InheritanceFixture::Post))
+      .to eq(type: :model, target: 'InheritanceFixture::ApplicationRecord', via: :inheritance)
   end
 
   it 'types a Phlex component parent as a component' do

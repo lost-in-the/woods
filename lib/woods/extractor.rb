@@ -88,6 +88,7 @@ require_relative 'source_references/extraction'
 require_relative 'module_reconciliation'
 require_relative 'poro_reconciliation'
 require_relative 'skipped_files'
+require_relative 'namespace_files'
 require_relative 'source_references/memo_collector'
 require_relative 'doc_references'
 require_relative 'extraction/manifest_facts'
@@ -3444,6 +3445,8 @@ module Woods
       # so it is not copied.
       pagerank = @dependency_graph.pagerank.sort_by { |identifier, _| identifier }.to_h
       graph_data = @dependency_graph.to_h(detached: false).merge(pagerank: pagerank)
+      ns_files = build_namespace_files
+      graph_data = graph_data.merge(namespace_files: ns_files) unless ns_files.empty?
 
       payload = json_serialize(graph_data)
       # The bytes about to land on disk are the bytes `graph_sha` covers, so
@@ -3474,6 +3477,12 @@ module Woods
     def write_skipped_files(unit_paths, flow_failures: [])
       report = SkippedFiles.with_flow_failures(SkippedFiles.new(root: Rails.root).build(unit_paths), flow_failures)
       SkippedFiles.write(payload_dir, report, durable: payload_writes_durable?)
+    end
+
+    def build_namespace_files
+      return {} unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
+
+      NamespaceFiles.new(root: Rails.root).build(@dependency_graph)
     end
 
     # @return [Array(Hash, Hash)] the report for the reconciled graph and the

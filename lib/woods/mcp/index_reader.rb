@@ -1369,6 +1369,15 @@ module Woods
         @raw_graph_data ||= deep_freeze_json(parse_json('dependency_graph.json'))
       end
 
+      # Active namespace holder files (`{ namespace => relative_path }`) published
+      # on `dependency_graph.json`, or `{}` when absent.
+      #
+      # @return [Hash{String => String}]
+      def namespace_files
+        files = raw_graph_data['namespace_files']
+        files.is_a?(Hash) ? files : {}
+      end
+
       private
 
       def wait_for_generation_access(thread)

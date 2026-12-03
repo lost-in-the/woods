@@ -94,8 +94,8 @@ module Woods
       # @return [Array<Class>]
       def discoverable_classes
         ActiveRecord::Base.descendants
-                          .reject { |m| abstract_class?(m) }
                           .reject { |m| m.name.nil? } # Skip anonymous classes
+                          .reject { |m| abstract_class?(m) && !app_owned_abstract_class?(m) }
                           .reject { |m| habtm_join_model?(m) }
       end
 
@@ -119,7 +119,8 @@ module Woods
         inlined_source, inlined_concerns = build_model_source_with_concerns(
           model, source, concern_sources: concern_sources
         )
-        table_exists = model.table_exists?
+        abstract = abstract_class?(model)
+        table_exists = abstract ? false : model.table_exists?
         columns = table_exists ? model.columns : []
         schema = table_exists ? table_schema(model) : { indexes: [], foreign_keys: [] }
         unit.source_code = build_composite_source(
@@ -130,7 +131,8 @@ module Woods
         unit.metadata = extract_metadata(
           model, source,
           inlined_concerns: inlined_concerns,
-          table_exists: table_exists, columns: columns, foreign_keys: schema[:foreign_keys]
+          table_exists: table_exists, columns: columns, foreign_keys: schema[:foreign_keys],
+          abstract: abstract
         )
         unit.dependencies = extract_dependencies(model, source, included_modules: included_modules)
 
@@ -172,6 +174,41 @@ module Woods
         klass.respond_to?(:abstract_class?) && klass.abstract_class?
       rescue StandardError
         false
+      end
+
+      # True when an abstract ActiveRecord base (e.g. ApplicationRecord or a
+      # custom multi-DB base) is a live constant defined under Rails.root.
+      # Skips gem-owned abstract bases (ActiveStorage::Record, etc.) and stale
+      # unreferenced class objects removed via remove_const.
+      #
+      # @param klass [Class]
+      # @return [Boolean]
+      def app_owned_abstract_class?(klass)
+        return false unless live_model_constant?(klass)
+
+        !resolve_app_model_path(klass).nil?
+      rescue StandardError
+        false
+      end
+
+      def live_model_constant?(klass)
+        name = klass.name
+        return false if name.nil? || name.empty?
+
+        Object.const_get("::#{name}").equal?(klass)
+      rescue NameError
+        false
+      end
+
+      def resolve_app_model_path(klass)
+        return nil unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
+
+        app_root = Rails.root.to_s
+        convention = Rails.root.join("app/models/#{klass.name.underscore}.rb").to_s
+        return convention if File.file?(convention) && app_source?(convention, app_root)
+
+        reflected = resolve_source_location(klass, app_root: app_root, fallback: nil)
+        reflected if reflected && File.file?(reflected) && app_source?(reflected, app_root)
       end
 
       # Find the source file for a model, handling STI and namespacing.
@@ -579,19 +616,32 @@ module Woods
       #   schema header saw them (see {#table_foreign_keys})
       # @return [Hash]
       def extract_metadata(model, source = nil, inlined_concerns: nil,
-                           table_exists: nil, columns: nil, foreign_keys: :unfetched)
+                           table_exists: nil, columns: nil, foreign_keys: :unfetched, abstract: nil)
+        is_abstract = abstract.nil? ? abstract_class?(model) : abstract
         callbacks = extract_callbacks(model)
-        exists = table_exists.nil? ? model.table_exists? : table_exists
+        exists = if is_abstract
+                   false
+                 elsif table_exists.nil?
+                   model.table_exists?
+                 else
+                   table_exists
+                 end
         resolved_columns = if exists
                              columns || model.columns
                            else
                              []
                            end
-        resolved_fks = foreign_keys == :unfetched ? table_foreign_keys(model) : foreign_keys
-        {
+        resolved_fks = if is_abstract
+                         []
+                       elsif foreign_keys == :unfetched
+                         table_foreign_keys(model)
+                       else
+                         foreign_keys
+                       end
+        meta = {
           # Core identifiers
-          table_name: model.table_name,
-          primary_key: model.primary_key,
+          table_name: is_abstract ? nil : model.table_name,
+          primary_key: is_abstract ? nil : model.primary_key,
           database: database_name_for(model),
           # Who defines the class, from the file that first defines its
           # constant (#995). A gem model the application reopens stays
@@ -608,9 +658,9 @@ module Woods
           inlined_concerns: inlined_concerns || build_model_source_with_concerns(model, source).last,
 
           # Inheritance
-          sti_column: model.inheritance_column,
-          is_sti_base: sti_base?(model, table_exists: exists),
-          is_sti_child: sti_child?(model),
+          sti_column: is_abstract ? nil : model.inheritance_column,
+          is_sti_base: is_abstract ? false : sti_base?(model, table_exists: exists),
+          is_sti_child: is_abstract ? false : sti_child?(model),
           parent_class: model.superclass.name,
 
           # Metrics for retrieval ranking
@@ -637,7 +687,7 @@ module Woods
           # Foreign keys as the connection reports them. The target table's
           # database is a graph-level concern, resolved by the
           # cross_database_edges report, not stored per model here (#280).
-          foreign_keys: extract_foreign_keys(model, resolved_fks),
+          foreign_keys: is_abstract ? [] : extract_foreign_keys(model, resolved_fks),
 
           # ActiveStorage / ActionText
           active_storage_attachments: extract_active_storage_attachments(source),
@@ -648,6 +698,8 @@ module Woods
           database_roles: extract_database_roles(source),
           shard_config: extract_shard_config(source)
         }
+        meta[:abstract_class] = true if is_abstract
+        meta
       end
 
       # Extract ActiveStorage attachment declarations from source.
