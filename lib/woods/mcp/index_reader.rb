@@ -2008,7 +2008,12 @@ module Woods
       def read_index(dir)
         @index_cache ||= {}
         @index_cache[dir] ||= begin
-          path = current_payload_dir.join(dir, '_index.json')
+          dir_path = current_payload_dir.join(dir)
+          raise IOError, "symlink unit directory: #{dir}" if dir_path.symlink?
+
+          path = dir_path.join('_index.json')
+          raise IOError, "symlink unit index: #{dir}" if path.symlink?
+
           path.file? ? JSON.parse(read_utf8(path)) : []
         end
       end
@@ -2028,8 +2033,12 @@ module Woods
       #
       # Values are unaffected either way: both threads parse the same file.
       def load_unit(type_dir, filename)
+        raise IOError, "symlink unit directory: #{type_dir}" if current_payload_dir.join(type_dir).symlink?
+
         cache_key = "#{type_dir}/#{filename}"
         path = File.join(current_payload_dir.to_s, type_dir, filename)
+        raise IOError, "symlink unit file: #{type_dir}/#{filename}" if File.lstat(path).symlink?
+
         open_unit(path) do |file|
           stat = file.stat
           yield stat.size if block_given?

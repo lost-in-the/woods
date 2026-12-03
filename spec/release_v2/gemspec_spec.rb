@@ -45,6 +45,15 @@ RSpec.describe 'release gemspec dependency contract' do
     end
   end
 
+  it 'requires patched crass 1.0.8 through the 1.x series without admitting 2.0' do
+    requirement = runtime_requirement('crass')
+
+    expect(requirement).to be_satisfied_by(Gem::Version.new('1.0.8'))
+    expect(requirement).to be_satisfied_by(Gem::Version.new('1.99.0'))
+    expect(requirement).not_to be_satisfied_by(Gem::Version.new('1.0.7'))
+    expect(requirement).not_to be_satisfied_by(Gem::Version.new('2.0.0'))
+  end
+
   it 'requires patched msgpack 1.8.2 through the 1.x series without admitting 2.0' do
     requirement = runtime_requirement('msgpack')
 

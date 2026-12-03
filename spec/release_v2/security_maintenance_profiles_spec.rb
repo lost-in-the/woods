@@ -21,7 +21,7 @@ RSpec.describe 'Pending security maintenance profiles' do
 
   it 'retains the exact legacy jobs and SDK floor without applying them to v2' do
     expect(ReleaseProfile.exact_ci_jobs('v1.6.5')).to eq(ReleaseProfile::V1_PATCH_JOBS)
-    expect(ReleaseProfile.package_mcp_floor('v1.6.5')).to eq('0.23.0')
+    expect(ReleaseProfile.package_mcp_floor('v1.6.5')).to eq('1.2.0')
     expect(ReleaseProfile.package_spec('v1.6.5')).to eq('spec/integration/maintenance_packaged_gem_spec.rb')
 
     expect(ReleaseProfile.exact_ci_jobs('v2.1.1')).to be_nil

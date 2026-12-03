@@ -722,8 +722,9 @@ substitute for those checks.
 Do not publish details merely to obtain CI early.
 
 `1.6.5` retains the 19-job legacy matrix, real security backends, installed
-maintenance-package spec, and MCP `0.23.0` activation floor for the oldest Ruby
-package row.
+maintenance-package spec, and MCP `1.2.0` activation floor for the oldest Ruby
+package row (matching its `mcp >= 1.2, < 2.0` security dependency upgrade; published
+`1.6.3` and `1.6.4` profiles retain `0.23.0`).
 `2.1.1` uses the normal v2 CI and installed-package contract.
 Every profile still requires fresh tag-push CI, the same immutable gem
 artifact, protected-environment approval, and post-approval history and

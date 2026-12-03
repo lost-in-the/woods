@@ -4,6 +4,7 @@
 # The candidate is installed from a freshly built gem by script/test-minimum-dependencies.
 source 'https://rubygems.org'
 
+gem 'crass', '= 1.0.8'
 gem 'json', '= 2.19.9'
 gem 'mcp', '= 1.2.0'
 gem 'msgpack', '= 1.8.2'
