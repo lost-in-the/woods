@@ -415,7 +415,9 @@ explicit path above; `WOODS_DIR` is also supported. Woods `2.0.0` includes
 `WOODS_OUTPUT` after those two choices, so verify the installed
 version's configuration guide before relying on that fallback.
 
-Then reconnect through the MCP client and call `woods_status`. Use client-native tool inspection after initialization. Expect 14 packaged Index tools, not all conditional schemas.
+Then reconnect through the MCP client and call `woods_status`. Use client-native
+tool inspection after initialization. Expect 16 packaged Index tools in Woods
+`2.2.0` (15 before `2.2.0`, which adds `path`), not all conditional schemas.
 
 From Woods `2.2.0` (verify in the installed version's release notes): the server
 answers `initialize` before it warms its caches, so `woods_status.hydration.state`
@@ -603,6 +605,16 @@ the Console on (`console_mcp_enabled` or `console_embedded_read_tools`) or a han
 A client entry that runs `woods:console` or `woods-console-mcp` exits 1 with the same line.
 Remove each as the [clean-up steps](https://github.com/lost-in-the/woods/blob/main/docs/CONSOLE_REMOVED.md#cleaning-up-after-an-upgrade)
 describe, and keep the Index Server entry.
+
+## 6. Check Woods Map (when mounted)
+
+When the host also mounts `woods-map`, diagnose it separately from `woods-mcp`:
+verify `WoodsMap.configuration.index_dir` points at the same published directory
+that `woods:validate` checks, verify remote requests satisfy an explicit policy
+(`authorize`, `basic_auth`, `allowed_cidrs` + `allowed_origins`, or `token`;
+loopback-only returns `403` remotely by design), confirm `bundle info woods` is
+`>= 2.2.0` for 2.2 features, and see the `woods-map` skill for full engine
+troubleshooting.
 
 ## Report
 

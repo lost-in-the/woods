@@ -39,6 +39,8 @@ An agent can then ask:
 
 Models are one part of the index: Woods also extracts controllers, routes, jobs, mailers, views, components, GraphQL types, service objects, tests, and more. See the [extractor reference](docs/EXTRACTOR_REFERENCE.md) for coverage and the [agent guide](docs/AGENT_GUIDE.md) for query examples.
 
+Want a visual in-app browser over the same published index? Mount the companion [Woods Map](https://github.com/lost-in-the/woods-map) Rails Engine (`woods-map`) to explore unit code with marginalia, request flows, lifecycles, schema/ERD diagrams, blast-radius impact reports, and cross-process trails in your browser.
+
 ## Five-minute setup
 
 For agent-led setup, use the [agent installation option](#let-an-agent-install-it) and its runbook. For a new manual installation, follow the steps below.

@@ -96,6 +96,25 @@ A generation with no writer field can be an early v2 beta; absence alone does
 not identify v1. Read compatibility and a successful validation never replace
 the required full migration.
 
+## Upgrading from 2.1 to 2.2
+
+Run one full `bin/rails woods:extract` and `bin/rails woods:validate` after
+upgrading to Woods `2.2.0` before resuming incremental writes: Woods 2.2
+establishes reference-cache format 10 (adding `constant_registry` edges and
+`metadata.dynamic_dispatch` hints), extracts application-owned abstract
+ActiveRecord base classes, publishes `namespace_files`, and adds tokenized
+multi-word search with `offset`/`limit` pagination. Remove any Console MCP
+settings before booting (see `woods-console-disable`).
+
+## Optional: mount Woods Map (visual browser explorer)
+
+After `woods:extract` and `woods:validate` succeed, offer the companion
+`woods-map` Rails Engine when the user wants a visual browser UI over the
+published index (`gem "woods-map", "~> 0.1", group: :development` and
+`mount WoodsMap::Engine => "/woods" if Rails.env.development? || ENV["WOODS_MAP"]`).
+Keep remote access fail-closed beyond loopback and follow the `woods-map` skill
+for remote auth, reverse-proxy origins, and the optional RubyLLM Guide.
+
 ## Extract and verify
 
 Structural setup needs no embedding provider:

@@ -20,7 +20,12 @@ Call `woods_status` before relying on the index. Require a ready index with a cu
 
 ## The default loop
 
-1. **Discover** with `search` when the exact identifier is unknown (regex `query`, or safer `exact_prefix`/`exact_suffix` for namespaced names; restrict `types`).
+1. **Discover** with `search` when the exact identifier is unknown. In Woods
+   `2.2.0` and later, plain whitespace-separated queries (e.g. `reports controller`)
+   tokenize with AND semantics across camelCase, `::`, `_`, and path segments,
+   rank by exact/prefix/centrality, and support `offset`/`limit` with exact
+   `total_matches` for identifier-only searches; Ruby regex `query` and literal
+   `exact_prefix`/`exact_suffix` remain available. Restrict `types` when known.
 2. **Inspect** the best match with `lookup`.
    To read one method, `lookup` `Owner#method` or `Owner.method` (Woods 2.2).
    The answer is that method's lines and source, a member of unit `Owner`, not a unit.
@@ -167,7 +172,13 @@ an automatic gate. See the
 
 ## Report evidence
 
-Name the tools and exact identifiers used, cite the source paths Woods returned, separate direct Woods evidence from inference, and state generation/staleness caveats. Say when a claim still needs source or test verification.
+Name the tools and exact identifiers used, cite the source paths Woods returned,
+separate direct Woods evidence from inference, and state generation/staleness
+and dynamic-dispatch caveats (`metadata.dynamic_dispatch` and `constant_registry`
+edges in Woods `2.2.0`). Say when a claim still needs source or test
+verification. If the host mounts Woods Map (see the `woods-map` skill), include
+clickable `/woods/units/:type/*identifier`, `/woods/impact?focus=...`, or
+`/woods/trail?entry=...` links so humans can inspect the same generation visually.
 
 Canonical guides: [AGENT_GUIDE.md](https://github.com/lost-in-the/woods/blob/v2.1.0/docs/AGENT_GUIDE.md), [MCP_TOOL_COOKBOOK.md](https://github.com/lost-in-the/woods/blob/v2.1.0/docs/MCP_TOOL_COOKBOOK.md).
 

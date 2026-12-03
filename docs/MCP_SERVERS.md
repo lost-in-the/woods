@@ -528,7 +528,7 @@ The remaining schemas require the specialized wiring described afterward.
 | Tool | Use it for |
 |---|---|
 | `woods_status` | Index health, generation, counts, and retrieval readiness |
-| `search` | Discover identifiers by regex, prefix, suffix, source, or metadata |
+| `search` | Discover units by tokenized multi-word query, regex, prefix, suffix, path, source, or metadata (`limit`, `offset`) |
 | `lookup` | Fetch one exact unit with source, metadata, and relationships, or one method of a unit (`Owner#method`) |
 | `dependencies` | Traverse what a unit depends on (`depth`, `types`, `via` narrow; `max_nodes`, `max_edges` budget work; `limit`, `offset` page) |
 | `dependents` | Traverse what depends on a unit (`depth`, `types`, `via` narrow; `max_nodes`, `max_edges` budget work; `limit`, `offset` page) |
@@ -620,11 +620,16 @@ they do not establish complete source-reference coverage.
 
 ### Domain cluster pages
 
-`domain_clusters` returns clusters largest first, ties broken by name, so the
-order is stable for a given generation. `limit` (default 20) and `offset` page
-the clusters. `member_limit` (default 50) caps the members, entry points and boundary edges listed per cluster;
-a list cut by it carries `members_omitted`, `entry_points_omitted` or `boundary_edges_omitted`, and `member_count` stays the true
-size. Raise `member_limit` to read the rest of a large cluster.
+`domain_clusters` seeds clusters from `::` namespace prefixes, Packwerk
+packages, and top-level resource families/central models (`WDS-259`, Woods 2.2);
+models connect only via associations and other models so peripheral tooling
+namespaces do not swallow core Rails models. It returns clusters largest first,
+ties broken by name, so the order is stable for a given generation. `limit`
+(default 20) and `offset` page the clusters. `member_limit` (default 50) caps
+the members, entry points and boundary edges listed per cluster; a list cut by
+it carries `members_omitted`, `entry_points_omitted` or `boundary_edges_omitted`,
+and `member_count` stays the true size. Raise `member_limit` to read the rest
+of a large cluster.
 
 `total` is the number of clusters after `types` and `min_size`. The shared
 `completeness` object reports `total_matches` and `has_more`; the last page
@@ -643,7 +648,7 @@ generation. This contract is included in Woods `2.0.0`.
 | `reason` | `status` | `has_more` | `total_matches` |
 |---|---|---|---|
 | `exhausted` | `complete` | `false` | Exact count |
-| `result_limit` | `partial` | `true` | `null` (unknown) |
+| `result_limit` | `partial` | `true` | Exact count for identifier-only search (Woods 2.2); `null` for deep fields |
 | `scan_budget` or `regex_timeout` | `partial` | `null` (unknown) | `null` (unknown) |
 | `unreadable_or_corrupt_source` (included in Woods 2.1) | `partial` | `null` (unknown) | `null` (unknown) |
 
@@ -652,7 +657,17 @@ including at most one lookahead match beyond `limit`. A result-limit response
 therefore establishes another match; an exactly full page can instead be
 complete if the requested domain is exhausted. Deep lookahead shares the
 deep-field scan budget with the initial scan and retains round-robin scanning
-across types. Search does not count the entire omitted tail or offer pagination.
+across types.
+
+**Included in Woods 2.2:** identifier-only `search` tokenizes whitespace-separated
+plain queries with AND semantics across camelCase, `::`, `_`, and relative file
+path (`/`) segments while preserving full Ruby regex queries when regex syntax
+is present. Identifier results rank deterministically (exact > exact short name
+> prefix > all-token identifier > substring > file path) with graph `in_degree`
+as a centrality tie-breaker, accept `offset` and `limit` pagination, and report
+an exact `total_matches` even when truncated by `limit`. Deep `source_code` and
+`metadata` searches keep `total_matches: null` when bounded by `limit` or
+`scan_budget`.
 **Included in Woods 2.1 (#593):** `search.types` accepts concrete unit types
 such as `graphql_mutation` and `gem_source`, plus the directory-family aliases
 `graphql` (all four GraphQL types) and `rails_source` (Rails and gem sources).
