@@ -508,7 +508,7 @@ RSpec.describe Woods::GraphAnalyzer do
 
       cluster = analyzer.analyze[:domain_clusters].find { |c| c[:name] == 'Order' }
 
-      expect(cluster).to include(members: %w[Order::Checkout Order::Item Order::Payment Order::Refund])
+      expect(cluster).to include(members: %w[Order Order::Checkout Order::Item Order::Payment Order::Refund User])
       expect(cluster[:typed_members]).to include({ identifier: 'Order::Checkout', type: 'service' },
                                                  { identifier: 'Order::Item', type: 'model' })
       expect(analyzer.analyze[:stats][:domain_cluster_count]).to eq(analyzer.analyze[:domain_clusters].size)
