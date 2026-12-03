@@ -648,12 +648,13 @@ generation. This contract is included in Woods `2.0.0`.
 | `reason` | `status` | `has_more` | `total_matches` |
 |---|---|---|---|
 | `exhausted` | `complete` | `false` | Exact count |
-| `result_limit` | `partial` | `true` | Exact count for identifier-only search (Woods 2.2); `null` for deep fields |
+| `result_limit` | `partial` | `true` | Exact count for typed identifier-only search (Woods 2.2); `null` for deep fields or untyped legacy summaries |
 | `scan_budget` or `regex_timeout` | `partial` | `null` (unknown) | `null` (unknown) |
 | `unreadable_or_corrupt_source` (included in Woods 2.1) | `partial` | `null` (unknown) | `null` (unknown) |
 
 `matched_lower_bound` counts distinct observed `(type, identifier)` matches,
-including at most one lookahead match beyond `limit`. A result-limit response
+including at most one lookahead match beyond `limit` (or the full exact total on
+an exact identifier-only page). A result-limit response
 therefore establishes another match; an exactly full page can instead be
 complete if the requested domain is exhausted. Deep lookahead shares the
 deep-field scan budget with the initial scan and retains round-robin scanning
@@ -665,7 +666,9 @@ path (`/`) segments while preserving full Ruby regex queries when regex syntax
 is present. Identifier results rank deterministically (exact > exact short name
 > prefix > all-token identifier > substring > file path) with graph `in_degree`
 as a centrality tie-breaker, accept `offset` and `limit` pagination, and report
-an exact `total_matches` even when truncated by `limit`. Deep `source_code` and
+an exact `total_matches` even when truncated by `limit` (unless an unscoped scan
+hits a legacy summary missing `type` in a shared directory such as
+`rails_source`, where `total_matches` stays `null`). Deep `source_code` and
 `metadata` searches keep `total_matches: null` when bounded by `limit` or
 `scan_budget`.
 **Included in Woods 2.1 (#593):** `search.types` accepts concrete unit types

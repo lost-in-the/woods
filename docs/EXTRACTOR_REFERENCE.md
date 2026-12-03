@@ -481,8 +481,16 @@ class PageView < AnalyticsRecord; end   # metadata[:database] => "analytics"
 ```
 
 **Edge cases:**
-- Application-owned `abstract_class = true` ActiveRecord bases under `Rails.root` (such as `ApplicationRecord` and custom shard/analytics bases) are extracted as `model` units with `metadata.abstract_class: true` (Woods 2.2), skipping table/column/index/FK introspection while emitting `:inheritance` edges from their concrete subclasses; schema/ERD consumers ignore `abstract_class: true` models when checking for missing tables.
-- Active namespace-holder `.rb` files (`module Foo; end` with no methods or constants) are published in `dependency_graph.json` under `namespace_files` strictly when `Foo::*` units exist, without inflating `poro` counts (Woods 2.2).
+- Application-owned `abstract_class = true` ActiveRecord bases under
+  `Rails.root` (such as `ApplicationRecord` and custom shard/analytics bases)
+  are extracted as `model` units with `metadata.abstract_class: true` (Woods
+  2.2), skipping table/column/index/FK introspection while emitting
+  `:inheritance` edges from their concrete subclasses; schema/ERD consumers
+  ignore `abstract_class: true` models when checking for missing tables.
+- Active namespace-holder `.rb` files (`module Foo; end` with no methods or
+  constants) are published in `dependency_graph.json` under `namespace_files`
+  whenever an active `Foo::*` identifier or a graph node with explicit
+  `namespace: "Foo"` exists, without inflating `poro` counts (Woods 2.2).
 - STI subclasses are extracted separately from their parent (each has its own identifier)
 - `callback.options` was removed in Rails 4.2, the extractor uses `@if`/`@unless` ivars and ActionFilter duck-typing to extract `:only`/`:except` action lists
 - AR-generated internal methods (like `autosave_associated_records_for_comments`) are filtered by a single combined regex to avoid noise

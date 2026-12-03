@@ -206,9 +206,11 @@ In Woods 2.2, `search` tokenizes whitespace-separated plain queries with AND
 semantics across camelCase, `::`, `_`, and relative file paths (`/`), ranking
 exact, short-name, prefix, all-token identifier, and path matches with graph
 `in_degree` as a centrality tie-breaker. Identifier-only searches accept
-`offset` and `limit` and report an exact `total_matches` even when paged.
-`search` also accepts Ruby regular expressions in `query` and literal
-`exact_prefix` / `exact_suffix` filters for namespaced identifiers.
+`offset` and `limit` and report an exact `total_matches` when every matched
+summary carries a concrete `type` (legacy untyped summaries in shared
+directories still return `total_matches: null` when truncated). `search` also
+accepts Ruby regular expressions in `query` and literal `exact_prefix` /
+`exact_suffix` filters for namespaced identifiers.
 
 Good patterns:
 

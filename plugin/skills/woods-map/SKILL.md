@@ -30,17 +30,21 @@ bundle info woods-map 2>/dev/null || true
 
 Check actual installed capabilities. `woods-map` `0.1.0` targets `woods ~> 2.2`
 (for tokenized multi-word search, abstract ActiveRecord base classes,
-`namespace_files`, and `metadata.dynamic_dispatch` hints); installing this
-plugin does not install or upgrade either gem.
+`namespace_files`, and `metadata.dynamic_dispatch` hints). Before a final
+release is published on RubyGems, pin the exact prerelease or Git/path source
+instead of a stable `~>` constraint; installing this plugin does not install or
+upgrade either gem.
 
 ## 1. Install and mount (development)
 
 ```ruby
-# Gemfile
+# Gemfile (move outside :development if mounting in staging/production)
 gem "woods-map", "~> 0.1", group: :development
 
 # config/routes.rb
-mount WoodsMap::Engine => "/woods" if Rails.env.development? || ENV["WOODS_MAP"]
+if defined?(WoodsMap::Engine) && (Rails.env.development? || ENV["WOODS_MAP"] == "1")
+  mount WoodsMap::Engine => "/woods"
+end
 ```
 
 Ensure a published Woods index exists first (`bundle exec rake woods:extract`
@@ -52,28 +56,34 @@ Without a remote access policy, Woods Map serves loopback requests with a
 loopback `Host` only and returns `403` with zero index data to remote requests.
 Never bypass the host/origin guard or expose an index publicly without auth.
 
-Pick one or more explicit policies in `config/initializers/woods_map.rb`:
+Guard the initializer with `if defined?(WoodsMap)` so bundles excluding
+`:development` still boot cleanly:
 
 ```ruby
-WoodsMap.configure do |config|
-  config.index_dir = Rails.root.join("tmp/woods")
+# config/initializers/woods_map.rb
+if defined?(WoodsMap)
+  WoodsMap.configure do |config|
+    config.index_dir = Rails.root.join("tmp/woods")
 
-  # Host app auth (Devise/Warden/SSO): runs before any credential check.
-  config.authorize = ->(request) { request.env["warden"]&.user&.admin? }
+    # Host app auth (Devise/Warden/SSO): runs before any credential check.
+    config.authorize = ->(request) { request.env["warden"]&.user&.admin? }
 
-  # Optional alternatives (set via env vars, never commit secrets):
-  # config.basic_auth = ENV["WOODS_MAP_BASIC_AUTH"]
-  # config.allowed_cidrs = ENV["WOODS_MAP_ALLOWED_CIDRS"]
-  # config.allowed_origins = ["https://map.example.com"]
-  # config.token = ENV["WOODS_MAP_TOKEN"]
-  # config.require_token = true
+    # Optional alternatives (never commit secrets):
+    # config.basic_auth = ENV["WOODS_MAP_BASIC_AUTH"]
+    # config.allowed_cidrs = ["100.64.0.0/10"] # or set WOODS_MAP_ALLOWED_CIDRS in env
+    # config.allowed_origins = ["https://map.example.com"]
+    # config.token = ENV["WOODS_MAP_TOKEN"]
+    # config.require_token = true
+  end
 end
 ```
 
-When deploying behind a reverse proxy or non-loopback hostname, set
-`config.allowed_origins` (or `WOODS_MAP_ALLOWED_ORIGINS`) and verify streaming
-proxies do not buffer `/woods/guide/questions/*/stream` if the optional Guide
-is enabled.
+Pass an Array to `config.allowed_cidrs` (or set the `WOODS_MAP_ALLOWED_CIDRS`
+environment variable so Woods Map parses comma-separated CIDRs itself; never
+assign the raw comma-separated string directly). When deploying behind a
+reverse proxy or non-loopback hostname, set `config.allowed_origins` (or
+`WOODS_MAP_ALLOWED_ORIGINS`) and verify streaming proxies do not buffer
+`/woods/guide/questions/*/stream` if the optional Guide is enabled.
 
 ## 3. Optional RubyLLM Guide
 
@@ -85,7 +95,9 @@ Index MCP server (`woods-mcp`). Require explicit user approval before enabling
 ## 4. Deep links from agent investigations
 
 When a host mounts Woods Map (default `/woods`), hand humans clickable deep
-links alongside MCP evidence:
+links alongside MCP evidence. Record the MCP generation number alongside unit
+and impact links (which open the current generation when clicked); Trail links
+accept `?gen=N` to pin a retained generation.
 
 | Goal | URL shape |
 |---|---|
@@ -93,23 +105,26 @@ links alongside MCP evidence:
 | Controller request flow | `/woods/units/controller/*identifier/passage?action_name=show` |
 | Model / controller / job lifecycle | `/woods/units/:type/*identifier/lifecycle` |
 | Schema & class diagram | `/woods/units/model/*identifier/schema` |
-| Search (multi-word, paginated, type/namespace filter) | `/woods/search?q=reports+controller&in=name` |
+| Search (multi-word, paginated, type filter & namespace grouping) | `/woods/search?q=reports+controller&in=name` |
 | Structure, Base classes, Hotspots & Domains | `/woods/landscape` (`?group=namespace\|package\|cluster`) |
 | Whole-database ERD | `/woods/erd` |
 | Change reach (Impact) | `/woods/impact?focus=Order&depth=2&lens=tests` |
-| Cross-process Trail | `/woods/trail?entry=OrdersController%23create` |
-| Plain Mermaid / PR Markdown export | Append `.mmd` or `.md` to any diagram route |
+| Cross-process Trail (generation-pinnable) | `/woods/trail?entry=OrdersController%23create&gen=N` |
+| Plain Mermaid / PR Markdown export | Registered `.mmd`/`.md` routes (e.g. `/woods/erd.mmd?chunk=2`, `/woods/units/model/Order/schema.mmd`) |
 
 ## 5. Diagnose Woods Map issues
 
 1. **Empty or missing index page:** verify `config.index_dir` matches
    `Woods.configuration.output_dir` and `bin/rails woods:validate` passes.
 2. **403 Forbidden remotely:** confirm `config.authorize`, `basic_auth`,
-   `allowed_cidrs` + `allowed_origins`, or `token` is set and `Host` matches
-   `allowed_origins`.
-3. **Stale generation banner (`Build differs`):** run `woods:incremental` or
-   `woods:extract` (or start `woods:watch`). Every request pins one generation
-   and reports `gen N` honestly.
+   `allowed_cidrs` + `allowed_origins`, or `token` is set; for credential-free
+   CIDR access or state-changing requests, also verify `Host` / `Origin`
+   matches `allowed_origins`.
+3. **Freshness or `Build differs` banner:** a stale-working-tree banner clears
+   after `woods:incremental` or `woods:extract` (or `woods:watch`). A
+   `Build differs` banner means the index was written by a different Woods
+   version or build than the reader — re-extract with the installed Woods build
+   to clear it.
 4. **Missing 2.2 features (multi-word search, abstract AR bases, namespace
    base files, dynamic-dispatch notices):** confirm `bundle info woods` is
    `>= 2.2.0` and run one full `bin/rails woods:extract` to refresh the index.

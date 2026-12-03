@@ -56,7 +56,7 @@ Identifiers are namespaced and typed; never invent one from a filename when `sea
 
 ## Boundaries
 
-The normal packaged Index Server registers 16 tools (15 before Woods `2.2.0`, which adds `path`).
+The normal packaged Index Server registers 16 tools (14 in Woods `2.1.0`; `2.2.0` adds `path` and `diagram`).
 Conditional schemas register only when their wiring is configured:
 use the connected server's own tool list, never the source inventory.
 Use Index tools for structure; the Console MCP server, which read live data, was removed in Woods 2.2.0.
@@ -178,7 +178,8 @@ and dynamic-dispatch caveats (`metadata.dynamic_dispatch` and `constant_registry
 edges in Woods `2.2.0`). Say when a claim still needs source or test
 verification. If the host mounts Woods Map (see the `woods-map` skill), include
 clickable `/woods/units/:type/*identifier`, `/woods/impact?focus=...`, or
-`/woods/trail?entry=...` links so humans can inspect the same generation visually.
+`/woods/trail?entry=...&gen=N` links alongside the MCP generation number (unit
+and impact links open the generation current when clicked; Trail accepts `gen`).
 
 Canonical guides: [AGENT_GUIDE.md](https://github.com/lost-in-the/woods/blob/v2.1.0/docs/AGENT_GUIDE.md), [MCP_TOOL_COOKBOOK.md](https://github.com/lost-in-the/woods/blob/v2.1.0/docs/MCP_TOOL_COOKBOOK.md).
 

@@ -417,7 +417,8 @@ version's configuration guide before relying on that fallback.
 
 Then reconnect through the MCP client and call `woods_status`. Use client-native
 tool inspection after initialization. Expect 16 packaged Index tools in Woods
-`2.2.0` (15 before `2.2.0`, which adds `path`), not all conditional schemas.
+`2.2.0` (14 in `2.1.0`; `2.2.0` adds `path` and `diagram`), not all conditional
+schemas.
 
 From Woods `2.2.0` (verify in the installed version's release notes): the server
 answers `initialize` before it warms its caches, so `woods_status.hydration.state`
