@@ -356,7 +356,7 @@ module Woods
         ensure_fresh!
         @summary ||= begin
           path = current_payload_dir.join('SUMMARY.md')
-          path.file? ? read_utf8(path) : nil
+          path.exist? || path.symlink? ? read_utf8(path) : nil
         end
       end
 
@@ -1522,21 +1522,35 @@ module Woods
 
       # Read an index artifact as UTF-8, whatever the host locale.
       #
-      # Bare Pathname#read tags the bytes with Encoding.default_external. On
-      # a C/US-ASCII host that tag is US-ASCII, so a single non-ASCII byte in
-      # an artifact (a branch like "feature/café" in manifest.json, a unit
-      # identifier, prose in SUMMARY.md) makes JSON.parse raise
-      # Encoding::InvalidByteSequenceError and leaves bare string reads with
-      # an invalid encoding — search, lookup, dependencies, dependents,
-      # framework, and recent_changes then surface as misleading
-      # corrupt_artifact results. Reading binary (the mode {#load_unit} has
-      # always used) and forcing UTF-8 keeps the bytes byte-identical while
-      # giving them the encoding extraction writes artifacts in.
+      # Read an index artifact as UTF-8, whatever the host locale, refusing
+      # symlinks and non-regular files at the opened file descriptor.
       #
       # @param path [Pathname] Artifact path inside the loaded generation
       # @return [String] Contents, tagged UTF-8
       def read_utf8(path)
-        path.binread.force_encoding(Encoding::UTF_8)
+        assert_contained_artifact_parent!(path)
+        flags = File::RDONLY | File::NONBLOCK
+        flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
+        File.open(path.to_s, flags) do |file|
+          raise IOError, "non-regular index artifact: #{path}" unless file.stat.file?
+
+          file.binmode.read.force_encoding(Encoding::UTF_8)
+        end
+      rescue Errno::ELOOP
+        raise IOError, "symlink index artifact: #{path}"
+      end
+
+      def assert_contained_artifact_parent!(path)
+        root_real = File.realpath(current_payload_dir.to_s)
+        parent = File.dirname(path.to_s)
+        raise IOError, "symlink index directory: #{parent}" if File.lstat(parent).symlink?
+
+        parent_real = File.realpath(parent)
+        return if parent_real == root_real || parent_real.start_with?("#{root_real}#{File::SEPARATOR}")
+
+        raise IOError, "index artifact outside root: #{path}"
+      rescue Errno::ENOENT
+        nil
       end
 
       # Parse a JSON payload file (manifest, graph, analysis) resolved through

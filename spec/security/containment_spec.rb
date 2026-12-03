@@ -67,6 +67,19 @@ RSpec.describe 'Index and source containment' do
         expect { index.unit('Post', type: 'model') }.to raise_error(IOError, /identity mismatch/)
       end
     end
+
+    it 'refuses symlinked SUMMARY.md and top-level JSON artifacts in IndexReader' do
+      Dir.mktmpdir do |outside|
+        File.write(File.join(outside, 'secret.md'), 'TOP_SECRET')
+        File.write(File.join(outside, 'graph.json'), JSON.generate(nodes: {}, reverse: {}))
+        File.symlink(File.join(outside, 'secret.md'), @root.join('SUMMARY.md'))
+        File.symlink(File.join(outside, 'graph.json'), @root.join('dependency_graph.json'))
+
+        reader = Woods::MCP::IndexReader.new(@root)
+        expect { reader.summary }.to raise_error(IOError, /symlink index artifact/)
+        expect { reader.raw_graph_data }.to raise_error(IOError, /symlink index artifact/)
+      end
+    end
   end
 
   describe 'source extractors' do
