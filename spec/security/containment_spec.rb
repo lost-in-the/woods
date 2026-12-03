@@ -105,6 +105,7 @@ RSpec.describe 'Index and source containment' do
     end
 
     it 'rejects symlinked precomputed flows in MCP Server' do
+      require 'woods/flow_document'
       require 'woods/mcp/server'
       flows_dir = @root.join('flows')
       flows_dir.mkdir

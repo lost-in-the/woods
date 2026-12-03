@@ -4,6 +4,7 @@ require 'pathname'
 require 'json'
 require 'fileutils'
 require 'tempfile'
+require_relative 'atomic_file'
 
 module Woods
   # Whole Value for the on-disk artifact layout under +output_dir+.
@@ -73,9 +74,9 @@ module Woods
     #
     # @return [Pathname, nil]
     def latest_dump_path
-      return nil unless latest_pointer_path.exist?
+      return nil unless latest_pointer_path.exist? || latest_pointer_path.symlink?
 
-      dirname = latest_pointer_path.read.strip
+      dirname = Woods::AtomicFile.read_contained(latest_pointer_path, root: @root).strip
       return nil if dirname.empty?
 
       dir = dumps_root.join(dirname)
@@ -89,9 +90,9 @@ module Woods
     #
     # @return [Hash, nil]
     def read_config
-      return nil unless config_path.exist?
+      return nil unless config_path.exist? || config_path.symlink?
 
-      JSON.parse(config_path.read)
+      JSON.parse(Woods::AtomicFile.read_contained(config_path, root: @root))
     end
 
     # Creates a new timestamped dump directory and returns its path.
