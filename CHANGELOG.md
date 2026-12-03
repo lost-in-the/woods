@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Require dependency releases containing the MCP OAuth-discovery and Crass CSS-tokenization security fixes across supported Ruby and Rails versions.
+- Refuse symlinked type directories, `_index.json` files and unit files when the MCP Index Server reads units, so an index cannot serve a file from outside its output directory. Read initializer, environment and rake task source only when it resolves under `Rails.root`; links that stay inside the application still extract.
 
 ## [1.6.4] - 2026-09-26
 

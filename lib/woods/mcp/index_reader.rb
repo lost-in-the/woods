@@ -478,16 +478,18 @@ module Woods
 
       # Read and cache an _index.json file for a type directory.
       def read_index(dir)
+        path = checked_index_path(dir)
         @index_cache ||= {}
-        @index_cache[dir] ||= begin
-          path = @index_dir.join(dir, '_index.json')
-          path.file? ? JSON.parse(path.read) : []
-        end
+        @index_cache[dir] ||= path.file? ? JSON.parse(read_contained_file(path)) : []
       end
 
       # Load a unit JSON file with LRU cache eviction.
+      #
+      # @raise [IOError] when the type directory or unit file is a symlink
       def load_unit(type_dir, filename)
         cache_key = "#{type_dir}/#{filename}"
+        path = checked_unit_directory(type_dir).join(filename)
+        raise IOError, "symlink unit file: #{type_dir}/#{filename}" if path.symlink?
 
         if @unit_cache.key?(cache_key)
           # Move to end (most recently used)
@@ -496,10 +498,9 @@ module Woods
           return @unit_cache[cache_key]
         end
 
-        path = @index_dir.join(type_dir, filename)
         return nil unless path.file?
 
-        data = JSON.parse(path.read)
+        data = JSON.parse(read_contained_file(path))
 
         # Evict oldest if at capacity
         if @unit_cache.size >= MAX_UNIT_CACHE
@@ -510,6 +511,32 @@ module Woods
         @unit_cache[cache_key] = data
         @unit_cache_order.push(cache_key)
         data
+      end
+
+      def checked_index_path(dir)
+        path = checked_unit_directory(dir).join('_index.json')
+        raise IOError, "symlink unit index: #{dir}" if path.symlink?
+
+        path
+      end
+
+      def checked_unit_directory(dir)
+        directory = @index_dir.join(dir)
+        raise IOError, "symlink unit directory: #{dir}" if directory.symlink?
+
+        directory
+      end
+
+      # Read a regular file without following a link swapped in after the
+      # caller's symlink check.
+      def read_contained_file(path)
+        File.open(path.to_s, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+          raise IOError, "non-regular index file: #{path}" unless file.stat.file?
+
+          file.read.force_encoding(Encoding::UTF_8)
+        end
+      rescue Errno::ELOOP
+        raise IOError, "symlink unit file: #{path}"
       end
 
       # Parse a JSON file relative to the index directory.

@@ -46,7 +46,9 @@ module Woods
       def extract_rake_file(file_path)
         return [] unless file_path.to_s.end_with?('.rake')
 
-        source = File.read(file_path)
+        source = read_application_source(file_path)
+        return [] unless source
+
         tasks = parse_tasks(source)
 
         tasks.filter_map do |task_data|

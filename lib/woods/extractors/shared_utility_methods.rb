@@ -34,6 +34,22 @@ module Woods
         directories.flat_map { |dir| Dir[dir.join(pattern).to_s] }
       end
 
+      # Read a source file only when its resolved target lies under Rails.root.
+      # A link that stays inside the application keeps its logical name in the
+      # published unit.
+      #
+      # @param path [String, Pathname] File path found under an application directory
+      # @return [String, nil] File contents, or nil when the target is outside Rails.root
+      def read_application_source(path)
+        root = File.realpath(Rails.root.to_s).delete_suffix(File::SEPARATOR) + File::SEPARATOR
+        resolved = File.realpath(path.to_s)
+        return unless resolved.start_with?(root)
+
+        File.open(resolved, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+          file.read if file.stat.file?
+        end
+      end
+
       # Check whether a path points to application source (under app_root, but
       # not inside vendor/ or node_modules/ directories).
       #
