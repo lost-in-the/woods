@@ -13,6 +13,7 @@ require_relative '../graph_analyzer'
 require_relative '../source_inputs/status'
 require_relative '../resilience/incremental_readiness'
 require_relative 'identifier_suggestions'
+require_relative 'search_query'
 require_relative 'search_results'
 require_relative 'served_identity'
 require_relative '../retrieval/scope'
@@ -400,6 +401,7 @@ module Woods
         @graph_node_types = nil
         @traversal_evidence_index = nil
         remove_instance_variable(:@multi_database_graph) if defined?(@multi_database_graph)
+        remove_instance_variable(:@search_in_degree_map) if defined?(@search_in_degree_map)
       end
 
       # The directory the current read resolves payload artifacts against —
@@ -802,31 +804,31 @@ module Woods
       # @param types [Array<String>, nil] Filter to these singular type names
       # @param fields [Array<String>] Fields to search: "identifier", "metadata", "source_code"
       # @param limit [Integer] Maximum results to return
+      # @param limit [Integer] Maximum results to return (default: 20)
+      # @param offset [Integer] Number of ranked matches to skip (default: 0)
       # @param exact_prefix [String, nil] Literal identifier prefix filter (case-insensitive)
       # @param exact_suffix [String, nil] Literal identifier suffix filter (case-insensitive)
       # @param max_scan [Integer, nil] deep-field scan budget for this call, in
       #   unit bodies; nil keeps WOODS_SEARCH_MAX_SCAN or the default byte and
       #   time caps. An in-process caller can size it to the index.
-      # @return [Hash] results, optional note/partial, and explicit completeness evidence
+      # @return [Hash] results, pagination metadata, optional note/partial, and explicit completeness evidence
       # @raise [ArgumentError] when all of query, exact_prefix, and exact_suffix are blank,
-      #   or +max_scan+ is not a positive Integer
-      def search(query = nil, types: nil, fields: %w[identifier], limit: 20, exact_prefix: nil, exact_suffix: nil,
-                 packages: nil, source_paths: nil, max_scan: nil)
+      #   +offset+ is negative/non-integer, or +max_scan+ is not a positive Integer
+      def search(query = nil, types: nil, fields: %w[identifier], limit: 20, offset: 0,
+                 exact_prefix: nil, exact_suffix: nil, packages: nil, source_paths: nil, max_scan: nil)
         # Keep summaries, typed deep reads and lookahead on one generation,
         # including when publication advances after the result page fills.
         with_pinned_generation do
-          search_within_pin(query, types: types, fields: fields, limit: limit,
+          search_within_pin(query, types: types, fields: fields, limit: limit, offset: offset,
                                    exact_prefix: exact_prefix, exact_suffix: exact_suffix,
                                    packages: packages, source_paths: source_paths, max_scan: max_scan)
         end
       end
 
       # @api private
-      def search_within_pin(query = nil, types: nil, fields: %w[identifier], limit: 20,
+      def search_within_pin(query = nil, types: nil, fields: %w[identifier], limit: 20, offset: 0,
                             exact_prefix: nil, exact_suffix: nil, packages: nil, source_paths: nil, max_scan: nil)
-        unless max_scan.nil? || (max_scan.is_a?(Integer) && max_scan.positive?)
-          raise ArgumentError, 'search max_scan must be a positive Integer'
-        end
+        validate_search_bounds!(offset, max_scan)
 
         types = normalize_search_types(types)
         scope = search_scope(packages, source_paths, types)
@@ -841,9 +843,11 @@ module Woods
         pattern = compile_search_pattern(query.to_s.empty? ? '.*' : query)
         budget = search_scan_budget(max_scan)
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        literal = search_literal(query, prefix)
+        parsed_query = SearchQuery.new(query, prefix: prefix)
+        in_degrees = search_in_degree_map
+        deep_fields = fields.include?('metadata') || fields.include?('source_code')
 
-        results = SearchResults.new(limit: limit)
+        results = SearchResults.new(limit: limit, offset: offset)
         notes = []
         phase2_scanned = 0
         phase2_bytes = 0
@@ -881,18 +885,22 @@ module Woods
                 id = entry['identifier']
                 next unless identifier_passes_prefix_suffix?(id, prefix, suffix)
 
-                if fields.include?('identifier') && pattern.match?(id)
-                  identifier_matches << [identifier_rank(id, literal), dir, entry]
-                  next
+                if fields.include?('identifier')
+                  matched = parsed_query.match_entry(id, entry['file_path'], pattern: pattern,
+                                                                             in_degree: in_degrees.fetch(id, 0))
+                  if matched
+                    identifier_matches << [matched[0], dir, entry, matched[1]]
+                    next
+                  end
                 end
-                next unless fields.include?('metadata') || fields.include?('source_code')
+                next unless deep_fields
 
                 (phase2_queues[dir] ||= []) << [entry, dir]
                 phase2_candidates += 1
               end
             end
 
-            add_ranked_identifier_matches(identifier_matches, results)
+            add_ranked_identifier_matches(identifier_matches, results, exact_total: !deep_fields)
             throw :search_done if results.result_limit_reached?
 
             queues = phase2_queues.values
@@ -941,12 +949,12 @@ module Woods
 
           notes << "search aborted: the pattern exceeded the #{SEARCH_PATTERN_TIMEOUT}s per-match limit"
           # Identifier matches already found are kept, ranked, before stopping.
-          add_ranked_identifier_matches(identifier_matches, results)
+          add_ranked_identifier_matches(identifier_matches, results, exact_total: false)
           results.stop('regex_timeout')
         end
 
         response = results.finish.response(note: notes.join('; '))
-        if fields.include?('metadata') || fields.include?('source_code')
+        if deep_fields
           response[:scan] = { scanned_units: phase2_scanned, candidate_units: phase2_candidates,
                               total_units: total_units, scanned_bytes: phase2_bytes, budget: budget }
           response[:scan][:limit_hit] = limit_hit if limit_hit
@@ -961,19 +969,63 @@ module Woods
         response
       end
 
-      # Add identifier matches best first, stopping at the page's lookahead.
-      def add_ranked_identifier_matches(matches, results)
-        matches.sort_by! { |rank, dir, entry| [rank, entry['identifier'], dir] }
-        matches.each do |_rank, dir, entry|
+      def validate_search_bounds!(offset, max_scan)
+        raise ArgumentError, 'search offset must be a non-negative Integer' unless offset.is_a?(Integer) && offset >= 0
+        return if max_scan.nil? || (max_scan.is_a?(Integer) && max_scan.positive?)
+
+        raise ArgumentError, 'search max_scan must be a positive Integer'
+      end
+      private :validate_search_bounds!
+
+      # Add identifier/path matches best first, recording the exact total when
+      # every matched entry's type is known in memory without extra disk reads.
+      def add_ranked_identifier_matches(matches, results, exact_total: false)
+        matches.sort_by! { |rank, dir, entry, _match_field| [rank, entry['identifier'], dir] }
+        results.exact_total = count_distinct_typed_matches(matches) if exact_total && in_memory_typed_matches?(matches)
+        matches.each do |_rank, dir, entry, match_field|
           type_name = search_entry_type(entry, dir, results)
           next unless type_name
 
-          results.add(identifier: entry['identifier'], type: type_name, match_field: 'identifier')
+          results.add(identifier: entry['identifier'], type: type_name, match_field: match_field)
           break if results.result_limit_reached?
         end
         matches.clear
       end
       private :add_ranked_identifier_matches
+
+      def in_memory_typed_matches?(matches)
+        matches.all? do |_rank, dir, entry, _match_field|
+          entry['scope_type'] || entry['type'] || UNIT_TYPES_BY_DIR.fetch(dir).one?
+        end
+      end
+      private :in_memory_typed_matches?
+
+      def count_distinct_typed_matches(matches)
+        seen = Set.new
+        matches.each do |_rank, dir, entry, _match_field|
+          type_name = entry['scope_type'] || entry['type'] || UNIT_TYPES_BY_DIR.fetch(dir).first
+          seen.add([type_name, entry['identifier']]) if UNIT_TYPES_BY_DIR.fetch(dir).include?(type_name)
+        end
+        seen.size
+      end
+      private :count_distinct_typed_matches
+
+      # In-degree (reverse edge count) per identifier from dependency_graph.json
+      # for search tie-breaking. Missing or unreadable graph degrades cleanly to
+      # empty counts so search never fails when only _index.json is present.
+      def search_in_degree_map
+        return @search_in_degree_map if defined?(@search_in_degree_map)
+
+        reverse = raw_graph_data['reverse']
+        @search_in_degree_map = if reverse.is_a?(Hash)
+                                  reverse.transform_values { |deps| deps.is_a?(Array) ? deps.size : 0 }
+                                else
+                                  {}
+                                end
+      rescue JSON::ParserError, IOError, SystemCallError
+        @search_in_degree_map = {}
+      end
+      private :search_in_degree_map
 
       # The deep-field budget for one search: an explicit unit count
       # (+max_scan+, then WOODS_SEARCH_MAX_SCAN) alone, or by default no unit
@@ -1001,48 +1053,6 @@ module Woods
         'seconds' if seconds && Process.clock_gettime(Process::CLOCK_MONOTONIC) - started >= seconds
       end
       private :search_scan_limit_hit
-
-      # The literal a query names, for ranking: an escaped or plain-word
-      # query compares as text; any other pattern ranks every match alike.
-      def search_literal(query, prefix)
-        return prefix if query.to_s.empty?
-
-        unescaped = query.gsub(/\\(.)/m, '\\1')
-        return unescaped.downcase if Regexp.escape(unescaped) == query
-
-        query.downcase if query.match?(%r{\A[\p{Alnum}_:/-]+\z})
-      end
-      private :search_literal
-
-      # Rank of an identifier match: [tier, matched name length, form].
-      # Tier 0 is the exact identifier, 1 an exact short name, 2 a prefix of
-      # either, 3 any other match. Forms are the identifier, its last +::+
-      # segment, its name after a +type:+ prefix and its path segments.
-      def identifier_rank(identifier, literal)
-        id = identifier.downcase
-        return [3, id.length, 0] unless literal
-
-        forms = search_name_forms(id)
-        return [0, id.length, 0] if id == literal
-
-        exact = forms.index(literal)
-        return [1, literal.length, exact] if exact
-
-        prefixed = forms.each_with_index.select { |form, _| form.start_with?(literal) }
-        return [3, id.length, 0] if prefixed.empty?
-
-        form, index = prefixed.min_by { |candidate, position| [candidate.length, position] }
-        [2, form.length, index]
-      end
-      private :identifier_rank
-
-      # A route's identifier leads with its HTTP verb, which is not part of
-      # its name: rank it by its path.
-      def search_name_forms(id)
-        id = id.sub(%r{\A[a-z]+ (?=/)}, '')
-        [id, id.split('::').last, id.sub(/\A[a-z_]+:(?!:)/, ''), *id.split('/').reject(&:empty?)].compact.uniq
-      end
-      private :search_name_forms
 
       # Scope preparation resolves from the scope facts of the complete pinned
       # unit snapshot, read once per loaded generation (F6 step 2) rather than

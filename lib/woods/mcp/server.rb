@@ -884,6 +884,7 @@ module Woods
                   description: 'Fields to search: identifier (default), source_code, metadata'
                 },
                 limit: { type: 'integer', description: 'Maximum results (default: 20)' },
+                offset: { type: 'integer', description: 'Skip this many ranked matches (default: 0)' },
                 exact_prefix: {
                   type: 'string',
                   description: 'Literal (non-regex) case-insensitive identifier prefix filter. ' \
@@ -897,8 +898,8 @@ module Woods
                 }
               }
             }
-          ) do |server_context:, query: nil, types: nil, fields: nil, limit: nil, exact_prefix: nil, exact_suffix: nil,
-                packages: nil, source_paths: nil|
+          ) do |server_context:, query: nil, types: nil, fields: nil, limit: nil, offset: nil,
+                exact_prefix: nil, exact_suffix: nil, packages: nil, source_paths: nil|
             if (query.nil? || query.empty?) &&
                (exact_prefix.nil? || exact_prefix.empty?) &&
                (exact_suffix.nil? || exact_suffix.empty?)
@@ -914,11 +915,13 @@ module Woods
             types = coerce.call(types)
             fields = coerce.call(fields)
             limit = coerce_int.call(limit)
+            offset = coerce_int.call(offset)
             search_result = reader.search(
               query,
               types: types,
               fields: fields || %w[identifier],
               limit: limit || 20,
+              offset: offset || 0,
               exact_prefix: exact_prefix,
               exact_suffix: exact_suffix,
               packages: packages, source_paths: source_paths
@@ -927,6 +930,9 @@ module Woods
             payload = {
               query: query,
               result_count: results.size,
+              offset: search_result[:offset],
+              limit: search_result[:limit],
+              total_matches: search_result[:total_matches],
               results: results,
               completeness: search_result[:completeness]
             }

@@ -27,16 +27,27 @@ RSpec.describe 'MCP search completeness contract' do
     JSON.parse(server.handle_json(JSON.generate(request))).fetch('result')
   end
 
-  it 'retains existing JSON fields while distinguishing a returned prefix from an exact total' do
+  it 'retains existing JSON fields and reports exact total_matches for paginated identifier searches' do
     result = call_search(query: '.', limit: 2)
     payload = result.dig('structuredContent', 'data')
 
     expect(result['isError']).to be(false)
-    expect(payload).to include('query' => '.', 'result_count' => 2, 'partial' => true)
+    expect(payload).to include('query' => '.', 'result_count' => 2, 'offset' => 0, 'limit' => 2,
+                               'total_matches' => 9, 'partial' => true)
     expect(payload['results'].size).to eq(2)
     expect(payload['completeness']).to eq('status' => 'partial', 'reason' => 'result_limit', 'has_more' => true,
-                                          'total_matches' => nil, 'matched_lower_bound' => 3)
+                                          'total_matches' => 9, 'matched_lower_bound' => 9)
     expect(payload['hint']).to include('Narrow')
+  end
+
+  it 'keeps total_matches unknown when a deep-field search stops at result_limit' do
+    result = call_search(query: '.', fields: ['source_code'], limit: 2)
+    payload = result.dig('structuredContent', 'data')
+
+    expect(result['isError']).to be(false)
+    expect(payload).to include('result_count' => 2, 'total_matches' => nil, 'partial' => true)
+    expect(payload['completeness']).to eq('status' => 'partial', 'reason' => 'result_limit', 'has_more' => true,
+                                          'total_matches' => nil, 'matched_lower_bound' => 3)
   end
 
   it 'reports an exact-limit exhausted result as complete through the wire' do
@@ -48,8 +59,16 @@ RSpec.describe 'MCP search completeness contract' do
   end
 
   %i[markdown plain claude].each do |format|
-    it "reports truncation and unknown total in #{format} without presenting returned count as exhaustive" do
+    it "reports truncation and exact identifier totals in #{format} without presenting returned count as exhaustive" do
       text = call_search(format: format, query: '.', limit: 2).dig('structuredContent', 'text')
+
+      expect(text).to include('2 results returned', 'partial (result_limit)', 'More matches: yes',
+                              'total matches: 9', 'matched lower bound: 9', 'Narrow')
+    end
+
+    it "reports unknown total on deep-field result_limit truncation in #{format}" do
+      text = call_search(format: format, query: '.', fields: ['source_code'], limit: 2)
+             .dig('structuredContent', 'text')
 
       expect(text).to include('2 results returned', 'partial (result_limit)', 'More matches: yes',
                               'total matches: unknown', 'matched lower bound: 3', 'Narrow')
