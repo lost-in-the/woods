@@ -80,6 +80,35 @@ RSpec.describe 'Index and source containment' do
         expect { reader.raw_graph_data }.to raise_error(IOError, /symlink index artifact/)
       end
     end
+
+    it 'allows reading a flat index when the configured index_dir root itself is a symlink' do
+      Dir.mktmpdir do |link_parent|
+        @root.join('SUMMARY.md').write("# Summary\n")
+        @root.join('dependency_graph.json').write(JSON.generate(nodes: {}, reverse: {}))
+        link_root = File.join(link_parent, 'current_index')
+        File.symlink(@root.to_s, link_root)
+
+        reader = Woods::MCP::IndexReader.new(link_root)
+        expect(reader.manifest).to eq({})
+        expect(reader.summary).to eq("# Summary\n")
+        expect(reader.raw_graph_data).to eq('nodes' => {}, 'reverse' => {})
+      end
+    end
+
+    it 'refuses symlinked precomputed flows in MCP Server' do
+      require 'woods/mcp/server'
+      Dir.mktmpdir do |outside|
+        flows_dir = @root.join('flows')
+        flows_dir.mkdir
+        secret = File.join(outside, 'secret_flow.json')
+        File.write(secret, JSON.generate(entry_point: 'PostsController#create', steps: []))
+        File.symlink(secret, flows_dir.join(Woods::FilenameUtils.flow_filename('PostsController', 'create')))
+
+        expect do
+          Woods::MCP::Server.send(:load_precomputed_flow, @root.to_s, 'PostsController#create')
+        end.to raise_error(IOError, /symlink index artifact/)
+      end
+    end
   end
 
   describe 'source extractors' do

@@ -71,12 +71,12 @@ module Woods
 
       def validate_publication!
         path = @index_dir.join(Generation::FILENAME)
-        unless path.exist?
+        unless path.exist? || path.symlink?
           raise IOError, 'published generation marker disappeared' if reader.loaded_generation
 
           return
         end
-        data = JSON.parse(AtomicFile.read(path))
+        data = JSON.parse(AtomicFile.read_contained(path, root: @index_dir))
         unless data.is_a?(Hash) && data['number'].is_a?(Integer) && data['number'].positive?
           raise IOError, 'invalid published generation marker'
         end

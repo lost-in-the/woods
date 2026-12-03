@@ -698,7 +698,7 @@ RSpec.describe Woods::FlowAssembler do
       allow(graph).to receive(:node_exists?).with('SharedService').and_return(true)
 
       reads = Hash.new(0)
-      allow(File).to receive(:read).and_wrap_original do |original, path, **kwargs|
+      allow(Woods::AtomicFile).to receive(:read_contained).and_wrap_original do |original, path, **kwargs|
         reads[File.basename(path.to_s)] += 1
         original.call(path, **kwargs)
       end
@@ -746,7 +746,7 @@ RSpec.describe Woods::FlowAssembler do
       stub_graph_defaults
 
       reads = Hash.new(0)
-      allow(File).to receive(:read).and_wrap_original do |original, path, **kwargs|
+      allow(Woods::AtomicFile).to receive(:read_contained).and_wrap_original do |original, path, **kwargs|
         reads[File.basename(path.to_s)] += 1
         original.call(path, **kwargs)
       end

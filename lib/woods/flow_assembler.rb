@@ -2,6 +2,7 @@
 
 require 'digest'
 require 'json'
+require_relative 'atomic_file'
 require 'set'
 require_relative 'ast/parser'
 require_relative 'flow_analysis/operation_extractor'
@@ -391,15 +392,18 @@ module Woods
 
       filenames.each do |filename|
         Dir.children(@extracted_dir).sort.each do |directory|
-          path = File.join(@extracted_dir, directory, filename)
-          next unless File.file?(path)
+          dir_path = File.join(@extracted_dir, directory)
+          next unless File.lstat(dir_path).directory?
 
-          # Force UTF-8: the extractor writes the routes-comment header in
-          # source_code using Unicode box-drawing characters; reading under
-          # the platform default (US-ASCII on some CIs) raises
-          # InvalidByteSequenceError before JSON parsing.
-          return JSON.parse(File.read(path, encoding: 'UTF-8'), symbolize_names: true)
-        rescue JSON::ParserError
+          path = File.join(dir_path, filename)
+          begin
+            File.lstat(path)
+          rescue Errno::ENOENT
+            next
+          end
+
+          return JSON.parse(AtomicFile.read_contained(path, root: @extracted_dir), symbolize_names: true)
+        rescue Errno::ENOENT, JSON::ParserError
           next
         end
       end

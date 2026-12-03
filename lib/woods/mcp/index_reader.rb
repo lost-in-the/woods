@@ -1528,29 +1528,7 @@ module Woods
       # @param path [Pathname] Artifact path inside the loaded generation
       # @return [String] Contents, tagged UTF-8
       def read_utf8(path)
-        assert_contained_artifact_parent!(path)
-        flags = File::RDONLY | File::NONBLOCK
-        flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
-        File.open(path.to_s, flags) do |file|
-          raise IOError, "non-regular index artifact: #{path}" unless file.stat.file?
-
-          file.binmode.read.force_encoding(Encoding::UTF_8)
-        end
-      rescue Errno::ELOOP
-        raise IOError, "symlink index artifact: #{path}"
-      end
-
-      def assert_contained_artifact_parent!(path)
-        root_real = File.realpath(current_payload_dir.to_s)
-        parent = File.dirname(path.to_s)
-        raise IOError, "symlink index directory: #{parent}" if File.lstat(parent).symlink?
-
-        parent_real = File.realpath(parent)
-        return if parent_real == root_real || parent_real.start_with?("#{root_real}#{File::SEPARATOR}")
-
-        raise IOError, "index artifact outside root: #{path}"
-      rescue Errno::ENOENT
-        nil
+        Woods::AtomicFile.read_contained(path, root: current_payload_dir)
       end
 
       # Parse a JSON payload file (manifest, graph, analysis) resolved through

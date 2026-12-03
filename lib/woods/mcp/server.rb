@@ -369,13 +369,10 @@ module Woods
           # container-side "/app/tmp/woods/flows/X_y.json"), which need not
           # resolve on the reading host at all.
           path = File.join(index_dir, 'flows', filename)
-          return nil unless File.exist?(path)
 
-          # AtomicFile.read, not File.read: flow documents carry free-text
-          # (args_hint / condition strings) that can be non-ASCII, and a bare
-          # read under LANG=C tags the result US-ASCII so the first
-          # JSON.parse raises Encoding::InvalidByteSequenceError.
-          Woods::FlowDocument.from_h(JSON.parse(Woods::AtomicFile.read(path)))
+          # AtomicFile.read_contained enforces root containment and tags UTF-8
+          # regardless of LANG=C for non-ASCII flow hints.
+          Woods::FlowDocument.from_h(JSON.parse(Woods::AtomicFile.read_contained(path, root: index_dir)))
         rescue JSON::ParserError, Errno::ENOENT, EncodingError
           # EncodingError included so ANY unreadable precomputed flow (torn,
           # corrupt, mis-encoded bytes) degrades to query-time reassembly as
@@ -2360,13 +2357,9 @@ module Woods
           return { state: 'absent' } unless index_dir
 
           path = File.join(index_dir.to_s, Woods::Watch::Status::FILENAME)
-          return { state: 'absent' } unless File.exist?(path)
 
-          # AtomicFile.read: the daemon's reasons contain em dashes, and a
-          # US-ASCII default external encoding turns a plain File.read of them
-          # into an Encoding::InvalidByteSequenceError — raising out of
-          # woods_status entirely rather than degrading it.
-          record = JSON.parse(Woods::AtomicFile.read(path))
+          # AtomicFile.read_contained enforces root containment and UTF-8.
+          record = JSON.parse(Woods::AtomicFile.read_contained(path, root: index_dir))
           # `state` is whatever the daemon last wrote, and a `kill -9`'d daemon
           # leaves `running` behind forever. `alive?` adds the two checks that
           # catch that — a recent record and, for local hosts, a live pid — so the

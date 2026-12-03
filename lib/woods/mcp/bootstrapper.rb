@@ -203,11 +203,12 @@ module Woods
 
         generation = Woods::Generation.new(output_dir: artifact.output_dir)
         manifest_path = generation.payload_dir(generation.current).join('manifest.json')
-        return false unless manifest_path.file?
+        return false unless manifest_path.exist? || manifest_path.symlink?
 
-        provenance = JSON.parse(Woods::AtomicFile.read(manifest_path))['provenance'] || {}
+        raw_manifest = Woods::AtomicFile.read_contained(manifest_path, root: artifact.output_dir)
+        provenance = JSON.parse(raw_manifest)['provenance'] || {}
         provenance['mode'] == 'woods_static_ruby_source' && provenance['embeddings'] == 'absent'
-      rescue JSON::ParserError, SystemCallError
+      rescue JSON::ParserError, IOError, SystemCallError
         false
       end
       private_class_method :static_source_map_without_embeddings?
@@ -419,10 +420,12 @@ module Woods
         return nil unless captured_dump
 
         embedded = artifact.dump_config_path(captured_dump)
-        if embedded.exist?
-          ResolvedConfig.from_hash(JSON.parse(embedded.read(encoding: Encoding::UTF_8)))
-        elsif artifact.config_path.exist?
-          ResolvedConfig.from_hash(JSON.parse(artifact.config_path.read(encoding: Encoding::UTF_8)))
+        if embedded.exist? || embedded.symlink?
+          ResolvedConfig.from_hash(JSON.parse(Woods::AtomicFile.read_contained(embedded, root: artifact.output_dir)))
+        elsif artifact.config_path.exist? || artifact.config_path.symlink?
+          ResolvedConfig.from_hash(
+            JSON.parse(Woods::AtomicFile.read_contained(artifact.config_path, root: artifact.output_dir))
+          )
         end
       end
       private_class_method :captured_stored_config
@@ -846,7 +849,8 @@ module Woods
         # holding any non-ASCII identifier raised
         # Encoding::InvalidByteSequenceError — a locale bug that the M6
         # degraded-state honesty turned into a full retrieval outage.
-        graph = Woods::DependencyGraph.from_h(JSON.parse(Woods::AtomicFile.read(graph_json)))
+        raw_graph = Woods::AtomicFile.read_contained(graph_json, root: artifact.output_dir)
+        graph = Woods::DependencyGraph.from_h(JSON.parse(raw_graph))
         Woods::Storage::GraphStore::Memory.new(graph)
       rescue Woods::Storage::InapplicableBackend
         raise
