@@ -1210,6 +1210,7 @@ module Woods
       # Coverage migration still runs before the publication decision. Only
       # the disposable staged graph write can wait until a publish is needed.
       defer_graph_write = !@payload_dir.nil? && touched.empty? && !withdrew_flows
+      previous_namespace_files = published_namespace_files if touched.empty? && !withdrew_flows
       profile_phase(defer_graph_write ? 'git coverage backfill' : 'graph write') do
         backfill_git_source_counts
         write_dependency_graph unless defer_graph_write
@@ -1228,7 +1229,7 @@ module Woods
       commits_changed = profile_phase('commit table') { refresh_commit_table }
       namespace_files_changed =
         touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed &&
-        namespace_files_changed?
+        namespace_files_changed?(previous_namespace_files)
 
       if touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed && !namespace_files_changed
         Rails.logger.info '[Woods] Incremental run changed nothing — leaving manifest timestamp untouched'
@@ -3488,17 +3489,22 @@ module Woods
       NamespaceFiles.new(root: Rails.root).build(@dependency_graph)
     end
 
-    def namespace_files_changed?
-      return false unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
+    def published_namespace_files
+      return nil unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
 
       graph_path = payload_dir.join('dependency_graph.json')
-      return false unless graph_path.file?
+      return nil unless graph_path.file?
 
       published = JSON.parse(AtomicFile.read(graph_path))
-      previous = published.is_a?(Hash) && published['namespace_files'].is_a?(Hash) ? published['namespace_files'] : {}
-      build_namespace_files != previous
+      published.is_a?(Hash) && published['namespace_files'].is_a?(Hash) ? published['namespace_files'] : {}
     rescue JSON::ParserError, IOError, SystemCallError
-      false
+      nil
+    end
+
+    def namespace_files_changed?(previous = published_namespace_files)
+      return false if previous.nil?
+
+      build_namespace_files != previous
     end
 
     # @return [Array(Hash, Hash)] the report for the reconciled graph and the

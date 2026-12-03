@@ -375,10 +375,12 @@ module Woods
         end
 
         def read_manifest(generation, marker)
-          path = generation.payload_dir(marker).join('manifest.json')
-          return unless path.file? && path.size <= MAX_MANIFEST_BYTES
+          payload_dir = generation.payload_dir(marker)
+          path = payload_dir.join('manifest.json')
+          stat = File.lstat(path.to_s)
+          return unless stat.file? && stat.size <= MAX_MANIFEST_BYTES
 
-          data = JSON.parse(AtomicFile.read(path))
+          data = JSON.parse(AtomicFile.read_contained(path, root: payload_dir))
           data.is_a?(Hash) ? data : nil
         rescue StandardError
           nil

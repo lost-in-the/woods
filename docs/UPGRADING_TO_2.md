@@ -45,7 +45,7 @@ eviction; disabling both can retain them indefinitely. See
 | Typed graph identity variants | Custom graph consumers may assume one node per identifier | Re-index; update custom consumers to handle type variants |
 | Atomic generations via `generation.json` | Custom scripts that read root `manifest.json` may fail | Follow the payload pointer or use Woods readers/tasks |
 | `mcp >= 1.2, < 2.0` and protocol negotiation | Old lockfiles or manually pinned protocol versions can fail | Bundle update Woods/MCP; normally leave protocol version unset |
-| Index MCP surface aligned to executable wiring | Agents may ask for tools that only exist as conditional schemas | Update agent instructions to the 14-tool default |
+| Index MCP surface aligned to executable wiring | Agents may ask for tools that only exist as conditional schemas | Update agent instructions to the 16-tool default |
 | Durable-store reconciliation and a 30% purge guard | The first v2 embed may refuse a legitimate rename-heavy deletion | Back up, inspect the deletion, then use the one-run override only if correct |
 | Explicit `config.embedding_model` selects the embedding model | An old assignment that embedding ignored can now change the produced vectors; `embedding_options[:model]` takes precedence | Verify the effective model and rebuild embeddings when it changes, even if the dimension stays the same |
 | Embedding dimension preflight | A previously tolerated model/store mismatch now fails before writing | Rebuild into a store with the configured dimension |
@@ -492,7 +492,7 @@ A v1 gem cannot translate a v2 index or durable vector store back to v1 identifi
 > and restorable backups.
 > Do not use purge overrides, create or rotate tokens, change credentials, or modify shared infrastructure without
 > asking me.
-> Perform a clean v2 extraction, validate it, update MCP instructions to the packaged 14-tool Index surface, and return
+> Perform a clean v2 extraction, validate it, update MCP instructions to the packaged 16-tool Index surface, and return
 > the completed verification checklist plus rollback location.
 
 For failures, use [Troubleshooting](TROUBLESHOOTING.md). For current setup, use [Getting started](GETTING_STARTED.md).

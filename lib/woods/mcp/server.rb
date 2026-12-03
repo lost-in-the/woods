@@ -498,13 +498,11 @@ module Woods
           # container-side "/app/tmp/woods/flows/X_y.json"), which need not
           # resolve on the reading host at all.
           path = File.join(index_dir, 'flows', filename)
-          return nil unless File.exist?(path)
 
-          # AtomicFile.read, not File.read: flow documents carry free-text
-          # (args_hint / condition strings) that can be non-ASCII, and a bare
-          # read under LANG=C tags the result US-ASCII so the first
-          # JSON.parse raises Encoding::InvalidByteSequenceError.
-          Woods::FlowDocument.from_h(JSON.parse(Woods::AtomicFile.read(path)))
+          # AtomicFile.read_contained, not File.read: enforces index-root
+          # containment without following symlinks or blocking on FIFOs, and
+          # tags UTF-8 regardless of LANG=C for non-ASCII flow hints.
+          Woods::FlowDocument.from_h(JSON.parse(Woods::AtomicFile.read_contained(path, root: index_dir)))
         rescue JSON::ParserError, Errno::ENOENT, EncodingError
           # EncodingError included so ANY unreadable precomputed flow (torn,
           # corrupt, mis-encoded bytes) degrades to query-time reassembly as
@@ -3333,19 +3331,15 @@ module Woods
           return { state: 'absent' } unless index_dir
 
           path = File.join(index_dir.to_s, Woods::Watch::Status::FILENAME)
-          return { state: 'absent' } unless File.exist?(path)
 
           # `recorded_state` is whatever the daemon last wrote, and a `kill -9`'d
           # daemon leaves `running` behind forever. `state` is derived from the
           # liveness verdict at read time (`stale`, `dead`) so a reader that
           # branches on it alone cannot take a dead daemon for a live one;
           # `alive` and `recorded_state` keep both answers visible.
-          # Parse first so an unreadable file stays `absent` (Status#read would
-          # soften it to a synthetic `stopped`). AtomicFile.read: the daemon's
-          # reasons contain em dashes, and a US-ASCII default external encoding
-          # turns a plain File.read of them into an
-          # Encoding::InvalidByteSequenceError.
-          JSON.parse(Woods::AtomicFile.read(path))
+          # Parse first so an unreadable or symlinked file stays `absent`
+          # (Status#read would soften it to a synthetic `stopped`).
+          JSON.parse(Woods::AtomicFile.read_contained(path, root: index_dir))
           record = Woods::Watch::Status.new(output_dir: index_dir).report
           section = { state: record['state'], recorded_state: record['recorded_state'],
                       reason: record['reason'], generation: record['generation'],

@@ -7,6 +7,7 @@ require 'json'
 require 'pathname'
 require 'set'
 
+require_relative '../atomic_file'
 require_relative '../build_identity'
 require_relative '../generation'
 require_relative '../graph_analyzer'
@@ -1481,9 +1482,14 @@ module Woods
 
           # Intentionally outlives this method; the last overlapping pin
           # closes it in #release_payload_retention_pin.
-          file = File.open( # rubocop:disable Style/FileOpen
-            expected_dir.join('manifest.json').to_s, File::RDONLY
-          )
+          manifest_path = expected_dir.join('manifest.json').to_s
+          flags = File::RDONLY | File::NONBLOCK
+          flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
+          file = File.open(manifest_path, flags) # rubocop:disable Style/FileOpen
+          unless file.stat.file?
+            file.close
+            raise IOError, "non-regular index artifact: #{manifest_path}"
+          end
           file.flock(File::LOCK_SH)
           marker = published_marker
           resolved = resolve_payload_dir(marker)
@@ -1496,6 +1502,9 @@ module Woods
           file.flock(File::LOCK_UN)
           file.close
           load_generation(marker) unless marker.number.zero?
+        rescue Errno::ELOOP
+          file&.close unless file&.closed?
+          raise IOError, "symlink index artifact: #{expected_dir.join('manifest.json')}"
         rescue Woods::Generation::InvalidMarker
           file&.close unless file&.closed?
           raise
@@ -1963,16 +1972,22 @@ module Woods
           return reused if reused
         end
 
-        data = File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
-          raise IOError, "non-regular unit file: #{dir}/#{filename}" unless file.stat.file?
+        flags = File::RDONLY | File::NONBLOCK
+        flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
+        data = begin
+          File.open(path, flags) do |file|
+            raise IOError, "non-regular unit file: #{dir}/#{filename}" unless file.stat.file?
 
-          # Decode the checked descriptor's bytes as UTF-8, independent of the
-          # process locale. JSON parsers may accept invalid UTF-8 verbatim, so
-          # validate before parsing instead of replacing malformed source bytes.
-          content = file.binmode.read.force_encoding(Encoding::UTF_8)
-          raise JSON::ParserError, "invalid UTF-8 in unit file: #{dir}/#{filename}" unless content.valid_encoding?
+            # Decode the checked descriptor's bytes as UTF-8, independent of the
+            # process locale. JSON parsers may accept invalid UTF-8 verbatim, so
+            # validate before parsing instead of replacing malformed source bytes.
+            content = file.binmode.read.force_encoding(Encoding::UTF_8)
+            raise JSON::ParserError, "invalid UTF-8 in unit file: #{dir}/#{filename}" unless content.valid_encoding?
 
-          decode ? decode.call(content) : JSON.parse(content)
+            decode ? decode.call(content) : JSON.parse(content)
+          end
+        rescue Errno::ELOOP
+          raise IOError, "symlink unit file: #{dir}/#{filename}"
         end
         unless valid_published_unit?(data, dir, identifier)
           raise IOError, build_gap_message || "typed unit identity mismatch: #{dir}/#{filename}"
@@ -2096,29 +2111,7 @@ module Woods
       # @param path [Pathname] Artifact path inside the loaded generation
       # @return [String] Contents, tagged UTF-8
       def read_utf8(path)
-        assert_contained_artifact_parent!(path)
-        flags = File::RDONLY | File::NONBLOCK
-        flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
-        File.open(path.to_s, flags) do |file|
-          raise IOError, "non-regular index artifact: #{path}" unless file.stat.file?
-
-          file.binmode.read.force_encoding(Encoding::UTF_8)
-        end
-      rescue Errno::ELOOP
-        raise IOError, "symlink index artifact: #{path}"
-      end
-
-      def assert_contained_artifact_parent!(path)
-        root_real = File.realpath(current_payload_dir.to_s)
-        parent = File.dirname(path.to_s)
-        raise IOError, "symlink index directory: #{parent}" if File.lstat(parent).symlink?
-
-        parent_real = File.realpath(parent)
-        return if parent_real == root_real || parent_real.start_with?("#{root_real}#{File::SEPARATOR}")
-
-        raise IOError, "index artifact outside root: #{path}"
-      rescue Errno::ENOENT
-        nil
+        Woods::AtomicFile.read_contained(path, root: current_payload_dir)
       end
 
       # Parse a JSON payload file (manifest, graph, analysis) resolved through

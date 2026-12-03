@@ -187,10 +187,10 @@ Canonical guides: [AGENT_GUIDE.md](https://github.com/lost-in-the/woods/blob/v2.
 
 ## Lexical retrieval capability check
 
-This is a development capability. Before proposing it, verify the installed gem
-exposes `Woods::Configuration#retrieval_mode` and its matching guide documents
-`WOODS_RETRIEVAL_MODE`. Keep the installed-version preflight; do not infer support
-from the plugin version or an unreleased checkout.
+Lexical retrieval is available from `2.0.0.beta3`. Before proposing it, verify
+the installed gem exposes `Woods::Configuration#retrieval_mode` and its matching
+guide documents `WOODS_RETRIEVAL_MODE`. Keep the installed-version preflight; do
+not infer support from the plugin version or an unreleased checkout.
 
 When status reports lexical mode, use the matching fields/terms as discovery
 evidence and verify key units with `lookup`. At most 20 eligible matching
