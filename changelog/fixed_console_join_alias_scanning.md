@@ -1,1 +1,0 @@
-- Keep ordinary unaliased `console_sql` joins and `JOIN ... USING (...)` available while retaining the redaction rules for whole-row values and relation column alias lists.

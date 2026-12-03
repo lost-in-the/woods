@@ -1,2 +1,0 @@
-- Apply credential-aware scanning and bounded messages consistently to Woods-owned Console diagnostic logs, including credential refresh.
-- Retain the immediately preceding credential set through one rotation window across live response and diagnostic scanners.

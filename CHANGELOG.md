@@ -7,12 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.5] - 2026-12-03
+
 ### Security
 
 - Require dependency releases containing the MCP OAuth-discovery and Crass CSS-tokenization security fixes across supported Ruby and Rails versions.
 - Refuse symlinked type directories, `_index.json` files and unit files when the MCP Index Server reads units, so an index cannot serve a file from outside its output directory. Read initializer, environment and rake task source only when it resolves under `Rails.root`; links that stay inside the application still extract.
 - Make the retrieval query classifier's "rails ... work" and "solid queue ... recur" patterns linear. Before Ruby 3.2 a crafted retrieval query could hold a worker indefinitely.
 - Stop registering `console_eval` in every packaged Console mode (rake/stdio, Docker, Rack middleware and bridge), matching 2.1.0. **Compatibility:** a host that sets `WOODS_CONSOLE_UNSAFE_EVAL=true` or `console_unsafe_eval_enabled = true`, or passes `unsafe_eval_confirmation:` / `unsafe_eval_audit_log_path:`, now refuses to boot with `Woods::ConfigurationError`. Unset the flag, remove the eval options, and use `console_query` or `console_sql`. See the Console guide.
+- Apply credential-aware scanning and bounded messages consistently to Woods-owned Console diagnostic logs, including credential refresh.
+- Retain the immediately preceding credential set through one rotation window across live response and diagnostic scanners.
+- Harden Console SQL policy checks for SQLite parameter tokens, primary-key aliases and ambiguous duplicate output names. Refuse unresolved positional ordering/grouping over wildcard projections, including mixed projections and alternate integer spellings. Reject unterminated comments before applying fetch limits, and bound sparse Markdown table expansion before rendering. Existing ordinary reads remain available; newly refused ambiguous SQL should use declared unaliased columns or structured Console tools.
+- Bound Console responses with configurable whole-value and encoded-result budgets, and apply a default SQL row cap before fetching. Oversized results receive a content-free refusal; EXPLAIN remains subject to byte limits without a row wrapper. See the Console guide for compatibility and allocation limits.
+- Preserve SQL result column identity when applying Console row caps across supported adapters. Report row-cap truncation explicitly and refuse unsupported row-count clauses. Keep diagnostic credential refresh and native adapter regression checks aligned across maintenance lines. Refuse ambiguous protected SQLite result headers.
+- Isolate Console database work in a rolled-back transaction or savepoint on the leased connection, preserving caller transaction state and adapter timeout settings.
+- Replace the backtracking `form_with` / `form_for` action-helper regex in shared
+  and ERB navigation scanners with a linear-time scanner (`FormActionScan`).
+
+### Fixed
+
+- Keep ordinary unaliased `console_sql` joins and `JOIN ... USING (...)` available while retaining the redaction rules for whole-row values and relation column alias lists.
 
 ## [1.6.4] - 2026-09-26
 
