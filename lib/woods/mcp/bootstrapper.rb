@@ -315,8 +315,9 @@ module Woods
         return nil unless artifact
 
         graph_json = artifact.output_dir.join('dependency_graph.json')
-        return nil unless graph_json.exist?
+        return nil unless graph_json.exist? || graph_json.symlink?
 
+        require_relative '../atomic_file'
         require_relative '../dependency_graph'
         require_relative '../storage/graph_store'
 
@@ -328,7 +329,8 @@ module Woods
                 'stores. Populate the durable backend via the extraction write path instead.'
         end
 
-        graph = Woods::DependencyGraph.from_h(JSON.parse(graph_json.read))
+        raw_graph = Woods::AtomicFile.read_contained(graph_json, root: artifact.output_dir)
+        graph = Woods::DependencyGraph.from_h(JSON.parse(raw_graph))
         Woods::Storage::GraphStore::Memory.new(graph)
       rescue Woods::Storage::InapplicableBackend
         raise

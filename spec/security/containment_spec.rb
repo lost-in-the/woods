@@ -90,6 +90,33 @@ RSpec.describe 'Index and source containment' do
       expect { reader.raw_graph_data }.to raise_error(IOError, /symlink index artifact/)
     end
 
+    it 'allows reading an index when the configured index_dir root itself is a symlink' do
+      Dir.mktmpdir do |link_parent|
+        @root.join('SUMMARY.md').write("# Summary\n")
+        @root.join('dependency_graph.json').write(JSON.generate(nodes: {}, reverse: {}))
+        link_root = File.join(link_parent, 'current_index')
+        File.symlink(@root.to_s, link_root)
+
+        reader = described_class.new(link_root)
+        expect(reader.manifest).to eq({})
+        expect(reader.summary).to eq("# Summary\n")
+        expect(reader.raw_graph_data).to eq('nodes' => {}, 'reverse' => {})
+      end
+    end
+
+    it 'rejects symlinked precomputed flows in MCP Server' do
+      require 'woods/mcp/server'
+      flows_dir = @root.join('flows')
+      flows_dir.mkdir
+      secret = @outside.join('secret_flow.json')
+      secret.write(JSON.generate(entry_point: 'PostsController#create', steps: []))
+      File.symlink(secret, flows_dir.join(Woods::FilenameUtils.flow_filename('PostsController', 'create')))
+
+      expect do
+        Woods::MCP::Server.send(:load_precomputed_flow, @root.to_s, 'PostsController#create')
+      end.to raise_error(IOError, /symlink index artifact/)
+    end
+
     it 'rejects a cached unit after _index.json is replaced by a symlink' do
       models.mkdir
       index_path.write(post_index)

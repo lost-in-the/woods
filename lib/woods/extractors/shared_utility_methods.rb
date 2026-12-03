@@ -46,7 +46,9 @@ module Woods
         return unless resolved.start_with?(root)
 
         parent = File.dirname(resolved)
-        return if File.lstat(parent).symlink? || !File.realpath(parent).start_with?(root.delete_suffix(File::SEPARATOR))
+        parent_real = File.realpath(parent)
+        root_no_sep = root.delete_suffix(File::SEPARATOR)
+        return if File.lstat(parent).symlink? || (parent_real != root_no_sep && !parent_real.start_with?(root))
 
         flags = File::RDONLY | File::NONBLOCK
         flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)

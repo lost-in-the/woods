@@ -228,11 +228,6 @@ module Woods
       # and call build_route_helper_map in its initializer.
       ROUTE_HELPER_PATTERN = /\b(\w+)_(path|url)\b/
 
-      # Match form_with/form_for with a named route helper as the action/url.
-      # Scans only within the form opening tag (up to the first `do`, `%>`, or `end`)
-      # to avoid matching unrelated _path/_url helpers that appear after the form.
-      FORM_ACTION_HELPER = /form_(with|for)\b[^%]*?(\w+)_(path|url)/
-
       # Scan source for named route helpers and resolve them to controller targets.
       #
       # Gated by +Woods.configuration.extract_navigation_edges+.

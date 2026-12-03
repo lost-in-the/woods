@@ -4,6 +4,7 @@ require 'active_support/core_ext/object/blank'
 require 'active_support/core_ext/string/inflections'
 require 'digest'
 require 'json'
+require_relative '../atomic_file'
 require 'pathname'
 require 'set'
 
@@ -531,29 +532,7 @@ module Woods
       # Read a regular file without following a link swapped in after the
       # caller's symlink check.
       def read_contained_file(path)
-        assert_contained_parent!(path)
-        flags = File::RDONLY | File::NONBLOCK
-        flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
-        File.open(path.to_s, flags) do |file|
-          raise IOError, "non-regular index file: #{path}" unless file.stat.file?
-
-          file.binmode.read.force_encoding(Encoding::UTF_8)
-        end
-      rescue Errno::ELOOP
-        raise IOError, "symlink index artifact: #{path}"
-      end
-
-      def assert_contained_parent!(path)
-        root_real = File.realpath(@index_dir.to_s)
-        parent = File.dirname(path.to_s)
-        raise IOError, "symlink index directory: #{parent}" if File.lstat(parent).symlink?
-
-        parent_real = File.realpath(parent)
-        return if parent_real == root_real || parent_real.start_with?("#{root_real}#{File::SEPARATOR}")
-
-        raise IOError, "index artifact outside root: #{path}"
-      rescue Errno::ENOENT
-        nil
+        Woods::AtomicFile.read_contained(path, root: @index_dir)
       end
 
       # Parse a JSON file relative to the index directory.

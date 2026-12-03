@@ -25,12 +25,6 @@ module Woods
         # shared with {SharedDependencyScanner}.
         ROUTE_HELPER_PATTERN = /\b(\w+)_(path|url)\b/
 
-        # Matches form_with / form_for calls whose action is a named
-        # route helper. ERB-flavored (`[^%]*?` stops at the next `%`
-        # which appears at ERB tag terminators and HAML tag starts) —
-        # when HAML/Slim land they will define their own form pattern.
-        FORM_ACTION_HELPER = /form_(with|for)\b[^%]*?(\w+)_(path|url)/
-
         # Common Rails view helper methods to detect in template source.
         COMMON_HELPERS = %w[
           link_to

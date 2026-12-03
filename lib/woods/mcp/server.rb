@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require_relative '../atomic_file'
 require 'logger'
 require 'mcp'
 require 'open3'
@@ -272,9 +273,8 @@ module Woods
           # legitimately precomputed flow always resolves to the file on disk.
           filename = Woods::FilenameUtils.flow_filename(controller, action)
           path = File.join(index_dir, 'flows', filename)
-          return nil unless File.exist?(path)
 
-          Woods::FlowDocument.from_h(JSON.parse(File.read(path)))
+          Woods::FlowDocument.from_h(JSON.parse(Woods::AtomicFile.read_contained(path, root: index_dir)))
         rescue JSON::ParserError, Errno::ENOENT
           nil
         end
