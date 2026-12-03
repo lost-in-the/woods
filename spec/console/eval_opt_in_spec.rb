@@ -4,11 +4,12 @@ require 'spec_helper'
 require 'woods'
 require 'woods/console/server'
 
-RSpec.describe 'console_eval opt-in safety contract' do
+RSpec.describe 'console_eval packaged boundary' do
   let(:registry) { { 'User' => %w[id email] } }
   let(:validator) { Woods::Console::ModelValidator.new(registry: registry) }
   let(:connection) { instance_double('Connection') }
   let(:safe_context) { Woods::Console::SafeContext.new(connection: connection) }
+  let(:bridge_config) { { 'mode' => 'direct', 'command' => 'echo test' } }
 
   before do
     allow(connection).to receive(:transaction) do |&block|
@@ -26,6 +27,10 @@ RSpec.describe 'console_eval opt-in safety contract' do
   after do
     ENV.delete('WOODS_CONSOLE_UNSAFE_EVAL')
     Woods.configure { |c| c.console_unsafe_eval_enabled = nil }
+  end
+
+  def registered_tools(server)
+    server.instance_variable_get(:@tools)
   end
 
   describe 'Woods::Console::Server.unsafe_eval_enabled?' do
@@ -55,128 +60,85 @@ RSpec.describe 'console_eval opt-in safety contract' do
     end
   end
 
-  describe 'console_eval tool description' do
-    let(:server) do
-      Woods::Console::Server.build_embedded(model_validator: validator, safe_context: safe_context)
-    end
-    let(:description) { server.instance_variable_get(:@tools)['console_eval'].description }
-
-    it 'states the tool is currently disabled' do
-      expect(description).to match(/disabled|refusal/i)
+  describe 'tool registration' do
+    it 'never registers console_eval in embedded mode' do
+      server = Woods::Console::Server.build_embedded(model_validator: validator, safe_context: safe_context)
+      expect(registered_tools(server)).not_to have_key('console_eval')
     end
 
-    it 'instructs the agent to surface the proposed snippet to the user before invoking' do
-      expect(description).to match(/show|surface|present/i)
-      expect(description).to match(/before|first|manually/i)
+    it 'never registers console_eval in embedded read mode' do
+      server = Woods::Console::Server.build_embedded(model_validator: validator, safe_context: safe_context,
+                                                     read_tools_enabled: true)
+      expect(registered_tools(server)).not_to have_key('console_eval')
+      expect(registered_tools(server)).to include('console_sql', 'console_query')
     end
 
-    it 'names console_query and console_sql as the alternatives' do
-      expect(description).to include('console_query')
-      expect(description).to include('console_sql')
+    it 'never registers console_eval in bridge mode' do
+      server = Woods::Console::Server.build(config: bridge_config)
+      expect(registered_tools(server)).not_to have_key('console_eval')
+    end
+
+    it 'refuses a console_eval tool call as an unknown tool' do
+      server = Woods::Console::Server.build_embedded(model_validator: validator, safe_context: safe_context)
+      response = server.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+                                 params: { name: 'console_eval', arguments: { code: '1 + 1' } } })
+
+      expect(response.dig(:error, :data).to_s + response.dig(:error, :message).to_s).to match(/console_eval/)
+      expect(response).not_to have_key(:result)
     end
   end
 
-  describe 'build_embedded with unsafe eval flag' do
-    context 'when the flag is off (default)' do
-      it 'does not emit a banner' do
+  describe 'opting in' do
+    let(:wired_kwargs) do
+      {
+        unsafe_eval_confirmation: Woods::Console::Confirmation.new(mode: :auto_approve),
+        unsafe_eval_audit_log_path: '/tmp/audit.jsonl'
+      }
+    end
+
+    it 'builds without a banner when the flag is off' do
+      expect do
+        Woods::Console::Server.build_embedded(model_validator: validator, safe_context: safe_context)
+      end.not_to output(/WOODS_CONSOLE_UNSAFE_EVAL/).to_stderr
+    end
+
+    it 'refuses to boot embedded mode when the environment flag is on, even with collaborators wired' do
+      ENV['WOODS_CONSOLE_UNSAFE_EVAL'] = 'true'
+
+      expect do
+        Woods::Console::Server.build_embedded(model_validator: validator, safe_context: safe_context, **wired_kwargs)
+      end.to raise_error(Woods::ConfigurationError, /console_eval is not available/)
+    end
+
+    it 'refuses to boot embedded mode when the config flag is on' do
+      Woods.configure { |c| c.console_unsafe_eval_enabled = true }
+
+      expect do
+        Woods::Console::Server.build_embedded(model_validator: validator, safe_context: safe_context)
+      end.to raise_error(Woods::ConfigurationError, /console_eval is not available/)
+    end
+
+    it 'refuses to boot embedded mode when legacy eval collaborators are passed with the flag off' do
+      wired_kwargs.each do |key, value|
         expect do
-          Woods::Console::Server.build_embedded(
-            model_validator: validator, safe_context: safe_context
-          )
-        end.not_to output(/WOODS_CONSOLE_UNSAFE_EVAL/).to_stderr
+          Woods::Console::Server.build_embedded(model_validator: validator, safe_context: safe_context, key => value)
+        end.to raise_error(Woods::ConfigurationError, /console_eval is not available/), key.to_s
       end
     end
 
-    context 'when the flag is on in a non-production environment' do
-      before { ENV['WOODS_CONSOLE_UNSAFE_EVAL'] = 'true' }
+    it 'refuses to boot bridge mode when the flag is on' do
+      ENV['WOODS_CONSOLE_UNSAFE_EVAL'] = 'true'
 
-      let(:wired_kwargs) do
-        {
-          unsafe_eval_confirmation: Woods::Console::Confirmation.new(mode: :auto_deny),
-          unsafe_eval_audit_log_path: '/tmp/audit.jsonl'
-        }
-      end
-
-      it 'emits a loud warning banner to stderr' do
-        expect do
-          Woods::Console::Server.build_embedded(
-            model_validator: validator, safe_context: safe_context, **wired_kwargs
-          )
-        end.to output(/WOODS_CONSOLE_UNSAFE_EVAL/).to_stderr
-      end
-
-      it 'builds the server when collaborators are wired' do
-        server = Woods::Console::Server.build_embedded(
-          model_validator: validator, safe_context: safe_context, **wired_kwargs
-        )
-        expect(server).to be_a(MCP::Server)
-      end
+      expect { Woods::Console::Server.build(config: bridge_config) }
+        .to raise_error(Woods::ConfigurationError, /console_eval is not available/)
     end
 
-    context 'when the flag is on in Rails production' do
-      before do
-        ENV['WOODS_CONSOLE_UNSAFE_EVAL'] = 'true'
-        rails = class_double('Rails').as_stubbed_const
-        env = instance_double('Rails::Env', production?: true)
-        allow(rails).to receive(:env).and_return(env)
-      end
+    it 'boots when the flag is explicitly off in config despite the environment' do
+      ENV['WOODS_CONSOLE_UNSAFE_EVAL'] = 'true'
+      Woods.configure { |c| c.console_unsafe_eval_enabled = false }
 
-      it 'refuses to boot and raises a ConfigurationError' do
-        expect do
-          Woods::Console::Server.build_embedded(
-            model_validator: validator, safe_context: safe_context
-          )
-        end.to raise_error(Woods::ConfigurationError, /production/i)
-      end
-    end
-
-    context 'fail-closed: flag on but collaborators missing' do
-      before { ENV['WOODS_CONSOLE_UNSAFE_EVAL'] = 'true' }
-
-      it 'refuses to boot when no Confirmation is provided' do
-        expect do
-          Woods::Console::Server.build_embedded(
-            model_validator: validator, safe_context: safe_context,
-            unsafe_eval_audit_log_path: '/tmp/audit.jsonl'
-          )
-        end.to raise_error(Woods::ConfigurationError, /Confirmation/i)
-      end
-
-      it 'refuses to boot when no audit-log path is provided' do
-        expect do
-          Woods::Console::Server.build_embedded(
-            model_validator: validator, safe_context: safe_context,
-            unsafe_eval_confirmation: Woods::Console::Confirmation.new(mode: :auto_deny)
-          )
-        end.to raise_error(Woods::ConfigurationError, /audit-log/i)
-      end
-
-      it 'boots when both collaborators are provided' do
-        server = Woods::Console::Server.build_embedded(
-          model_validator: validator, safe_context: safe_context,
-          unsafe_eval_confirmation: Woods::Console::Confirmation.new(mode: :auto_deny),
-          unsafe_eval_audit_log_path: '/tmp/audit.jsonl'
-        )
-        expect(server).to be_a(MCP::Server)
-      end
-
-      it 'reads collaborators from Woods.configuration when kwargs are nil' do
-        Woods.configure do |c|
-          c.console_unsafe_eval_confirmation = Woods::Console::Confirmation.new(mode: :auto_deny)
-          c.console_unsafe_eval_audit_log_path = '/tmp/audit.jsonl'
-        end
-
-        expect do
-          Woods::Console::Server.build_embedded(
-            model_validator: validator, safe_context: safe_context
-          )
-        end.not_to raise_error
-      ensure
-        Woods.configure do |c|
-          c.console_unsafe_eval_confirmation = nil
-          c.console_unsafe_eval_audit_log_path = nil
-        end
-      end
+      server = Woods::Console::Server.build_embedded(model_validator: validator, safe_context: safe_context)
+      expect(registered_tools(server)).not_to have_key('console_eval')
     end
   end
 end

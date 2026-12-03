@@ -271,7 +271,7 @@ Require explicit confirmation or have strict validation.
 
 | Tool | Description |
 |------|-------------|
-| `console_eval` | Execute Ruby code (requires confirmation, 10s timeout) |
+| `console_eval` | Not registered in any packaged mode from 1.6.5 (see the Console guide) |
 | `console_sql` | Execute read-only SQL (SELECT only, validated) |
 | `console_query` | Enhanced query builder with joins and grouping |
 

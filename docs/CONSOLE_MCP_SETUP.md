@@ -369,7 +369,7 @@ All 31 tools are registered and visible in the MCP server regardless of transpor
 
 | Tool | Description |
 |------|-------------|
-| `console_eval` | Execute arbitrary Ruby code (requires confirmation, 10s timeout) |
+| `console_eval` | Not registered in any packaged mode from 1.6.5. See [`console_eval` not registered](#console_eval-not-registered-165). |
 | `console_sql` | Execute read-only SQL — `SELECT` and `WITH...SELECT` only |
 | `console_query` | Enhanced query builder with joins, grouping, and HAVING |
 
@@ -486,7 +486,7 @@ Two complementary defenses share this flag, both gating credential exfiltration 
 
 - **Parse-time eval guard.** `Woods::Console::EvalGuard` walks the normalized AST of every `console_eval` payload and raises before the bridge ever sees it when the snippet reaches `Rails.application.credentials.*`, `Rails.application.secrets.*`, `ENV` (any form), reflection escapes (`eval`, `instance_eval`, `send`, `const_get`, `binding`, etc.), or credential-file reads (`File.read('config/master.key')`, `File.read('config/credentials.yml.enc')`, etc.). Refusal yields a clean MCP error response (`error: true`) — no transport-level exception, no partial output. Unparseable payloads are also refused, since a snippet that won't parse can't be reasoned about.
 
-  **Reachability (v0.2).** EvalGuard is the first of five controls on the embedded `console_eval` opt-in — see [`console_eval` opt-in (`WOODS_CONSOLE_UNSAFE_EVAL`)](#console_eval-opt-in-woods_console_unsafe_eval) below. On hosts that haven't opted in, `console_eval` still short-circuits with the `eval_disabled` refusal and this guard is not reached. Bridge-process mode (in development) will call the same guard before shipping the payload to the remote worker.
+  **Reachability (1.6.5).** No packaged mode registers `console_eval`, so a supported Console server never reaches this guard. See [`console_eval` not registered](#console_eval-not-registered-165).
 
 - **Boot-time credential index.** `Woods::Console::CredentialIndex` walks `Rails.application.credentials.config` once at server boot, collects every string leaf with length ≥ 12, and substring-redacts those values from every MCP response. This catches credentials whose *shape* the scanner doesn't recognize but whose *exact contents* Rails already knows — Twilio auth tokens, hand-rolled HMAC seeds, third-party webhook signing keys, custom OAuth client secrets. Hits are marked `[REDACTED:credential]` (distinct from the scanner's `[REDACTED]`) and counted under a `:credential_index` key so audit output shows which layer caught the leak.
 
@@ -799,62 +799,12 @@ The rake task redirects stdout to stderr before Rails boots specifically to prev
 The embedded executor (used in Options A–C) implements the 9 Tier 1 tools plus, when opted in, the two Tier 4 read tools `console_sql` and `console_query`.
 
 - For `console_sql` and `console_query`: pass `embedded_read_tools: true` when mounting `Woods::Console::RackMiddleware` (see [Unlocking `console_sql` / `console_query` in embedded mode](#unlocking-console_sql--console_query-in-embedded-mode)).
-- For everything else (`console_diagnose_model`, `console_eval`, domain-aware Tier 2 tools, Tier 3 analytics): switch to the bridge architecture (Option D) — the embedded executor does not implement those tools.
+- For everything else (`console_diagnose_model`, domain-aware Tier 2 tools, Tier 3 analytics): switch to the bridge architecture (Option D) — the embedded executor does not implement those tools.
+- `console_eval` is not registered in any mode. See [`console_eval` not registered](#console_eval-not-registered-165).
 
 ### `console_eval` opt-in (`WOODS_CONSOLE_UNSAFE_EVAL`)
 
-`console_eval` is disabled by default and returns `error_type: "eval_disabled"` on every embedded-executor transport (Options A–C). Opting in is a deliberate, five-step configuration — the server fails closed on any missing step.
-
-**The five controls (all mandatory; partial wiring is rejected at boot):**
-
-| # | Control | Enforced by |
-|---|---|---|
-| 1 | Env / config flag dual-gate | `ENV['WOODS_CONSOLE_UNSAFE_EVAL'] = 'true'` OR `config.console_unsafe_eval_enabled = true`. Explicit config wins over env in either direction. |
-| 2 | Production refusal | `Server.enforce_unsafe_eval_contract!` raises `Woods::ConfigurationError` when the flag is on and `Rails.env.production?` returns true. Non-negotiable. |
-| 3 | AST denylist | `Woods::Console::EvalGuard#check!` rejects credentials, reflection escapes, network, shell execution, and credential-file reads before any Ruby runs. |
-| 4 | Human-in-the-loop approval | `Woods::Console::Confirmation` — required collaborator. The server refuses to boot with the flag on unless one is supplied. |
-| 5 | JSONL audit log | `Woods::Console::AuditLogger` — required collaborator. Every outcome (guard-refused, denied, ok, error) writes one line with `CredentialScanner` redaction on the payload. |
-
-Every call runs inside a `SafeContext` transaction that rolls back at completion, and is wrapped in `Timeout.timeout(1..30s)`.
-
-#### Minimal opt-in example
-
-```ruby
-# config/initializers/woods_console.rb
-require 'woods/console/confirmation'
-
-# A real deployment should route this through an approval UI — the example
-# below deny-by-default so the gate never passes silently.
-slack_approval = Woods::Console::Confirmation.new(
-  mode: :callback,
-  callback: ->(req) { SlackApproval.request(req[:tool], req[:description]) }
-)
-
-Rails.application.config.middleware.use \
-  Woods::Console::RackMiddleware,
-  path: '/mcp/console',
-  embedded_read_tools: true,
-  unsafe_eval_confirmation: slack_approval,
-  unsafe_eval_audit_log_path: Rails.root.join('log/console_audit.jsonl').to_s
-```
-
-Set `WOODS_CONSOLE_UNSAFE_EVAL=true` in the runtime environment (never in a committed dotenv file). The boot banner on stderr confirms the flag is active.
-
-#### What each control catches
-
-| Threat | Caught by |
-|---|---|
-| `Rails.application.credentials.stripe.secret_key` | EvalGuard (`DENIED_CALL_CHAINS`) |
-| `ENV['AWS_SECRET_ACCESS_KEY']` | EvalGuard (`DENIED_CONSTANTS`) |
-| `File.read('config/master.key')` | EvalGuard (`CREDENTIAL_FILE_READERS`) |
-| `` `rm -rf /` `` / `%x{...}` / `system(...)` / `exec(...)` | EvalGuard (textual backtick check + `DENIED_REFLECTION`) |
-| `Thread.new { ... }` / `Fiber.new { ... }` | EvalGuard (threading escapes `SafeContext`) |
-| `Marshal.load(...)` / `YAML.unsafe_load(...)` | EvalGuard (deserialization) |
-| Writes to application data | `SafeContext` rollback (transaction always rolled back) |
-| Infinite loops / runaway compute | `Timeout.timeout` (1–30s clamp) |
-| Novel credential pattern that bypasses the guard | Operator responsibility — adjust EvalGuard denylist; the audit log records the attempt regardless. |
-
-Operator responsibilities not covered by the gem: routing the approval callback to a real human, rotating the audit log, and alerting on repeated guard refusals.
+From 1.6.5 there is no opt-in. No packaged mode registers `console_eval`. A host that still sets the flag, or still passes eval collaborators, refuses to boot with `Woods::ConfigurationError`. See [`console_eval` not registered](#console_eval-not-registered-165) for what to change.
 
 ### Slow first request on HTTP/Rack middleware
 
@@ -1045,3 +995,24 @@ installed revision before relying on it.
 
 
 Console work uses its own rollback boundary (`requires_new: true`) on the leased connection, including a savepoint inside an ambient transaction. It preserves caller work, but cannot undo effects on other connections or external services. Ordinary JOIN/USING clauses retain their relation identity; configured redaction remains enforced.
+
+### `console_eval` not registered (1.6.5)
+
+Security compatibility note. In 1.6.4 and earlier, embedded mode could run
+`console_eval` when a host set `WOODS_CONSOLE_UNSAFE_EVAL=true` (or
+`console_unsafe_eval_enabled = true`) and wired a confirmation callback and an
+audit-log path. That made arbitrary Ruby reachable in a packaged mode. From
+1.6.5 no packaged mode (rake/stdio, Docker, Rack middleware, bridge) registers
+`console_eval`, and a `tools/call` for it returns `Tool not found: console_eval`.
+
+| Host configuration | 1.6.5 behavior |
+| --- | --- |
+| Flag unset, no eval options | Boots; 30 tools registered, `console_eval` absent. |
+| `WOODS_CONSOLE_UNSAFE_EVAL=true` or `console_unsafe_eval_enabled = true` | Refuses to boot with `Woods::ConfigurationError`. |
+| `unsafe_eval_confirmation:` or `unsafe_eval_audit_log_path:` passed to `Server.build_embedded` or `RackMiddleware` | Refuses to boot with `Woods::ConfigurationError`. |
+| `console_unsafe_eval_enabled = false` with the environment flag set | Boots; explicit config wins. |
+
+To upgrade, unset the flag, remove the eval options, and use `console_query`
+or `console_sql` for reads. The Rack middleware builds Console lazily, so it
+raises on each Console request rather than at application boot. This matches
+the 2.1.0 posture.

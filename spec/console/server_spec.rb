@@ -33,14 +33,14 @@ RSpec.describe Woods::Console::Server do
   end
 
   describe 'tool registration' do
-    it 'registers all tools on the server' do
+    it 'registers every inventoried tool except console_eval' do
       server = described_class.build(config: config)
       tools = server.instance_variable_get(:@tools)
 
       expected_count = described_class::TIER1_TOOLS.size +
                        described_class::TIER2_TOOLS.size +
                        described_class::TIER3_TOOLS.size +
-                       described_class::TIER4_TOOLS.size
+                       described_class::TIER4_TOOLS.size - 1
       expect(tools.size).to eq(expected_count)
     end
 
@@ -71,13 +71,12 @@ RSpec.describe Woods::Console::Server do
       end
     end
 
-    it 'registers all Tier 4 tool names' do
+    it 'registers the Tier 4 read tools and never console_eval' do
       server = described_class.build(config: config)
       tools = server.instance_variable_get(:@tools)
 
-      described_class::TIER4_TOOLS.each do |tool|
-        expect(tools).to have_key("console_#{tool}")
-      end
+      expect(tools).to include('console_sql', 'console_query')
+      expect(tools).not_to have_key('console_eval')
     end
   end
 

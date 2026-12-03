@@ -187,9 +187,9 @@ module Woods
       @console_credential_defense_enabled = true
       @console_credential_rotation_warning = true
       @console_unsafe_eval_enabled = nil # nil = fall back to env WOODS_CONSOLE_UNSAFE_EVAL
-      # Required collaborators when the opt-in is on. Both default to nil;
-      # the server refuses to boot with the opt-in set unless the host has
-      # wired them (fail-closed — see Server.build_embedded).
+      # Retained for configuration compatibility. No packaged mode registers
+      # console_eval, and the server refuses to boot when the opt-in is set
+      # (see Server.enforce_unsafe_eval_contract!).
       @console_unsafe_eval_confirmation = nil
       @console_unsafe_eval_audit_log_path = nil
       @notion_api_token = nil

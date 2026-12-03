@@ -131,7 +131,8 @@ Woods.configure do |config|
   # Disable specific scanner patterns (rare — prefer blocked_tables).
   # config.console_disabled_scanner_patterns = []
 
-  # Allow the AI console to execute Ruby eval (off by default; very dangerous).
+  # console_eval is not available in any packaged mode; setting this to true
+  # refuses to boot. Kept only so older initializers still load.
   # config.console_unsafe_eval_enabled = false
 
   # Expose SQL/query read tools inside embedded console (adds read-only DB

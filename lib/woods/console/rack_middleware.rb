@@ -73,13 +73,11 @@ module Woods
       # @param app [#call] The next Rack app in the middleware stack
       # @param path [String] URL path to mount the MCP endpoint (default: '/mcp/console')
       # @param embedded_read_tools [Boolean] Enable sql/query tools in embedded mode (default: false)
-      # @param unsafe_eval_confirmation [Confirmation, nil] Approval callback for the
-      #   `console_eval` opt-in. Required when `WOODS_CONSOLE_UNSAFE_EVAL=true` (or
-      #   `config.console_unsafe_eval_enabled = true`); the server refuses to boot
-      #   without it. Takes precedence over `config.console_unsafe_eval_confirmation`.
-      # @param unsafe_eval_audit_log_path [String, Pathname, nil] JSONL audit log
-      #   path for every `console_eval` run. Required on the opt-in path. Takes
-      #   precedence over `config.console_unsafe_eval_audit_log_path`.
+      # @param unsafe_eval_confirmation [Confirmation, nil] Retained for API
+      #   compatibility. `console_eval` is not registered in any packaged mode, so
+      #   passing one makes the Console server refuse to build.
+      # @param unsafe_eval_audit_log_path [String, Pathname, nil] Retained for API
+      #   compatibility; passing one makes the Console server refuse to build.
       def initialize(app, options = {}, **keywords)
         raise TypeError, 'middleware options must be a Hash' unless options.is_a?(Hash)
 

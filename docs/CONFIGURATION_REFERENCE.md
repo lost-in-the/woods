@@ -346,7 +346,7 @@ deployment guide including defense layers.
 | `console_redacted_key_values` | Array\<Hash\> | `[]` | EAV-style redaction patterns. Each entry: `{ key_column:, value_column:, sensitive_keys: [] }`. |
 | `console_credential_defense_enabled` | Boolean | `true` | Layer 5 toggle for the CredentialScanner. Leave on unless you have a specific reason to disable. |
 | `console_credential_rotation_warning` | Boolean | `true` | Emit a structured log warning when any Rails credentials file is modified after process start. |
-| `console_unsafe_eval_enabled` | Boolean | `false` | Gate for the legacy `console_eval` tool. Off by default; execution requires all [opt-in controls](CONSOLE_MCP_SETUP.md#console_eval-opt-in-woods_console_unsafe_eval). |
+| `console_unsafe_eval_enabled` | Boolean | `false` | Legacy `console_eval` opt-in. From 1.6.5 no packaged mode registers `console_eval`; setting this to `true` refuses to boot. See [`console_eval` not registered](CONSOLE_MCP_SETUP.md#console_eval-not-registered-165). |
 
 ## Environment Variables
 

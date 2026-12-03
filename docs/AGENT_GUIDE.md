@@ -331,7 +331,7 @@ The Console Server has 4 tiers. Tier 1 (9 tools) is available in embedded mode; 
 | `console_job_failures` | 3 | Recent job failures with error class and message |
 | `console_slow_endpoints` | 3 | Slowest endpoints by response time |
 | `console_sql` | 4 | Execute read-only SQL (SELECT only, validated) |
-| `console_eval` | 4 | Execute Ruby code (requires confirmation, 10s timeout) |
+| `console_eval` | 4 | Not registered in any packaged mode from 1.6.5 |
 
 ---
 

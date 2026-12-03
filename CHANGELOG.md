@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Require dependency releases containing the MCP OAuth-discovery and Crass CSS-tokenization security fixes across supported Ruby and Rails versions.
 - Refuse symlinked type directories, `_index.json` files and unit files when the MCP Index Server reads units, so an index cannot serve a file from outside its output directory. Read initializer, environment and rake task source only when it resolves under `Rails.root`; links that stay inside the application still extract.
 - Make the retrieval query classifier's "rails ... work" and "solid queue ... recur" patterns linear. Before Ruby 3.2 a crafted retrieval query could hold a worker indefinitely.
+- Stop registering `console_eval` in every packaged Console mode (rake/stdio, Docker, Rack middleware and bridge), matching 2.1.0. **Compatibility:** a host that sets `WOODS_CONSOLE_UNSAFE_EVAL=true` or `console_unsafe_eval_enabled = true`, or passes `unsafe_eval_confirmation:` / `unsafe_eval_audit_log_path:`, now refuses to boot with `Woods::ConfigurationError`. Unset the flag, remove the eval options, and use `console_query` or `console_sql`. See the Console guide.
 
 ## [1.6.4] - 2026-09-26
 
