@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Require dependency releases containing the MCP OAuth-discovery and Crass CSS-tokenization security fixes across supported Ruby and Rails versions.
+
 ## [1.6.4] - 2026-09-26
 
 ### Security

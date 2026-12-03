@@ -84,13 +84,17 @@ RSpec.describe 'Installed maintenance package', :maintenance_package do
       features = $LOADED_FEATURES.select { |path| path.include?('/woods/') || path.end_with?('/woods.rb') }
       abort 'source implementation leaked' unless !features.empty? && features.all? { |path| path.start_with?(spec.full_gem_path + '/') }
       mcp = Gem.loaded_specs.fetch('mcp').version
-      abort 'unsafe MCP dependency' unless Gem::Requirement.new('>= 0.23.0', '< 1.0').satisfied_by?(mcp)
+      abort 'unsafe MCP dependency' unless Gem::Requirement.new('>= 1.2', '< 2.0').satisfied_by?(mcp)
       expected = #{@expected_mcp.inspect}
       abort 'wrong exact MCP floor' unless expected.empty? || mcp.to_s == expected
+      require 'crass'
+      crass = Gem.loaded_specs.fetch('crass').version
+      abort 'unsafe Crass dependency' unless Gem::Requirement.new('>= 1.0.8', '< 2').satisfied_by?(crass)
       json = Gem.loaded_specs.fetch('json').version
       abort 'incompatible JSON dependency' unless Gem::Requirement.new('>= 2.19.9', '< 3').satisfied_by?(json)
       puts "JSON_ARTIFACT_VERSION=\#{json}"
       puts "MCP_ARTIFACT_VERSION=\#{mcp}"
+      puts "CRASS_ARTIFACT_VERSION=\#{crass}"
       puts 'INSTALLED_WOODS_PROVENANCE_OK'
     RUBY
   end
@@ -101,16 +105,16 @@ RSpec.describe 'Installed maintenance package', :maintenance_package do
     expect(@package.spec.files).not_to include('lib/tasks/release.rake', 'lib/woods/release.rb')
     expect(@package.spec.files.grep(%r{\Alib/woods/release/})).to be_empty
     mcp = @package.spec.dependencies.find { |dependency| dependency.name == 'mcp' }.requirement
-    expect(mcp).to be_satisfied_by(Gem::Version.new('0.23.0'))
-    expect(mcp).not_to be_satisfied_by(Gem::Version.new('0.9.2'))
-    expect(mcp).not_to be_satisfied_by(Gem::Version.new('1.0.0'))
+    expect(mcp).to be_satisfied_by(Gem::Version.new('1.2.0'))
+    expect(mcp).not_to be_satisfied_by(Gem::Version.new('1.1.9'))
+    expect(mcp).not_to be_satisfied_by(Gem::Version.new('2.0.0'))
     unless @version.end_with?('.alpha')
       expect(@package.spec.metadata.fetch('source_code_uri')).to end_with("/v#{@version}")
     end
   end
 
   it 'constrains serialization and framework dependencies to the supported major lines' do
-    { 'json' => ['2.19.9', '3.0.0'], 'msgpack' => ['1.5.0', '2.0.0'],
+    { 'crass' => ['1.0.8', '2.0.0'], 'json' => ['2.19.9', '3.0.0'], 'msgpack' => ['1.5.0', '2.0.0'],
       'railties' => ['6.0.0', '9.0.0'] }.each do |name, (floor, next_major)|
       dependency = @package.spec.dependencies.find { |item| item.name == name }
       expect(dependency).not_to be_nil
@@ -119,19 +123,20 @@ RSpec.describe 'Installed maintenance package', :maintenance_package do
     end
   end
 
-  it 'loads the installed artifact with its declared legacy MCP dependency' do
+  it 'loads the installed artifact with its declared patched MCP dependency' do
     source = <<~RUBY
       gem 'mcp', '= #{@expected_mcp}' unless #{@expected_mcp.empty?}
       gem 'woods', '= #{@version}'
       require 'woods'
       require 'woods/mcp/server'
-      abort 'wrong MCP major' unless Gem.loaded_specs.fetch('mcp').version < Gem::Version.new('1.0')
+      abort 'wrong MCP range' unless Gem::Requirement.new('>= 1.2', '< 2.0')
+        .satisfied_by?(Gem.loaded_specs.fetch('mcp').version)
       #{assert_installed_source}
     RUBY
     output, status = run_child('-e', source)
     expect(status).to be_success, output.join("\n")
     expect(output.first).to include('INSTALLED_WOODS_PROVENANCE_OK')
-    RSpec.configuration.reporter.message(output.first.lines.grep(/(?:MCP|JSON)_ARTIFACT_VERSION=/).join)
+    RSpec.configuration.reporter.message(output.first.lines.grep(/(?:MCP|JSON|CRASS)_ARTIFACT_VERSION=/).join)
   end
 
   it 'serves initialization, lookup and structured errors through the installed stdio executable' do

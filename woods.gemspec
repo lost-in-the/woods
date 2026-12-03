@@ -48,7 +48,11 @@ Gem::Specification.new do |spec|
   spec.require_paths = ['lib']
 
   # Runtime dependencies
-  spec.add_dependency 'mcp', '>= 0.23.0', '< 1.0'
+  spec.add_dependency 'mcp', '>= 1.2', '< 2.0'
+  # Railties reaches Crass through Action View's HTML sanitizer. Keep the
+  # resolver above the CSS-tokenization security fix even when a host lockfile
+  # already contains an older otherwise-compatible 1.0.x release.
+  spec.add_dependency 'crass', '>= 1.0.8', '< 2'
   # Supported Rails encoders pass quirks_mode, removed by JSON 3.
   spec.add_dependency 'json', '>= 2.19.9', '< 3'
   spec.add_dependency 'msgpack', '>= 1.5', '< 2'

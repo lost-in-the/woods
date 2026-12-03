@@ -63,7 +63,7 @@ RSpec.describe 'Maintenance CI publication boundary' do
     expect(package['needs']).to eq('build')
     expect(package.dig('strategy', 'matrix', 'include').map { |row| [row['ruby'], row['rails']] })
       .to eq([%w[3.0 6.0], %w[4.0 8.1]])
-    expect(package.dig('strategy', 'matrix', 'include').first.fetch('mcp')).to eq('0.23.0')
+    expect(package.dig('strategy', 'matrix', 'include').first.fetch('mcp')).to eq('1.2.0')
     expect(package.fetch('steps').last.dig('env', 'WOODS_EXPECT_MCP_VERSION')).to eq('${{ matrix.mcp }}')
     download = package.fetch('steps').find { |step| step['uses'].to_s.start_with?('actions/download-artifact@') }
     expect(download.dig('with', 'artifact-ids')).to eq('${{ needs.build.outputs.artifact-id }}')

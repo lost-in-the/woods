@@ -186,7 +186,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { ruby: '3.0', rails: '6.0', rails-version: '~> 6.0.6', sqlite: '~> 1.4', mcp: '0.23.0' }
+          - { ruby: '3.0', rails: '6.0', rails-version: '~> 6.0.6', sqlite: '~> 1.4', mcp: '1.2.0' }
           - { ruby: '4.0', rails: '8.1', rails-version: '~> 8.1.0', sqlite: '~> 2.0', mcp: '' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
