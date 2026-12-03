@@ -58,7 +58,7 @@ Create a branch from current `main`. Keep each pull request to one logical chang
 | `spec/` | Unit, contract, and opt-in integration specs |
 | `spec/dummy/` | Booted Rails fixture application |
 | `docs/` | User, agent, operational, and reference documentation |
-| `plugin/skills/` | Distributed Woods skills (setup/upgrade, MCP configuration, investigation, agent enablement, diagnosis) |
+| `plugin/skills/` | Seven distributed Woods skills (setup/upgrade, MCP config, Woods Map, investigation, agent enablement, diagnosis, Console cleanup) |
 
 <!-- release-state:contributing-architecture -->
 Read [CLAUDE.md](https://github.com/lost-in-the/woods/blob/main/CLAUDE.md) for architecture and implementation gotchas before changing runtime behavior.
@@ -363,7 +363,9 @@ Update the canonical owner for any changed contract:
 | Compatibility or deprecation policy | `docs/COMPATIBILITY.md` |
 | Failure diagnosis | `docs/TROUBLESHOOTING.md` |
 
-If a rake task, executable, MCP tool/argument, config key, setup step, or diagnosis path changes, inspect all five distributed skills under `plugin/skills/`. Update affected skills in the same Woods PR and bump `plugin/.claude-plugin/plugin.json` when skill content changes.
+If a rake task, executable, MCP tool/argument, config key, setup step, or diagnosis path changes, inspect all seven
+distributed skills under `plugin/skills/`. Update affected skills in the same Woods PR and bump
+`plugin/.claude-plugin/plugin.json` when skill content changes.
 
 The plugin is published through the [`lost-in-the/plugins`](https://github.com/lost-in-the/plugins) marketplace as a git-subdir reference. Open and cross-link a paired marketplace PR when compatibility metadata, the entry, or its ref must change. Skills must check the installed Woods version and must not document unreleased capabilities as available.
 

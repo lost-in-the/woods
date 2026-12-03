@@ -621,7 +621,7 @@ they do not establish complete source-reference coverage.
 ### Domain cluster pages
 
 `domain_clusters` seeds clusters from `::` namespace prefixes, Packwerk
-packages, and top-level resource families/central models (`WDS-259`, Woods 2.2);
+packages, and top-level resource families/central models (Woods 2.2);
 models connect only via associations and other models so peripheral tooling
 namespaces do not swallow core Rails models. It returns clusters largest first,
 ties broken by name, so the order is stable for a given generation. `limit`

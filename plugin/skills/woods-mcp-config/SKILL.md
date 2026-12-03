@@ -40,7 +40,7 @@ Detect the MCP client, app root, host vs Docker Rails process, and the filesyste
 application bundle and index.
 
 Configure the Index Server only.
-It reads generated code context and exposes 16 tools (15 before Woods `2.2.0`, which adds `path`).
+It reads generated code context and exposes 16 tools (14 in Woods `2.1.0`; `2.2.0` adds `path` and `diagram`).
 The Console MCP server was removed in Woods 2.2.0; never configure it, on any version.
 When a client already has a Console entry, offer to remove it as the
 [removal page](https://github.com/lost-in-the/woods/blob/main/docs/CONSOLE_REMOVED.md#cleaning-up-after-an-upgrade)

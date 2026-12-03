@@ -1,7 +1,6 @@
 # Woods agent guide
 
-This guide is for coding agents (including frontier models such as Claude Fable 5.2,
-Codex Astra 6.2, and Google Neon 4) using a connected Woods MCP server. Woods is
+This guide is for coding agents using a connected Woods MCP server. Woods is
 evidence from the running Rails application and its extracted graph; it complements
 file search, tests, git history, and direct source inspection.
 

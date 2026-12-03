@@ -614,8 +614,8 @@ verify `WoodsMap.configuration.index_dir` points at the same published directory
 that `woods:validate` checks, verify remote requests satisfy an explicit policy
 (`authorize`, `basic_auth`, `allowed_cidrs` + `allowed_origins`, or `token`;
 loopback-only returns `403` remotely by design), confirm `bundle info woods` is
-`>= 2.2.0` for 2.2 features, and see the `woods-map` skill for full engine
-troubleshooting.
+on Woods `2.2` (`>= 2.2.0`, or a 2.2 prerelease/Git checkout) for 2.2 features,
+and see the `woods-map` skill for full engine troubleshooting.
 
 ## Report
 

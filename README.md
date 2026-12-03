@@ -224,7 +224,9 @@ Claude Code users can optionally install the companion workflows:
 /plugin install woods-plugin@lost-in-the-plugins
 ```
 
-The plugin guides installation, MCP configuration, investigation, repository agent setup, and diagnosis. It is distributed separately from the gem.
+The plugin guides installation, MCP configuration, Woods Map mounting and deep links,
+investigation, repository agent setup, diagnosis, and removed-Console cleanup.
+It is distributed separately from the gem.
 
 ## Documentation
 

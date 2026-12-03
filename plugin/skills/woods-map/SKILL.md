@@ -28,12 +28,14 @@ bundle info woods 2>/dev/null || true
 bundle info woods-map 2>/dev/null || true
 ```
 
-Check actual installed capabilities. `woods-map` `0.1.0` targets `woods ~> 2.2`
-(for tokenized multi-word search, abstract ActiveRecord base classes,
-`namespace_files`, and `metadata.dynamic_dispatch` hints). Before a final
-release is published on RubyGems, pin the exact prerelease or Git/path source
-instead of a stable `~>` constraint; installing this plugin does not install or
-upgrade either gem.
+Check actual installed capabilities before acting:
+
+- **Missing `woods-map`:** offer to add it only when the user asks to install it;
+  installing this plugin does not install or upgrade either gem.
+- **Woods `< 2.2.0` (excluding `2.2.0.alpha` / Git builds of 2.2):** stop before
+  adding `woods-map` `0.1.0` — it requires `woods >= 2.2.0, < 2.3.0.a`.
+- **Prerelease or Git checkout of `woods` / `woods-map`:** pin the exact
+  prerelease version or Git/path source instead of a stable `~>` constraint.
 
 ## 1. Install and mount (development)
 
@@ -78,12 +80,22 @@ if defined?(WoodsMap)
 end
 ```
 
-Pass an Array to `config.allowed_cidrs` (or set the `WOODS_MAP_ALLOWED_CIDRS`
-environment variable so Woods Map parses comma-separated CIDRs itself; never
-assign the raw comma-separated string directly). When deploying behind a
-reverse proxy or non-loopback hostname, set `config.allowed_origins` (or
-`WOODS_MAP_ALLOWED_ORIGINS`) and verify streaming proxies do not buffer
-`/woods/guide/questions/*/stream` if the optional Guide is enabled.
+Policies combine fail-closed rather than acting as independent OR alternatives:
+
+- `config.authorize` runs on every request (including loopback development
+  requests) and can deny with `403`. When `token`, `basic_auth`, and
+  `require_token` are all unset, a truthy result admits non-loopback requests;
+  when `token` or `basic_auth` is also configured, **both** checks must pass.
+- `config.require_token = true` disables HTTP Basic auth and, if `config.token`
+  is blank, refuses every request.
+- `config.allowed_cidrs` takes an Array (or set `WOODS_MAP_ALLOWED_CIDRS` in
+  the environment so Woods Map splits comma-separated CIDRs itself; never assign
+  a raw comma-separated string).
+- When deploying behind a reverse proxy or non-loopback hostname, set
+  `config.allowed_origins` (or `WOODS_MAP_ALLOWED_ORIGINS`), set
+  `config.public_url` (or `WOODS_MAP_PUBLIC_URL`) so exported/shared URLs use
+  the external origin, and ensure streaming proxies do not buffer
+  `/woods/guide/questions/*/stream` if the optional Guide is enabled.
 
 ## 3. Optional RubyLLM Guide
 
@@ -97,7 +109,9 @@ Index MCP server (`woods-mcp`). Require explicit user approval before enabling
 When a host mounts Woods Map (default `/woods`), hand humans clickable deep
 links alongside MCP evidence. Record the MCP generation number alongside unit
 and impact links (which open the current generation when clicked); Trail links
-accept `?gen=N` to pin a retained generation.
+accept `?gen=N` to pin a retained generation. Note that `.mmd` and `.md` export
+routes ignore `?token=` and require an `Authorization: Bearer` header or an
+established session cookie.
 
 | Goal | URL shape |
 |---|---|
@@ -127,7 +141,8 @@ accept `?gen=N` to pin a retained generation.
    to clear it.
 4. **Missing 2.2 features (multi-word search, abstract AR bases, namespace
    base files, dynamic-dispatch notices):** confirm `bundle info woods` is
-   `>= 2.2.0` and run one full `bin/rails woods:extract` to refresh the index.
+   `2.2.0` or later (or a 2.2 prerelease/Git checkout) and run one full
+   `bin/rails woods:extract` to refresh the index.
 5. **CSP or asset issues:** Woods Map serves its own vendored JS/CSS with a
    strict CSP (no inline `style=` attributes); check host middleware does not
    strip engine asset routes under `/woods/assets/`.
