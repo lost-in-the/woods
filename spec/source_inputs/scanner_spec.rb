@@ -358,6 +358,36 @@ RSpec.describe Woods::SourceInputs::Scanner do
       expect(result['files']).to include('app/models/thing.rb')
     end
   end
+
+  describe 'priority_paths' do
+    it 'hashes priority files before app/ and avoids double-visiting them on a complete walk' do
+      5.times { |i| write("app/models/item_#{i}.rb", "class Item#{i}; end") }
+      write('config/application.rb', 'module Shop; class Application; end; end')
+
+      bounded = scan(priority_paths: ['config/application.rb'], max_files: 2)
+      expect(bounded['files']).to include('config/application.rb')
+      expect(bounded['checked_paths']).to eq(['config/application.rb'])
+
+      full = scan(priority_paths: ['config/application.rb'])
+      expect(full['complete']).to be(true)
+      expect(full['metrics']['visited_files']).to eq(6)
+      expect(full['scope_paths']['boot']).to eq(['config/application.rb'])
+    end
+
+    it 'still enforces root containment for a symlinked priority path escaping root' do
+      outside = File.join(Dir.mktmpdir('woods-priority-outside'), 'application.rb')
+      File.write(outside, 'module Outside; end')
+      FileUtils.mkdir_p(File.join(@root, 'config'))
+      File.symlink(outside, File.join(@root, 'config/application.rb'))
+
+      result = scan(priority_paths: ['config/application.rb'])
+      expect(result['files']).to be_empty
+      expect(result['errors']).to eq([{ 'reason' => 'external_source_path', 'path' => 'config/application.rb' }])
+      expect(result['checked_paths']).to eq(['config/application.rb'])
+    ensure
+      FileUtils.rm_rf(File.dirname(outside)) if outside
+    end
+  end
 end
 
 RSpec.describe Woods::SourceInputs::PrivateKey do

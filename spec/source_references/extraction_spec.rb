@@ -106,6 +106,35 @@ RSpec.describe 'Source-reference extraction integration' do
     )
   end
 
+  it 'publishes registry candidates in both graph directions and reconciles a previously absent target' do
+    write_source('caller', <<~RUBY)
+      class RefIntegrationCaller
+        ITEMS = %i[ref_integration_target absent string]
+        def self.handlers
+          ITEMS.map { |item| Object.const_get(item.to_s.camelize) }
+        end
+      end
+    RUBY
+    previous = full(target: false)
+    caller = 'RefIntegrationCaller'
+    target = 'RefIntegrationTarget'
+    expect(read_unit(previous, caller).dig('metadata', 'dynamic_dispatch')).to eq('roles' => ['registry'])
+    expect(read_unit(previous, caller)['dependencies']).to be_empty
+
+    extractor = incremental
+    allow(extractor).to receive(:annotate_package)
+    allow(extractor).to receive(:source_consumer_failed?).and_return(false)
+    affected = Set.new
+    extractor.send(:register_and_write, :poros, [unit(target, 'target')], affected)
+    extractor.send(:enrich_source_references_incremental, affected)
+    clean = full
+    [extractor, clean].each do |writer|
+      expect(read_unit(writer, caller)['dependencies']).to eq([expected_edge.merge('via' => 'constant_registry')])
+      expect(writer.dependency_graph.dependencies_of(caller, via: :constant_registry)).to eq([target])
+      expect(writer.dependency_graph.dependents_of(target, via: :constant_registry)).to eq([caller])
+    end
+  end
+
   def expected_span
     { 'line' => 1, 'file_line' => 1, 'column' => 38, 'length' => 20, 'target' => 'RefIntegrationTarget',
       'target_type' => 'poro', 'kind' => 'constant', 'confidence' => 'verified', 'method' => 'new' }

@@ -19,7 +19,8 @@ module Woods
   #   means typed constant resolution only: every edge that span definition
   #   produces is `verified` here, and so are the route-helper, table and
   #   schema resolutions that never were spans.
-  # - `static`: a source-text match that nothing checked against the runtime.
+  # - `static`: a relationship inferred from source. A registry's possible
+  #   dispatch is static even when the named implementation is indexed.
   #   A naming regex (`FooService.call`, `FooJob.perform_later`), a name
   #   inferred from a file or class name, a declaration parsed from a file,
   #   or a name resolved only against other files on disk.
@@ -151,7 +152,10 @@ module Woods
       'ruby_module' => self_map_class,
       'ruby_method' => { 'method_call' => s },
       'ruby_file' => { 'method_call' => s, 'require' => s, 'reference' => s, 'definition_of' => s }
-    }.transform_values(&:freeze).freeze
+    }.to_h do |type, labels|
+      labels = labels.merge('constant_registry' => s) if REFERENCE_PASS_TYPES.include?(type)
+      [type, labels.freeze]
+    end.freeze
 
     scan_or_pass = 'the extractor name scan (static) and the reference pass (verified) share the label'
     runtime_or_pass = 'the runtime module list (reflected) and the reference pass (verified) share the label'

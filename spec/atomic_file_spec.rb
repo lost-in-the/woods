@@ -6,6 +6,7 @@ require 'fileutils'
 require 'logger'
 require 'pathname'
 require 'json'
+require 'open3'
 require 'woods/atomic_file'
 
 RSpec.describe Woods::AtomicFile do
@@ -286,7 +287,11 @@ RSpec.describe Woods::AtomicFile do
     end
 
     it 'returns :syncfs and stops there when syncfs succeeds' do
-      allow(described_class).to receive(:syncfs).and_return(:syncfs)
+      syncfs = lambda do |fd|
+        expect(File.for_fd(fd, autoclose: false).stat).to be_directory
+        0
+      end
+      allow(described_class).to receive(:syncfs_function).and_return(syncfs)
       expect(described_class).not_to receive(:sync_f)
       expect(described_class).not_to receive(:plain_sync)
 
@@ -299,6 +304,28 @@ RSpec.describe Woods::AtomicFile do
       expect(described_class).not_to receive(:plain_sync)
 
       expect(described_class.sync_directory_tree(@dir)).to eq(:sync_f)
+    end
+
+    context 'on Ruby 3.4 or later', if: Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.4') do
+      it 'falls back silently when the bundle omits Fiddle' do
+        gemfile = File.join(@dir, 'Gemfile')
+        File.write(gemfile, "source 'https://rubygems.org'\n")
+        script = <<~RUBY
+          Woods::AtomicFile.define_singleton_method(:sync_f) { |_directory| :sync_f }
+          puts Woods::AtomicFile.sync_directory_tree(ARGV.fetch(0))
+        RUBY
+
+        output, errors, status = Bundler.with_unbundled_env do
+          env = { 'BUNDLE_GEMFILE' => gemfile, 'BUNDLE_IGNORE_CONFIG' => '1' }
+          lib = File.expand_path('../lib', __dir__)
+          Open3.capture3(env, RbConfig.ruby, '-W:deprecated', '-rbundler/setup', '-I', lib,
+                         '-rwoods/atomic_file', '-e', script, @dir)
+        end
+
+        expect(status).to be_success, errors
+        expect(errors).to be_empty
+        expect(output).to eq("sync_f\n")
+      end
     end
 
     it 'falls back to a plain sync when sync -f fails' do

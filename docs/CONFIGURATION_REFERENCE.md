@@ -770,6 +770,7 @@ The full list of what always runs:
 | `:libs` | LibExtractor | Ruby files in lib/ |
 | `:config_files` | ConfigFileExtractor | YAML configuration and data files (key structure only) |
 | `:docs` | DocExtractor | Markdown documentation (`documentation_paths`) |
+| `:packages` | PackageExtractor | Packwerk package boundaries and dependencies |
 
 See [EXTRACTOR_REFERENCE.md](EXTRACTOR_REFERENCE.md) for what each one captures in detail.
 
@@ -810,7 +811,7 @@ The constant expected of a file comes from the owning Zeitwerk loader
 (`cpath_expected_at`), so the app's inflections (`api_card` => `APICard`),
 collapsed directories and namespaces are honoured; a plain `camelize` of the
 relative path is the fallback for a loader that predates that API. Included in
-Woods `2.1.1`: earlier releases camelized only, and a component whose expected
+Woods `2.2.0`: earlier releases camelized only, and a component whose expected
 name was wrong was never loaded and silently missing from both families. A
 file whose expected constant resolves to nothing is counted as unresolved and
 logged at debug level with the constant that was expected.
@@ -939,11 +940,9 @@ With `event_patterns` unset or empty, event units are byte-identical to an
 extraction without the option. No `systems`, `scopes` or `sub_events` key is
 written.
 
-**Changing `event_patterns` needs a full extraction.** The configuration is not
-part of any incremental fingerprint. `woods:incremental` re-runs `EventExtractor`
-only when a `.rb` file under an `event_paths` root changes, and then with the
-new patterns, so
-units for files that did not change can stay stale until `woods:extract` runs.
+**Changing `event_patterns` needs a full extraction.** The option is part of
+the incremental extraction fingerprint, so `woods:incremental` and `woods:refresh`
+refuse with `Woods::ExtractionConfigChanged` until `woods:extract` runs.
 
 **`event_paths` chooses the scan roots.** The default, `%w[app]`, is the only
 root scanned before the option existed. An application whose event wrapper or
@@ -1027,9 +1026,9 @@ view directories (a crontab template), `unsupported_template_engine` or
 `rejected_by:view_templates` inside them. A template beside the Ruby file of a
 unit, such as a component sidecar, counts as covered.
 
-**Changing `unclaimed_ruby_paths` needs a full extraction.** The value is not
-part of any incremental fingerprint. Incremental runs dispatch with the current
-globs, so a file outside the changed set keeps its old classification until
+**Changing `unclaimed_ruby_paths` needs a full extraction.** The option is part
+of the incremental extraction fingerprint, so `woods:incremental` and
+`woods:refresh` refuse with `Woods::ExtractionConfigChanged` until
 `woods:extract` runs.
 
 ### GraphQL document paths
@@ -1053,8 +1052,10 @@ The same globs decide what an incremental run and the watch daemon treat as a
 document change. The generated plugin hook predicate has no Ruby and uses the
 default roots.
 
-**Changing `graphql_document_paths` needs a full extraction.** The value is not
-part of any incremental fingerprint.
+**Changing `graphql_document_paths` needs a full extraction.** The option is
+part of the incremental extraction fingerprint, so `woods:incremental` and
+`woods:refresh` refuse with `Woods::ExtractionConfigChanged` until
+`woods:extract` runs.
 
 ### Configuration files
 
@@ -1087,8 +1088,10 @@ constant that only ends in the name (`Widget::Settings`) does not match.
 Each setter validates its value, raises `Woods::ConfigurationError` on a
 malformed one and keeps the previous value.
 
-**Changing any of the three needs a full extraction.** The values are not part
-of any incremental fingerprint.
+**Changing any of the three needs a full extraction.** All three options are
+part of the incremental extraction fingerprint, so `woods:incremental` and
+`woods:refresh` refuse with `Woods::ExtractionConfigChanged` until
+`woods:extract` runs.
 
 ### Test support paths
 
@@ -1110,10 +1113,12 @@ The setter rejects a value that is not an Array and any entry that is not a
 non-empty, relative glob without `..`, raising `Woods::ConfigurationError` and
 keeping the previous value.
 
-**Changing `test_support_paths` needs a full extraction.** The value is not
-part of any incremental fingerprint. The hook predicate knows only the default
-locations, so an edit under an added root outside `spec/` and `test/` is picked
-up by `woods:incremental` and the watch daemon, not by the editor hook.
+**Changing `test_support_paths` needs a full extraction.** The option is part of
+the incremental extraction fingerprint, so `woods:incremental` and `woods:refresh`
+refuse with `Woods::ExtractionConfigChanged` until `woods:extract` runs. The
+hook predicate knows only the default locations, so an edit under an added root
+outside `spec/` and `test/` is picked up by `woods:incremental` and the watch
+daemon, not by the editor hook.
 
 ### Test subdomain helpers
 

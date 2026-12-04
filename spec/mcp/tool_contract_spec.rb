@@ -324,6 +324,7 @@ RSpec.describe 'Index MCP tool contracts' do
       'search' => contract(
         :always, { 'query' => 'Post' }, exact_data({
                                                      'query' => 'Post', 'result_count' => 3,
+                                                     'offset' => 0, 'limit' => 20, 'total_matches' => 3,
                                                      'completeness' => {
                                                        'status' => 'complete', 'reason' => 'exhausted', 'has_more' => false,
                                                        'total_matches' => 3, 'matched_lower_bound' => 3
@@ -344,6 +345,7 @@ RSpec.describe 'Index MCP tool contracts' do
           'source_paths' => array_contract(1_000, 10_000),
           'fields' => enum_array_contract(%w[identifier metadata source_code], 1_000, 10_000),
           'limit' => integer_contract(1, 1_000),
+          'offset' => integer_contract(0, 1_000_000),
           'exact_prefix' => string_contract(nil, 10_000),
           'exact_suffix' => string_contract(nil, 10_000)
         }
@@ -934,7 +936,8 @@ RSpec.describe 'Index MCP tool contracts' do
       %w[domain_clusters offset] => :assert_domain_clusters_offset,
       %w[domain_clusters member_limit] => :assert_domain_clusters_member_limit,
       %w[path max_depth] => :assert_path_max_depth,
-      %w[path max_nodes] => :assert_path_max_nodes
+      %w[path max_nodes] => :assert_path_max_nodes,
+      %w[search offset] => :assert_search_offset
     }
   end
 
@@ -1007,11 +1010,19 @@ RSpec.describe 'Index MCP tool contracts' do
     expect(data).to eq(expected)
   end
 
+  def assert_search_offset(data, value, _name)
+    full = contract_oracle.fetch('search').dig(:result, :data)
+    results = full.fetch('results').drop(value)
+    expected = full.merge('results' => results, 'result_count' => results.size, 'offset' => value)
+    expect(data).to eq(expected)
+  end
+
   def assert_limited_results(data, value, name)
     expected = contract_oracle.fetch(name).dig(:result, :data)
     results = expected.fetch('results').first(value)
     expected = expected.merge('results' => results)
     expected = expected.merge('result_count' => results.size) if expected.key?('result_count')
+    expected = expected.merge('limit' => value) if name == 'search'
     expected = expected.merge(limited_search_evidence) if name == 'search' && value < 3
     expect(data).to eq(expected)
   end
@@ -1021,7 +1032,7 @@ RSpec.describe 'Index MCP tool contracts' do
       'partial' => true,
       'hint' => 'Narrow types, literal exact_prefix/exact_suffix filters, or the requested deep fields.',
       'completeness' => { 'status' => 'partial', 'reason' => 'result_limit', 'has_more' => true,
-                          'total_matches' => nil, 'matched_lower_bound' => 2 }
+                          'total_matches' => 3, 'matched_lower_bound' => 3 }
     }
   end
 

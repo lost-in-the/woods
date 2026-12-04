@@ -84,7 +84,7 @@ module ReleaseProfile
     when V1_SECURITY_TAG
       { branch: V1_SECURITY_BRANCH, base: V1_SECURITY_BASE, base_tag: 'v1.6.4',
         approved_sha: V1_SECURITY_APPROVED_SHA, exact_ci_jobs: V1_PATCH_JOBS,
-        package_spec: 'spec/integration/maintenance_packaged_gem_spec.rb', package_mcp_floor: '0.23.0' }
+        package_spec: 'spec/integration/maintenance_packaged_gem_spec.rb', package_mcp_floor: '1.2.0' }
     when V21_SECURITY_TAG
       { branch: V21_SECURITY_BRANCH, base: V21_SECURITY_BASE, base_tag: 'v2.1.0',
         approved_sha: V21_SECURITY_APPROVED_SHA }

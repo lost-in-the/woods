@@ -54,10 +54,15 @@ Add a short section to the repository's agent instructions (CLAUDE.md, AGENTS.md
 
 A Woods MCP server ("woods") serves a runtime-accurate index of this app.
 Call `woods_status` first; for structural questions prefer `search` →
-`lookup` → `dependencies`/`dependents`/`trace_flow` over broad file reading
-or grep. "Not found" is evidence about the index, not the code — check
-generation freshness before concluding. After changing files, refresh with
-`bin/rails woods:incremental` (or run the `woods:watch` daemon).
+`lookup` → `dependencies`/`dependents`/`trace_flow` (plus `path` when
+registered in `tools/list`) over broad file reading or grep. "Not found" or
+zero static dependents is evidence about the index, not runtime absence — check
+generation freshness and `metadata.dynamic_dispatch` before concluding. After
+changing files, refresh with `bin/rails woods:incremental` (or run the
+`woods:watch` daemon). If Woods Map is mounted (e.g. `/woods`), include
+clickable `/woods/units/...`, `/woods/impact?focus=...`, or
+`/woods/trail?entry=...` links alongside the served generation number when
+handing findings to humans.
 ```
 
 Adjust names and commands to the app (Docker prefix, custom index path, task aliases). If the repository already documents agent tooling, extend that section rather than adding a competing one.

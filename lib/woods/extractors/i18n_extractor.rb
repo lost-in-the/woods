@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
-require_relative '../source_file'
-require_relative '../source_inputs/consumer_errors'
-
+require 'psych'
 require 'yaml'
 
+require_relative '../git_source_filter'
+require_relative '../source_file'
+require_relative '../source_inputs/consumer_errors'
+require_relative 'config_file_extractor'
 require_relative 'shared_utility_methods'
 
 module Woods
@@ -28,7 +30,14 @@ module Woods
         config/locales
       ].freeze
 
+      MAX_BYTES = 1_048_576
+      MAX_YAML_NODES = 50_000
+      MAX_YAML_DEPTH = 32
+
+      class YamlExpansionError < StandardError; end
+
       def initialize
+        @root = Rails.root.to_s
         @directories = I18N_DIRECTORIES.map { |d| Rails.root.join(d) }
                                        .select(&:directory?)
       end
@@ -47,13 +56,12 @@ module Woods
       # @param file_path [String] Path to the YAML locale file
       # @return [ExtractedUnit, nil] The extracted unit or nil on failure
       def extract_i18n_file(file_path)
+        return nil unless readable_target?(file_path.to_s)
+
         source = SourceFile.read(file_path)
-        # aliases: true — locale files commonly share defaults via anchors
-        # (`<<: *defaults`); without it Psych 4+ raises AliasesNotEnabled and
-        # the whole file is silently dropped (#203). Alias expansion only
-        # re-references the scalar/hash types already permitted, so it adds
-        # no deserialization risk.
-        data = YAML.safe_load(source, permitted_classes: [Symbol, Date, Time, Regexp], aliases: true)
+        return nil if source.bytesize > MAX_BYTES
+
+        data = safe_load_bounded(source)
 
         return nil unless data.is_a?(Hash) && data.any?
 
@@ -73,11 +81,62 @@ module Woods
 
         unit
       rescue StandardError => e
-        SourceInputs::ConsumerErrors.log(self, "Failed to extract i18n #{file_path}: #{e.message}")
+        SourceInputs::ConsumerErrors.log(self, "Failed to extract i18n #{file_path}: #{e.class}")
         nil
       end
 
       private
+
+      def readable_target?(file_path)
+        return false unless File.file?(file_path) && File.size(file_path) <= MAX_BYTES
+
+        root_real = File.realpath(@root)
+        target_real = File.realpath(file_path)
+        prefix = root_real.end_with?('/') ? root_real : "#{root_real}/"
+        return false unless target_real.start_with?(prefix)
+
+        relative = file_path.delete_prefix("#{@root}/")
+        resolved_relative = target_real.delete_prefix(prefix)
+        if ConfigFileExtractor.secret_path?(relative) || ConfigFileExtractor.secret_path?(resolved_relative)
+          return false
+        end
+
+        !(@git_filter ||= GitSourceFilter.new(root: @root)).skip_reason(relative)
+      rescue SystemCallError
+        false
+      end
+
+      def safe_load_bounded(source)
+        stream = Psych.parse_stream(source)
+        verify_yaml_bounds!(stream) if stream
+        # aliases: true — locale files commonly share defaults via anchors
+        # (`<<: *defaults`); without it Psych 4+ raises AliasesNotEnabled and
+        # the whole file is silently dropped (#203). Bounds above reject alias
+        # amplification before expansion runs.
+        YAML.safe_load(source, permitted_classes: [Symbol, Date, Time, Regexp], aliases: true)
+      end
+
+      def verify_yaml_bounds!(stream)
+        anchors = {}
+        visits = [0]
+        walk_yaml_node(stream, anchors, visits, 0)
+      end
+
+      def walk_yaml_node(node, anchors, visits, depth)
+        raise YamlExpansionError, 'YAML nesting depth limit exceeded' if depth > MAX_YAML_DEPTH
+
+        visits[0] += 1
+        raise YamlExpansionError, 'YAML expansion node limit exceeded' if visits[0] > MAX_YAML_NODES
+
+        if node.is_a?(Psych::Nodes::Alias)
+          target = anchors[node.anchor]
+          walk_yaml_node(target, anchors, visits, depth + 1) if target
+          return
+        end
+
+        anchors[node.anchor] = node if node.respond_to?(:anchor) && node.anchor
+        Array(node.children).each { |child| walk_yaml_node(child, anchors, visits, depth + 1) }
+      end
 
       # Build a readable identifier from the file path.
       #

@@ -162,7 +162,18 @@ RSpec.describe 'Booted-app extraction', :booted_app do
 
   it 'extracts the application models from real source' do
     identifiers = index_for(:models).map { |u| u['identifier'] }
-    expect(identifiers).to include('Post', 'Comment')
+    expect(identifiers).to include('ApplicationRecord', 'Post', 'Comment')
+  end
+
+  it 'extracts ApplicationRecord as an abstract model with subclass inheritance edges (WDS-265)' do
+    app_record = find_unit(:models, 'ApplicationRecord')
+    expect(app_record).not_to be_nil
+    expect(app_record['metadata']).to include('abstract_class' => true, 'table_exists' => false, 'table_name' => nil)
+
+    post_unit = find_unit(:models, 'Post')
+    expect(post_unit['dependencies']).to include(
+      include('type' => 'model', 'target' => 'ApplicationRecord', 'via' => 'inheritance')
+    )
   end
 
   it 'publishes the live model callback chain rather than nonexistent per-kind readers' do

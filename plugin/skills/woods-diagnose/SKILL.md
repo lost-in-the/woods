@@ -251,10 +251,10 @@ Resolve the pointer once and pin the manifest during a complete read/copy; never
 select the highest payload directory or treat a missing root graph as no index.
 Confirm the installed release and filesystem support retention locks before
 using the pinning examples; flat layouts need writers stopped for a consistent copy.
-Current source also adds persistent `woods:pin[N]` / `woods:unpin[N]` tasks for
+Woods `2.2.0` adds persistent `woods:pin[N]` / `woods:unpin[N]` tasks for
 retained generation numbers, with pins listed by `woods:stats`. Check installed
-task availability first (`bin/rails -T woods`); do not assume the installed gem
-contains this unreleased addition. See the [current retention contract](https://github.com/lost-in-the/woods/blob/main/docs/INDEX_LAYOUT.md#persistent-retention-pins).
+task availability first (`bin/rails -T woods`); older versions lack these tasks.
+See the [retention contract](https://github.com/lost-in-the/woods/blob/v2.2.0/docs/INDEX_LAYOUT.md#persistent-retention-pins).
 Persistent pins protect payload retention only; they do not protect temporal
 snapshots or `woods:clean`. Coordinate ownership before releasing a shared pin.
 
@@ -415,7 +415,10 @@ explicit path above; `WOODS_DIR` is also supported. Woods `2.0.0` includes
 `WOODS_OUTPUT` after those two choices, so verify the installed
 version's configuration guide before relying on that fallback.
 
-Then reconnect through the MCP client and call `woods_status`. Use client-native tool inspection after initialization. Expect 14 packaged Index tools, not all conditional schemas.
+Then reconnect through the MCP client and call `woods_status`. Use client-native
+tool inspection after initialization. Expect 16 packaged Index tools in Woods
+`2.2.0` (14 in `2.1.0`; `2.2.0` adds `path` and `diagram`), not all conditional
+schemas.
 
 From Woods `2.2.0` (verify in the installed version's release notes): the server
 answers `initialize` before it warms its caches, so `woods_status.hydration.state`
@@ -449,12 +452,12 @@ family alias `type: "graphql"` and returns the actual subtype. Prefer the
 concrete type from `search` for follow-up checks. On older readers, retry with
 that concrete type before concluding that a published GraphQL unit is absent.
 
-From Woods 2.1.1 (check the installed gem), `lookup` refuses a `type` it
+From Woods 2.2.0 (check the installed gem), `lookup` refuses a `type` it
 cannot resolve with `invalid_params` and lists `accepted_types`; retry with a
 listed type or take the concrete type from `search`. Older readers answer
 `not_found` for an unknown type: do not loop between `search` and `lookup` on
 that hint, correct the type instead. An untyped `lookup` of an identifier
-published under several types returns one unit and, from 2.1.1, names every
+published under several types returns one unit and, from 2.2.0, names every
 type in `_meta.ambiguous_types`; pass the intended `type` rather than trusting
 the single unit returned.
 
@@ -589,7 +592,7 @@ backup and verify an old snapshot before resuming writers.
 A stdio server that exits with status 1 right after one request, with
 `Encoding::CompatibilityError` or `EncodingError` on stderr, received a frame
 that is not valid UTF-8 (a byte-passthrough bridge or a non-conforming client).
-Included in Woods `2.1.1`: the stdio servers answer such a frame with JSON-RPC
+Included in Woods `2.2.0`: the stdio servers answer such a frame with JSON-RPC
 `-32700` plus one `[woods stdio] rejected frame` line on stderr and keep serving;
 verify the installed revision before relying on it, and fix the client either way,
 since the frame is refused, not repaired.
@@ -603,6 +606,16 @@ the Console on (`console_mcp_enabled` or `console_embedded_read_tools`) or a han
 A client entry that runs `woods:console` or `woods-console-mcp` exits 1 with the same line.
 Remove each as the [clean-up steps](https://github.com/lost-in-the/woods/blob/main/docs/CONSOLE_REMOVED.md#cleaning-up-after-an-upgrade)
 describe, and keep the Index Server entry.
+
+## 6. Check Woods Map (when mounted)
+
+When the host also mounts `woods-map`, diagnose it separately from `woods-mcp`:
+verify `WoodsMap.configuration.index_dir` points at the same published directory
+that `woods:validate` checks, verify remote requests satisfy an explicit policy
+(`authorize`, `basic_auth`, `allowed_cidrs` + `allowed_origins`, or `token`;
+loopback-only returns `403` remotely by design), confirm `bundle info woods` is
+`>= 2.2.0` (`< 2.3.0.a` for `woods-map` `0.1.0`), and see the `woods-map` skill
+for full engine troubleshooting.
 
 ## Report
 

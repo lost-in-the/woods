@@ -297,4 +297,33 @@ RSpec.describe Woods::MCP::BootstrapState do
       expect(state.reason).to be(provider_error)
     end
   end
+
+  describe '#recover_provider!' do
+    let(:unreachable) { Woods::MCP::ProviderUnreachable.new(url: 'http://localhost:11434', reason: 'connection refused') }
+
+    before { require 'woods/mcp/errors' }
+
+    it 'transitions a provider-unreachable degraded state back to :hydrated' do
+      boot_time = Time.utc(2026, 4, 23, 3, 42, 18)
+      recovered_time = Time.utc(2026, 4, 23, 3, 45, 0)
+      state.mark(:degraded, reason: unreachable, now: boot_time)
+
+      state.recover_provider!(now: recovered_time)
+
+      expect(state.status).to eq(:hydrated)
+      expect(state.reason).to be_nil
+      expect(state.degraded_since).to be_nil
+      expect(state.hydrated_at).to eq(recovered_time)
+    end
+
+    it 'stays degraded while store hydration failures remain' do
+      state.record_hydration_failure(:vector, RuntimeError.new('bad vectors'))
+      state.mark(:degraded, reason: unreachable)
+
+      state.recover_provider!
+
+      expect(state.status).to eq(:degraded)
+      expect(state.reason).to be(unreachable)
+    end
+  end
 end

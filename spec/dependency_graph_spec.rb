@@ -97,6 +97,20 @@ RSpec.describe Woods::DependencyGraph do
       expect(graph.to_h[:edges]['Types::ShipmentType'].size).to eq(2)
     end
 
+    it 'preserves registry candidates beside direct references in both directions after JSON restoration' do
+      target = 'Widgets::Heading'
+      registry = 'Widgets::Registry'
+      graph.register(make_unit(type: :poro, identifier: target))
+      graph.register(make_unit(type: :lib, identifier: registry, dependencies: [
+                                 { type: :poro, target: target, via: :constant_registry },
+                                 { type: :poro, target: target, via: :code_reference }
+                               ]))
+      restored = described_class.from_h(JSON.parse(JSON.generate(graph.to_h)))
+      expect(restored.dependencies_of(registry, via: :constant_registry)).to eq([target])
+      expect(restored.dependents_of(target, via: :constant_registry)).to eq([registry])
+      expect(restored.dependents_of(target, via: :code_reference)).to eq([registry])
+    end
+
     it 'adds a node to the graph' do
       graph.register(make_unit(type: :model, identifier: 'User'))
 

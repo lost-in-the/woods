@@ -161,13 +161,10 @@ module Woods
 
       private
 
-      # Initializers and environments are read as found. Every other file must
-      # resolve under the application root, so a symlink cannot publish a
-      # foreign file as a boot, seed or root unit.
+      # Every configuration source (including initializers and environments) must
+      # resolve under the application root, so a symlink cannot publish a foreign
+      # file outside Rails.root.
       def readable?(file_path)
-        relative = file_path.to_s.sub("#{Rails.root}/", '')
-        return true if CONFIG_DIRECTORIES.any? { |dir| relative.start_with?("#{dir}/") }
-
         ConfigSourceGuard.inside_root?(file_path.to_s, Rails.root.to_s)
       end
 

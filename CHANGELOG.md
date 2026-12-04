@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-04
+
 ### Upgrade Notes
 
-- **Read these before upgrading from 2.1.** Run one full `woods:extract` after upgrading: `woods:incremental` and `woods:refresh` refuse an index written by 2.1 until it has run. These changes can affect existing callers, and each is described in full below:
+- **Read these before upgrading from 2.1.** Run one full `woods:extract` after upgrading: `woods:incremental` and `woods:refresh` refuse an index written by 2.1 that carries qualifying Ruby source units until it has run (an index with none can proceed with an empty baseline). These changes can affect existing callers, and each is described in full below:
+  - **Console MCP server removed in 2.2.0:** setting `console_mcp_enabled = true` raises `Woods::ConfigurationError` at boot; see `docs/CONSOLE_REMOVED.md`.
   - Migration, database view, event, HTTP-call and mixin edges carry new `via` kinds.
   - `lookup` and `domain_clusters` return less by default; each answer says how to page or raise it.
   - `incremental_blast_radius_depth` defaults to `:structural`. Set it to `nil` for the previous closure.
@@ -20,10 +23,1834 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Lexical-mode metadata-store records are deeply frozen.
   - `metadata.inlined_concerns` holds full concern names, and a module that extends `ActiveSupport::Concern` is a `concern` unit wherever it lives.
   - `woods-mcp-start` refuses an index recorded by another checkout unless given `--allow-mismatch`.
+- An index can hold absolute, machine-local paths, so don't share, commit or copy an index (or a Markdown export of one) to another machine without sanitizing it first. Extraction makes paths relative only when they are under `Rails.root`. A path outside it is published as it is, and it can include a home directory, a user name or the gem install location (#1012). These fields carry such paths: `file_path` of every unit whose source is outside the app root, which covers `rails_source` and `gem_source` units and models or other classes a gem or framework engine defines (for example Active Storage's models), in the unit file, the type's `_index.json` and `dependency_graph.json` (`nodes.<id>.file_path` and the `file_map` keys); the `file:` front matter of those units' Markdown notes, and the `_woods/dependency_graph.json` copy in the export; `metadata.root_path` and `source_code` of `engine` units; `metadata.middleware_details[].args` and `source_code` of `middleware` units when a middleware takes a path argument, such as the static file root; `metadata.queue` and `metadata.container.queue` of a job whose queue name is a block (the block's label includes its file); and `root` in `manifest.json` and `source_inputs.json`, which is the app root itself. Remove or rewrite these fields before you hand an index to anyone else.
+- `Woods::MCP::Server.build` no longer warms the index reader and retriever before returning: `warmup:` now takes `:after_handshake` (the default, also `true`), `:before_handshake` or `:none` (also `false`). The packaged launchers (`woods-mcp`, `woods-mcp-start`, `woods-mcp-http`, `bin/woods-self-mcp`) use the default. An embedding that relied on `build` returning a warmed server passes `warmup: :before_handshake`, which warms synchronously and lets a warm-up exception propagate as before. Over stdio, run the built server through `Woods::MCP::StdioTransport` (both packaged stdio servers already do) so the warm-up starts only after the `initialize` response is flushed. Unknown `warmup:` values raise `ArgumentError`. A client of lexical `codebase_retrieve` can now receive a non-error `warming` result (`structuredContent.data.status: warming`, `retryable: true`, no sources) when it calls past `WOODS_MCP_HYDRATION_WAIT_SECONDS` during the startup warm-up; retry the call.
+- Model callback `side_effects` and `analysis_status` can change for existing model units; no key or identifier changes.
+  Run a full `woods:extract` after upgrading: an incremental run corrects only the models it re-extracts.
+  State machine `transition_callbacks` `side_effects` and `unanalysed` can change the same way.
+- Units whose source writes a compact declaration inside its own namespace module change identifier.
+  `module Billing; class Billing::Invoice` is now `Billing::Invoice` instead of `Billing::Billing::Invoice`.
+  An incremental run renames only the files it re-extracts.
+  Run `woods:extract` once after upgrading to rename every affected unit.
+  Edges from other units already name the real constant, and resolve once its unit carries that name.
+- The default `source_reference_callers` policy lets components reference components. The policy is recorded in `source_references.json`, so an index written under the earlier default refuses `woods:incremental` and `woods:refresh` with the full-extraction diagnostic until one `woods:extract`; the previous generation stays active meanwhile. An application that configured `component:` or `view_component:` explicitly is unaffected.
+- `metadata.inlined_concerns` on model and controller units now holds full concern names. An un-namespaced concern is unchanged (`Auditable`); a namespaced one changes from `MoneyColumns` to `Canopy::MoneyColumns`. A consumer that matched these entries by short name, or demodulized a concern unit's identifier to compare with them, should compare full names. Units in an existing index keep the short names until each is re-extracted; run `woods:extract` to rewrite them all at once.
+- A module is now a `concern` unit when it extends `ActiveSupport::Concern`, wherever it lives, as well as when it lives in a concerns directory (#996). Woods checks the loaded module by name (`singleton_class.include?(ActiveSupport::Concern)`), so `extend ::ActiveSupport::Concern` counts and a comment or string that mentions it does not. **Some `poro` and `lib` units become `concern` units:** a module outside `app/**/concerns` that extends `ActiveSupport::Concern` moves from `poros/` (or `libs/`) to `concerns/`, and its typed identity changes from `poro:` (or `lib:`) to `concern:`; its identifier is unchanged. Such a module is published once, as a concern, even when nothing includes it, and `inlined_concerns` entries and `include` edges that name it now resolve to that concern unit. PORO module units no longer carry `metadata.active_support_concern`. On concern units, `metadata.concern_type` and `uses_active_support` now follow the loaded module itself rather than any `extend ActiveSupport::Concern` text in its file. A file under a concerns directory whose hook or method names appear only in comments is no longer a concern unit. **Limit:** a module that is never loaded (for example a `lib/` file outside the autoload paths) has no runtime answer and keeps its current type; that is not a claim about what it is. Run `woods:extract` once after upgrading; an incremental run moves only the modules it re-reads.
+- **Console MCP removed:** an application that turns the Console on stops at boot with one line,
+  `The Woods Console MCP server was removed in Woods 2.2.0. See docs/CONSOLE_REMOVED.md for the cleanup steps.`
+  - **Raises:** `console_mcp_enabled` or `console_embedded_read_tools` set to a true value, and constructing
+    `Woods::Console::RackMiddleware` (a hand-written mount).
+  - **Accepted and ignored:** every other former `console_*` setting, and `false` or `nil` for those two,
+    so an initializer that only turned the Console off keeps booting. Each reads back as `nil`.
+    `Woods::DEFAULT_CONSOLE_REDACTED_COLUMNS` and `Woods::DEFAULT_CONSOLE_BLOCKED_TABLES` remain, empty.
+  - **Exit 1 with the same line on stderr:** `rake woods:console`, `exe/woods-console` and `woods-console-mcp`.
+  - **Clean up:** remove the Console MCP client entry, the Rack mount, `WOODS_CONSOLE_MCP_TOKEN` and the
+    `console_*` settings, as `docs/CONSOLE_REMOVED.md` lists.
+  - **Embedders:** `Woods::Console::CredentialScanner` is now `Woods::CredentialScanner`, without the
+    credential-index layer the Console alone used.
+- Controller `metadata.actions` no longer lists public methods a gem DSL defines (for example `expose` readers),
+  and they get no flows. Run one full `woods:extract` to drop them from every controller.
+- Two tool calls return less by default than in 2.1, and each says so in its answer.
+  An agent follows the paging the answer describes; a program that read the whole result from one call should
+  page or raise the limit.
+  - **`lookup`** answers a full rendering longer than 40,000 characters in pages, each naming the next `page` and
+    its `answer_id`.
+    Pass `max_chars`, or set `WOODS_MCP_LOOKUP_MAX_CHARS` (`0` turns paging off).
+  - **`domain_clusters`** returns the 20 largest clusters and at most 50 members, entry points and boundary edges
+    each, with `has_more` and `*_omitted` counts.
+    Pass `limit`, `offset` and `member_limit`, or set `WOODS_DOMAIN_CLUSTERS_LIMIT` and
+    `WOODS_DOMAIN_CLUSTERS_MEMBER_LIMIT`.
+    `graph_analysis.json` still holds every cluster.
+- `dependents` adds a server-side family for every row and a `dependent_counts` summary over the whole traversal (not the page). Each row but the root carries `family`: `code`, `tests`, `schema`, `docs` (agent instruction files such as `AGENTS.md` are `doc` units) or `other`; the families add up to `dependent_counts.total`. `dependent_counts.headline` is a new number: it counts `code` rows only, with `mapped_tests` beside it. A mapped test is a `test_mapping` row reached through `test_coverage`; it also carries `mapped_test: { via: "test_coverage", direction: "test_to_subject" }` and text renderers mark it "(Mapped test)". Mapped tests stay listed, so the rows a call returns are unchanged. The new `config.reverse_includes_tests` (default `false`, or `WOODS_REVERSE_INCLUDES_TESTS` for a server without the host initializer; an unrecognized value warns and is ignored) adds mapped tests to the headline; it is read per query, never by extraction, so changing it needs no re-extraction. `woods_status` reports it as `features.reverse_includes_tests`. After a budget cutoff `exact` is false, `bound` is `lower_bound`, and text renderers print `at least`. A client that compared its own row count with another number should read `headline` as "recorded code dependents", not as the number of rows. `dependencies` is unchanged.
+- A direct `Woods::Extractor#refresh`, `#extract_changed` or `#extract_all` call now waits for the index writer lock
+  to publish (`WOODS_LOCK_WAIT`).
+  When the lock stays held, or another writer published meanwhile, the call publishes nothing and returns normally.
+  The previous generation stays active, and the extractor records the failure as a `Woods::ExtractionError`.
+  Call `raise_on_publication_failure!` on the extractor after the run to raise it, then retry.
+  `Woods.extract!`, `Woods.extract_changed!` and the rake tasks already do this.
+- Four kinds of dependency edge changed, so a program that walks the dependency graph or a unit's `dependencies`
+  by `via` finds different edges after upgrading.
+  - **Migrations and database views** point at `database_table` units: `via: migrates` from a migration,
+    `via: view_source` from a view.
+    The `via: table_name` and `via: reference` edges to a model remain only where a model owns the table today.
+    Follow `migrates` or `view_source` to reach a table.
+  - **Events** depend on the classes that publish and subscribe to them (`via: published_by`, `via: subscribed_by`).
+    The `code_reference` edges from event units are gone.
+  - **HTTP calls** from services and jobs to the symbolic `http_api` target are `via: external_call`, not
+    `code_reference`.
+  - **Mixins** written as a constant in `include`, `extend` or `prepend` are `via: include` or `via: extend`, not
+    `code_reference`, for every unit type the source-reference pass covers.
+  A program that found these relationships through `code_reference` or `table_name` should filter on the new kinds.
+  Run one full `woods:extract` after upgrading so every unit carries the new edges.
+- Flow target resolution changed (#967), and `trace_flow` clients can see it in three places. Run a full extraction to refresh precomputed flows.
+  - **Some flows are shorter.** With `precompute_flows` on, a call whose single-segment receiver matches one app unit by short name, while the booted app already defines a top-level constant of that name (`I18n.t` beside `Lint::I18n`), is no longer expanded into the app unit. The step stays in its caller's `operations` with `ambiguous_candidates`, and the steps that used to follow it are gone. Rooted calls (`::Billing::Invoice.create!`) now expand where they used to be dropped, so some flows gain steps too.
+  - **`ambiguous_candidates` can name a constant that is not a unit.** The top-level candidate comes first and is spelled rooted, for example `["::I18n", "Lint::I18n"]`. `lookup` does not resolve `::I18n`; it is a constant the app defines (often a gem's), not an indexed unit. Every other entry is still a unit identifier.
+  - **A new optional artifact, `flows/top_level_constants.json`,** is published beside `flow_index.json` as `{ "top_level_constants": [...] }`. Flow assembly without Rails (`trace_flow` on demand, `diagram`, `woods:flow`) reads it so it reaches the same answer as the precompute. Indexes without it resolve as before. `woods:validate` reports it if it is malformed, and a malformed file makes `trace_flow` answer `corrupt_artifact` for flows it assembles on demand.
+- Request flows continue a `super` call only through the `super_source` an extraction records.
+  An index extracted before this release has none, so its flows stop at each `super` call.
+  They show it as an unresolved `dynamic_dispatch` of `super`, not as a guessed body.
+  Run a full `woods:extract` to record `super_source` for every controller.
+- An index extracted before this release also has no `column` in `action_sources`.
+  Its flows read no body for an action defined twice in exclusive branches of one line, rather than guess a branch.
+  The same full `woods:extract` records it.
+- Lexical-mode metadata-store records, including nested Hashes, Arrays and Strings, are now deeply frozen. Callers that mutate retrieved records must deep-copy the structures they need to edit before changing them.
+- One full `bin/rails woods:extract` after upgrading to 2.2.0 refreshes all extraction improvements that an
+  incremental run applies only to re-extracted units (individual details follow below where schemas change):
+  - Model callback `side_effects`/`analysis_status` and state machine `transition_callbacks` now follow the
+    method body Ruby dispatches, including prepended overrides and `super` chains (#1118, #1140).
+  - Compact class and module declarations inside their own namespace module publish their real constant
+    identifiers (#1120).
+  - Controller `action_sources` record `super_source` and `column` so request flows follow dispatched action
+    bodies and `super` calls (#1121).
+  - Model `scopes` entries record `confidence` and verified scope ownership (#1122).
+  - Method tables (`metadata.methods`) include wrapped, conditional and block definitions with `candidate`
+    markers for path-dependent definitions (#1126).
+  - Normalized AST traversal keeps every evaluated child expression and nested enqueue operation, refreshing
+    precomputed flows, callback `operations`, method effects and call graphs (#1133).
+  - Controller and mailer `metadata.filters` publish the narrowed `only` scope of stacked filters and the later
+    `line` of redeclared filters, keeping request flows aligned with Rails (#1153).
+- A full extraction that cannot open a new payload directory now raises `Woods::ExtractionError` and leaves the
+  published generation unchanged.
+  In 2.1 it warned and wrote the index flat into the output root, which is not atomic.
+  A `woods:extract` or `Woods.extract!` caller that relied on the flat fallback should fix what stops the payload
+  directory from opening, or set `WOODS_ALLOW_FLAT_FALLBACK=1`, which restores the fallback with a warning.
+- `woods:incremental` and `woods:refresh` refuse with `Woods::ExtractionConfigChanged` after an extraction setting
+  changes, and ask for one full `woods:extract`.
+  An index written by 2.1 records no settings, so this check only logs a warning for it.
+  The source-reference cache check still refuses it when it holds a class-based unit whose Ruby file is under `app/`
+  or `lib/`, as the cache-format upgrade note describes.
+- Run a full `woods:extract` after upgrading to index JavaScript modules and
+  replace the former dangling `stimulus_controller` edges on components and
+  templates. Incremental runs re-resolve those edges only when a module under
+  `config.javascript_paths` changes.
+- `metadata.methods` gains entries for definitions under conditionals, in blocks and passed to calls such as
+  `memoize`, and a `candidate` key on the entries Ruby runs only on one path.
+  A reader that treats every entry as a definite method should skip entries that have `candidate`.
+  Units in an existing index gain the entries when each is re-extracted; run `woods:extract` to add them all.
+- Only if you ran a 2.2 prerelease: `metadata.methods` entries change kind or visibility for always-private
+  methods such as `initialize`, for `module_function :name` written after the definitions, and for
+  `private_class_method`/`public_class_method`. Woods 2.1 published no method table.
+  Run a full `woods:extract` after upgrading: an incremental run rewrites the table only on the units it
+  re-extracts with changed content, so unchanged units keep the old entries until then.
+- Model unit payloads gain one key, `metadata.origin`; no existing key changes. Run a full `woods:extract` after upgrading: an incremental run adds the field only to the models it re-extracts. Treat a missing `origin` as `unknown`. An impact report whose range crosses the upgrade lists `origin` as a changed, unclassified metadata key on every model. `origin` describes the class, not `file_path`: a reopened gem model reads `gem` with an application `file_path`.
+- `woods:notion_sync` writes `Has default` instead of raw column default values.
+  Set `config.notion_export_column_defaults = true` to send the values again.
+- **Private writer stages in `payloads/`.** A run now builds its payload in `payloads/.stage-<n>-<token>` and renames it to `gen-<n>` when it publishes. Readers, pins and retention only consider `gen-<n>`, as before. A shell or Python reader that lists `payloads/` should ignore entries that do not match `gen-<n>`; follow `generation.json` instead of listing the directory. A run that publishes nothing removes its stage; a stage left by a crashed writer is removed after 24 hours. See [writer stages and lock takeover](docs/INDEX_LAYOUT.md#writer-stages-and-lock-takeover).
+- `Woods::PublishedIndex#unit(identifier, type:)` refuses a unit it cannot trust.
+  A symlinked type directory or unit file, or a unit body naming another identifier, raises `IOError`.
+  An indexed identifier whose unit file is missing raises `Errno::ENOENT`, a `SystemCallError`, not `IOError`.
+  A unit file that will not parse raises `JSON::ParserError`.
+  The untyped `#unit(identifier)` reads through the identifier map without these checks.
+  It returns a unit file reached through a symlink, or a body naming another identifier, as it finds them,
+  and raises `Errno::ENOENT` or `JSON::ParserError` unchanged; pass `type:` for the checked read.
+  `#units` returns index entries without opening unit files, so it raises only where it reads a unit body:
+  an entry with no usable `type` in a directory that holds several types (`graphql/`, `rails_source/`, `routes/`).
+  In 2.1 such a unit was served, or silently left out.
+  `Woods::PublishedIndex` also raises `CorruptPointerError` for a `generation.json` that exists but is unreadable,
+  malformed, or names no valid generation.
+  A RuboCop cop, gate script or other reader that should survive a damaged index rescues `IOError`,
+  `SystemCallError`, `JSON::ParserError` and `Woods::PublishedIndex::CorruptPointerError`.
+  A full `woods:extract` replaces a generation with damaged unit files.
+  It does not repair a corrupt `generation.json`: every writer refuses one and asks you to restore it.
+  Restore it only from a complete backup of `generation.json` and the `payloads/gen-<n>` it names.
+  A saved `generation.json` alone is not enough: a later failed publication can replace the directory it names.
+  The order of the `payloads/gen-<n>` directories does not show which generation was published.
+  A run that moved its payload into place and then failed to write the pointer leaves an unpublished `gen-<n>`, and
+  reports `Could not publish generation for <index> (...); the previous generation remains active`.
+  Without such a backup, keep the old output directory as it is, then extract and validate into a fresh one:
+  point `config.output_dir` at a new directory and run `woods:extract` and `woods:validate`.
+- `woods_status` source freshness now works for an index served from the same checkout under another path. Before, an index whose recorded root was not reachable (an application extracted at one path and read at another) always reported `unknown` with `source_root_unavailable`. The MCP reader now checks `WOODS_SOURCE_ROOT` when it is set. Otherwise, when the recorded root is not a directory, it checks the application that owns the served index directory: the nearest ancestor with `config.ru` or `config/application.rb`, never past the checkout that holds the index. It verifies the captured paths and bytes there. `root_source` has a new value, `re_resolved`. Clients that switch on `root_source` should accept it. A re-resolved root needs an identity tie. When `config/application.rb` was captured, it must still have its captured bytes. Otherwise at least one captured file must. Without the tie, the result stays `unknown` with `source_root_unavailable` and `root_rejected: "no_identity_match"`. The tie is a heuristic: an unrelated tree with an identical application file still ties, and its differences are reported as drift. `checked_root` and `root_source` always say which tree was checked. Results from `woods_status` and `woods:source_status` now also list `scope` (the consumer scopes captured and the declared roots), `exclusions` (skipped directories, hidden entries and the index output) and, when captured, `coverage.application_verified`. History and Git enrichment are unchanged: they read the recorded root, and stay `unknown` when it is unreachable. A recorded root that is reachable is still checked as before.
+- Units whose file was renamed inside the history window from older content change `change_frequency` from `new`
+  to the count-based value.
+  So do units whose file is added inside the window only on a branch off `HEAD`'s first-parent chain (for example a
+  recreation discarded by an `ours` merge).
+  An incremental run refreshes `metadata.git` only for units it touches; run a full `woods:extract` after
+  upgrading to reclassify every unit at once.
+- Only if you ran a 2.2 prerelease: `route` now means the route unit type only (#969).
+  Woods 2.1 had no `route_file` units, so its `route` already meant route units.
+  In a prerelease `route` also matched the `route_file` units that share the `routes/` directory, in `search`
+  (`types: ["route"]`), `recent_changes`, the `codebase://type/route` MCP resource,
+  `Woods::MCP::IndexReader#list_units(type: 'route')`, `Woods::PublishedIndex#unit(type: 'route')` and
+  `#units(type: 'route')`.
+  A caller that wanted route files as well should also pass `route_file`; `routes` is not accepted as a type.
+  `Woods::PublishedIndex#units` with no type labels every entry with its type, so filtering on `"type"` works there.
+  `Woods::MCP::IndexReader#list_units` with no type returns index entries as written, and an older `routes/` entry
+  has no `"type"`: ask it for each type instead (`list_units(type: 'route')`, `list_units(type: 'route_file')`).
+- `recent_changes` now labels each result with its unit's own type (`route_file`, `gem_source`, `graphql_mutation`)
+  instead of its directory name, and accepts those types as filters; `list_units(type:)` and
+  `codebase://type/{type}` accept them too.
+  `graphql` and `rails_source` stay family aliases and still select every type in their directory.
+  To list one type directory whole, whatever types it holds, call `list_units(directory: 'routes')`.
+  Older indexes whose `routes/` entries carry no `type` still list correctly; each unit is read to learn its type.
+- `recent_changes` selects each row once, even when type selectors repeat or overlap: `types: ['model', 'model']`, `rails_source` together with `gem_source`, or `graphql` together with one of its subtypes. Before, those listed a row twice, and a duplicate could push a distinct change past `limit`. The order of the selectors still orders rows with equal timestamps.
+- Model `scopes` entries gain one key, `confidence`; no existing key changes.
+  Run a full `woods:extract` after upgrading: an incremental run corrects only the models it re-extracts.
+  Until then, a scope span on a model written before the upgrade reads `static`.
+- `woods-mcp-start` now refuses an index another checkout of the repository recorded.
+  When the checkout containing the index's recorded root (or, without one, the index directory) differs from the
+  checkout containing the launcher's working directory, it exits 1 naming both and the remedy.
+  Pass `--allow-mismatch` or set `WOODS_MCP_ALLOW_MISMATCH=1` to serve it anyway; either prints a warning.
+  An index copied by hand into another worktree is refused there; `woods:seed` rewrites the recorded root instead.
+  Two cases still start without a refusal, by design: a launch from outside any checkout, and an index whose
+  recorded root cannot be found on this machine and whose own directory is outside any checkout
+  (for example a downloaded index in a plain directory).
+  Branch differences only warn, and `woods-mcp` itself never refuses.
+- The `woods_status` report gains a leading `identity` key, and `instructions` no longer start with
+  "Start with woods_status": they lead with the identity line.
+- Run one full extraction (`bin/rails woods:extract`) after upgrading.
+  The source-reference cache (`source_references.json`) is now format 10; Woods 2.1 wrote format 3.
+  Entries below that name formats 4 to 9 describe steps between those two releases.
+  The cache also records the caller policy (`source_reference_callers`) that produced its edges.
+  On first use, `woods:incremental`, `woods:refresh` and the watch daemon refuse a cache of any earlier format when
+  the index holds a model, controller, service or other class-based unit whose Ruby file is under `app/` or `lib/`.
+  The refusal reads `Source-reference baseline is missing or incompatible. Run bin/rails woods:extract once for a
+  full extraction; the previous published generation remains active. woods:validate reports incremental readiness.`
+  An index without such a unit runs on with an empty cache baseline.
+  A cache written under a different caller policy is refused later in the run, with
+  `Source-reference baseline needs a full extraction (source_reference_callers changed).
+  Run bin/rails woods:extract; the previous published generation remains active.`
+  Neither run rebuilds the cache, and the previously published generation stays active until the full extraction
+  finishes.
+  `woods:validate` reads only the files on disk: for an index 2.1 wrote it prints `Incremental: build mismatch (...)`,
+  and for another unusable cache `Incremental: needs full extraction (...)`.
+  It does not compare the live `source_reference_callers`, so after changing that setting it can still print
+  `Incremental: ready` while the run refuses.
+- State machine `metadata.callbacks`, one raw DSL line per callback, is deprecated in favour of
+  `metadata.transition_callbacks` and will be removed no earlier than Woods 2.3.
+  Run a full `woods:extract` after upgrading to publish job resilience facts, model callback `on:` scopes and
+  structured transition callbacks in retained units.
+- `incremental_blast_radius_depth` now defaults to `:structural` instead of `nil`.
+  An incremental run follows inheritance, include and extend edges to any depth and every other edge one hop,
+  so it re-derives fewer units than the unbounded closure 2.1 used.
+  A host whose class hierarchy the graph does not record as inheritance edges can keep the previous behaviour with
+  `config.incremental_blast_radius_depth = nil`.
+  No re-extraction is needed.
+- `woods:incremental` and `woods:refresh` now refuse an index whose full extraction recorded an unreadable
+  database schema, and `woods:seed` refuses it as a seed. Prepare the database (`bin/rails db:prepare`) and run
+  one full `woods:extract`. They also refuse a run that would rewrite models, table units or view units while
+  the database cannot be read, instead of publishing those units without columns; edits that touch none of
+  them still go through. A watch daemon reports such cycles as failed until the database is ready (and, over an
+  unreadable index, until a full run). Indexes written before this release have no `schema_readability` record
+  and are not refused for it.
+- Only if you ran a 2.2 prerelease: `woods_status`'s `worktrees` section is now a summary object rather than an
+  array of per-checkout entries. Woods 2.1 had no `worktrees` section.
+  A client that read `root`, `state`, `generation`, `git_branch`, `git_sha` or `watch` from each entry passes
+  `worktrees: "list"` to get the previous array unchanged.
 
 ### Documentation
 
 - Update the independent Woods plugin to 2.3.72 with tagged 2.1 guidance, a full extraction baseline for upgrades, and explicit version checks for the newly released capabilities. Preserve the base workflow floor and the 2.0.1/1.6.4 Console compatibility guidance; installing the plugin does not upgrade the gem.
+- Add [Compatibility](docs/COMPATIBILITY.md), the written promise behind the version number.
+  Configuration, environment variables, rake tasks, executables, generators, MCP tool names and parameters,
+  the Ruby entry points and the index envelope stay stable within a major release.
+  Index metadata, edge kinds, tool output and defaults may change in a minor release, with an upgrade note when a
+  caller would notice, and a refusal that prevents a wrong answer must name its remedy.
+  Deprecated surfaces keep working until the next major release.
+  The page replaces the shorter compatibility section of the published index layout.
+- The Docker guide now says that the Puma watcher mode works inside the application container,
+  that the watcher already polls inside a container or without the `listen` gem,
+  and how to read which backend it chose from its startup log before setting `WOODS_WATCH_POLL=1`.
+- The watch guide's `WOODS_WATCH_POLL` row and backend table now state the container polling default,
+  and the automatic-maintenance page says the watcher builds the first index, with `woods:extract` as the manual path.
+- The README, Getting started, Agent setup, Agent guide, Docker setup, Internals and Why Woods guides now give the
+  Index Server's current counts: 32 schemas, 16 registered in the packaged default (`path` is the sixteenth).
+  They said 31 and 15.
+  The Docker guide also says that `woods-mcp-start` works in its container commands, and names the current
+  missing-path error in place of the 1.x "No manifest.json".
+- The installed gem's `AGENT_GUIDE.md`, `MCP_SERVERS.md` and `PUBLISHED_INDEX.md` no longer link to the Impact report contract by a relative path the gem does not ship, and `EVALUATION.md` no longer links that way to the Writebook task capture. Each now links to the file at a pinned commit on GitHub and says it lives in the source checkout only, so an older installed guide keeps pointing at the contract version it shipped with. The capture's link pins the commit that retains it; the Woods revision the attempts ran on is still named separately.
+- Bring extractor prose up to date: validators no longer need an ActiveModel
+  base, the view layer includes HAML and jbuilder, route and event triggers
+  list every path that re-runs them, and the PORO extractor's `app/` sweep is
+  named where the extractor is listed.
+- Clarify that incremental families skipped after their relevant facts compare equal retain their prior source identities even when their published units equal a full extraction.
+- The README and Getting started now lead with the watcher: install, set up the watcher for your development startup
+  with `bin/rails generate woods:watch` (`puma`, `procfile` or `external` mode), start the app, and the watcher builds
+  the first index by itself.
+  A manual `bin/rails woods:extract` stays documented for apps without a watcher and for CI.
+  The README's "check installed capabilities" is now a plain check: `bin/rails generate woods:watch --help`.
+  The watch guide no longer says a new worktree needs an index before its daemon can run.
+
+### Added
+
+- Extract application-owned `abstract_class = true` ActiveRecord models (such as `ApplicationRecord`) with
+  `metadata.abstract_class = true` and subclass `:inheritance` edges without table introspection, and publish active
+  `namespace_only` Ruby files in `dependency_graph.json`'s `namespace_files` map.
+- Controller and mailer units now record `metadata.action_facts` (W-7, #757): for each action, the instance variables its body and its applicable before/around filters assign (attributed to the method and file), the params it reads (permitted-params calls marked `permitted: true`), what it renders (template, partial with locals, format, head, or the implicit template), where it redirects and the `respond_to` formats, each with its line. Read from the syntax tree, so comments and strings never contribute. Additive: `actions` stays a list of names.
+- `config.precompute_flows = :best_effort` (W-14, #764). The run publishes every flow that assembles and does not abort. An action whose flow fails to assemble is left out of `flows/flow_index.json` and of the controller's `flow_paths`, and is recorded under `flow_failures` in `skipped_files.json` with `entry_point`, `controller`, `action`, `reason: flow_assembly_error` and `error`. Full and incremental runs record the same failures. `true` keeps its fail-closed contract and `false` stays the default. `precompute_flows` now rejects values other than `true`, `false` and `:best_effort`.
+- `Woods::MCP::IndexReader#flow_failures` returns the pinned generation's best-effort flow failures (W-14) for readers such as Woods Map. It is empty when there are none or when the generation predates `skipped_files.json`.
+- Index the Ruby an application boots, seeds and builds from as `configuration` units (#678). On top of `config/initializers` and `config/environments`, the configuration extractor now covers `config/boot.rb` (`config_type` `boot`), `config/environment.rb` (`environment`), `config/importmap.rb` (`importmap`), `config/deploy.rb` and `config/deploy/**` (`deploy`), `db/seeds.rb` and `db/seeds/**` (`seeds`), and the root `Gemfile` (`gemfile`, with its declarations in `metadata.gems`) and `Rakefile` (`rakefile`). `config/routes.rb` stays with the route extractor and `config/application.rb` with the behavioral profile. Other Ruby directly under `config/` is not indexed.
+- `CachingExtractor` records calls on cache stores a Ruby file obtains itself, not only `Rails.cache`. A store expression is `X.cache_store(...)`, `ActiveSupport::Cache.lookup_store(...)`, `ActiveSupport::Cache::*Store.new(...)`, or an `||`/`or` fallback with a store on either side (`@store = store || Connection.cache_store(namespace: ...)`). A receiver counts as a store when it is a variable or constant assigned from one, a method that returns one, an `attr_reader`/`attr_accessor` of a bound instance variable, a forwarder or alias of such a method, or a store expression chained directly. Its `read`, `write`, `fetch`, `delete`, and `exist?` calls appear in `cache_calls` with key, TTL, and options like `Rails.cache` calls, plus `store` (the receiver at the call site) and `store_origin` (the store expression it was first bound from), and count as low-level caching. A file whose only cache use is such a store is now a caching unit.
+- Model callbacks gain an `analysis_status` of `analyzed`, `unsupported` or `source_unavailable`, so an empty `side_effects` no longer reads the same whether the method was scanned or could not be. Existing keys are unchanged.
+- Model callback entries carry `declaration: {line, end_line}`, the range of the single literal-symbol macro call that declares them in the published `source_code` (inlined concern blocks included), so a reader can tie a changed line to the lifecycle step it declares (#817). Procs, framework callbacks and ambiguous or metaprogrammed declarations have none.
+- Model callbacks, mailer callbacks and controller filters (the unit's `filters` and each action chunk's) carry an `origin` beside `analysis_status`: `app` (defined under `Rails.root`, concerns included), `framework` (a Rails gem), `gem` (any other bundled gem or the standard library) or `unknown` (no source: a native method, a string filter, a method the class does not define). `analysis_status` says whether a body could be read; `origin` says who wrote it, so an application proc and a framework autosave callback no longer read alike. A symbol filter is placed by the owner of the method it names, a proc by its source location; nothing is called. Existing keys are unchanged; re-extract to publish the field.
+- `woods-mcp-start --checkout` (`WOODS_MCP_CHECKOUT=1`) takes no index path: it serves `tmp/woods`, or
+  `WOODS_OUTPUT`, in the checkout it is started in, so a linked worktree serves its own index and a project
+  configuration needs no absolute path.
+  `--await-index` (`WOODS_MCP_AWAIT_INDEX=1`, also on `woods-mcp`) starts the server before an index exists:
+  it completes the handshake with the usual tools, `woods_status` reports `index.state: "awaiting_index"` (and the
+  `started_at`, `command` and `state` of a `.bootstrap.json` a launcher wrote), every other tool answers a
+  retryable `building` result, and the first published generation is served on the next call, with no restart.
+  Each generation it serves is checked against the client's checkout and refused on a mismatch, as a strict launch
+  is; a damaged marker is `corrupt_artifact`; `woods_status.restart_recommended` names snapshot tools or semantic
+  retrieval that only a restart adds.
+  `--client-root` (`WOODS_MCP_CLIENT_ROOT`) compares the index with the client session's checkout instead of the
+  launcher's directory. `--client-root-map HOST=CONTAINER` (repeatable, `WOODS_MCP_CLIENT_ROOT_MAP`) describes a
+  bind mount, so a launcher inside a shared container reads the session's checkout through it and refuses a session
+  in another worktree, or in one no mount covers. A map exported in the environment of a launch that gives no client
+  root is ignored with one warning; the flag without a client root is a usage error. `woods-mcp --await-index`
+  needs an index path.
+  When either checkout cannot be determined, the instructions and the new `woods_status.identity.warnings` now
+  carry one `WARNING:` line; these launches used to start silently.
+  Without the new flags, every launch starts or is refused exactly as before.
+- The commit table records each listed file's `additions`, `deletions` and `hunks` (`[{old: [start, length], new: [start, length]}]`, git `-U0` style in the commit's own coordinates) with `hunks_truncated` (#804). A second patch walk over only the table's commits supplies them. `git_commit_table_line_stats` (default true) turns it off, and `git_commit_table_hunk_budget` (default 50000; at most 100 per file) bounds the hunks. Both settings are recorded in the table and decide its content, so incremental runs stay equivalent to a full run. Binary files have null counts.
+- Change impact reports give each modified unit whose source moved a bounded `source_changes`: changed line ranges in each endpoint's annotated `source_code`, added and removed line counts, and `coverage` (`complete`, `truncated`, `too_large`; new budget `max_source_hunks`) (#802). `Woods::Impact::UnitDiff.compare(index_dir, unit:, from:, to:)` returns one unit's unified diff with context and both endpoints' line numbers, plus the facets, categories and metadata keys the report would record for it. Readers such as Woods Map draw diffs without comparing payloads themselves.
+- A component constructed outside a render call is a dependency (LOS-123). `Wrapper.new(primary: Kit::Button.new(label: "x"))`, a component passed as a constant, returned, kept as a hash value or tested with `is_a?` now links the caller to that component with a `code_reference` edge, verified by the constant-reference pass. Components are callers of components by default (`source_reference_callers`), and the pass adds no `code_reference` beside a `render` or `slot` edge to the same component, from a component or a controller, so a rendered component is linked once. Every occurrence stays a `metadata.references` span. On the field-test application, 57 of 96 constant-form callers of a UI-kit button had no edge.
+- Index YAML configuration and application data files as `config_file` units (#678). Every file under `config.config_file_paths` (default `config/*.yml`, `config/**/*.yml` and `app/data/**/*.yml`, never `config/locales`) becomes one unit identified by its root-relative path, with its top-level keys, environment sections, per-environment keys, dotted key paths, ERB use and the environment variables the ERB names. The file's text is never published: `source_code` is an outline of key paths, so comments and values stay out of the index. `config.config_file_values = true` opts in to leaf values, and a value under a credential-named key, a credential-shaped value and ERB source are still replaced by a marker. A key shaped like a credential is redacted in either mode. Secret-bearing files (`credentials*`, `secrets*`, `*.enc`, `*.key`, anything under `config/credentials/`) are never opened, whatever the globs say. ERB is never evaluated and YAML is read as a syntax tree.
+- `docs/CONSOLE_MCP_SETUP.md` keeps a "Turning the Console off" section for applications on Woods 2.1.x and 1.6.x,
+  and routes Woods 2.2.0 and later to `docs/CONSOLE_REMOVED.md`.
+  It covers the switch, the MCP client entry, a hand-written Rack mount, the token, the launcher file and processes,
+  ends with the 2.1.x/1.6.x disabled check, and lists what differs on Woods 1.6.x.
+  A new plugin skill, `woods-console-disable` (plugin 2.3.94), finds each of those places in an application.
+  It routes Woods 2.2.0+ cleanup through `docs/CONSOLE_REMOVED.md` (verifying the one-line removal diagnostic and
+  exit 1) and supports turning off and verifying the Console on Woods 2.1.x and 1.6.x.
+  It shows the plan, asks before each edit, never deletes a file, never prints a token value and leaves the Index
+  Server entry alone.
+  It opens only Ruby configuration files and removes MCP client entries from plain JSON by key; every other change,
+  the token always among them, is a manual step for the user.
+  It removes an HTTP client entry only for the complete confirmed Console URL (scheme, host, port and exact configured
+  path), keeping other applications' entries and asking about ambiguous or prefix paths.
+- Extract top-level constant assignment files (#672). A swept or `app/models` file with no class or module body, such as `EmailPattern = /.../` or `Gateway::Billing::Countries = %w[...].freeze`, now yields one `poro` unit per assignment it canonically owns, with `metadata.ruby_kind: "constant"` and `metadata.value_kind` (`regexp`, `array`, `hash`, `string`, `symbol`, `number`, `range`, `boolean`, `nil`, or `expression`) read from the syntax. Module aliases and constants another file owns are skipped. `ActionController::Metal` subclasses are no longer emitted by the sweep.
+- Publish optional syntactic method selectors on verified constant-receiver
+  reference spans while preserving their original byte coordinates and typed
+  targets. This evidence does not verify method existence, dispatch or definition
+  ownership. The internal reference cache advances to format 6; run one full
+  extraction before resuming incremental extraction or targeted refresh.
+- Link literal registries to indexed implementations and mark potential dynamic dispatchers and webhook/event handlers.
+  Run one full extraction to establish the upgraded reference cache before resuming incremental writes.
+- Every application unit now records `metadata.container` (W-9, #759), and its graph node records the container `kind`. The kind is `web`, `jobs`, `database`, `shared` or `tasks`. Jobs also carry their `queue`. A job has an `adapter` only when it does not use the application's: a class-level `queue_adapter` override, which is now also recorded as `metadata.queue_adapter`, or a native Sidekiq worker. Mailers carry their `delivery` method, and models and tables their `database`. Framework, test, documentation and configuration units carry no container. The value depends only on the unit's type and metadata, so full and incremental runs publish the same container. See [Container attribution](docs/EXTRACTOR_REFERENCE.md#container-attribution).
+- Controller units now record `metadata.parent_class`, the runtime superclass name: `ApplicationController` for most controllers, `ActionController::Metal` for a Metal controller, or the gem class a controller inherits from.
+- Add a `database_table` unit for every table in the live schema, across all
+  connected databases, read from the connection rather than from
+  `db/schema.rb`. Each unit records columns, indexes, foreign keys, the
+  primary key, the database, and the owning model. A table no model owns
+  (a legacy table, another application's table, a join or backup table) is
+  flagged `model_less` and listed under `unmodelled_tables` in
+  `graph_analysis.json`. Identifiers are `table:<name>`, or
+  `table:<database>.<name>` with more than one database. Models gain a
+  `via: :table` edge to their table and foreign keys become table-to-table
+  `via: :foreign_key` edges. Table units take no part in PageRank or the hub,
+  orphan and dead-end lists. A schema change applied with no file change
+  needs a full extraction. The Rails 6.0 database-name fallback (no
+  `connection_db_config`) is untested in CI.
+- `dependents` takes an optional `families:` selector and reports detailed categories. Every row but the root now also carries `category`, one of `application_code`, `rake_tasks`, `test_files`, `factories`, `schema_objects`, `migrations`, `documentation`, `agent_instructions` or `other`, each inside one of the five families, and `dependent_counts.categories` counts them over the whole traversal; the five family fields and the headline keep their meaning. A `doc` is `agent_instructions` when its path or a published alias path is an `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md` or `SKILL.md` file, lies under `.claude/` or `.github/instructions/`, or is `.github/copilot-instructions.md`; its text is never read. `families:` takes family or category names and lists only matching rows, chosen after the walk: unlike `types` it never prunes the traversal, so a selected row reached through an unselected one is still listed, marked `reached_through_hidden`, and `deps` keep only edges between listed rows (`hidden_deps` counts the rest). Paging applies to the selected rows. `dependent_counts` still covers every traversed row; the new `selection.counts` covers the selected ones, with lower bounds after a budget cutoff. With `explain`, unselected ancestors stay as context witnesses marked `selection: "not_selected"`. An empty or unknown selector is refused. Without `families:` the rows, their order and every existing field are unchanged.
+- The Index MCP server has an always-on `diagram` tool, and `woods:diagram[kind,identifier]` prints the same text (#826). It answers with Mermaid text for one unit, built on demand from the pinned published generation and cached per generation; nothing is computed at extraction.
+  - **Kinds:** `neighbourhood` (typed edges as a flowchart), `schema` (a model's table and associations as an ER diagram), `lifecycle` (a model event's callback chain as a sequence diagram) and `impact` (the change impact report's flowchart for the unit as a planned change).
+  - **Depth:** each kind defines its own. Neighbourhood graph hops 1–3 (default 1), schema association hops 1–3 (default 1), lifecycle 0–2 (0 is the event's own chain; 1 and 2 follow its `perform_later` and `deliver_later` hops into the jobs and mailers they reach, from flow data assembled over the published units) and impact reverse hops 0–10 (default 2).
+  - **Budgets:** 150 units, 40 tables, 150 participants and messages, and the impact renderer's 60 nodes and 120 edges. A diagram over its budget is refused with its size (`over_budget`), never truncated. A depth outside its kind's range is `invalid_params`.
+  - **GitHub:** every text parses with the Mermaid GitHub renders (11.16.1). `spec/diagrams/github_mermaid_spec.rb` checks this in CI with that build, vendored for the spec only.
+  - `Woods::Diagrams` builds the text, and Woods Map's Graph, Schema and Lifecycle panels can draw from it. The neighbourhood, schema at depth 1 and lifecycle at depth 0 are the map's texts, byte for byte.
+  - `Woods::Impact::Renderers.mermaid_renderer` and `Mermaid#truncated?` let a caller tell when the impact flowchart was cut at its display budget.
+  - The Index Server defines 31 schemas; 15 register in the packaged default.
+- Index project documentation as `doc` units (#676). Markdown under `config.documentation_paths` (default `README.md`, `docs/**/*.md`, `doc/**/*.md`, `CLAUDE.md`, `AGENTS.md`, `.claude/rules/**/*.md`, `.claude/skills/**/*.md`, `.github/**/*.md`, minus `config.documentation_exclude`) becomes one unit per file with its title, heading outline, front matter, links and word count, chunked by heading section so retrieval returns the relevant section. Inline code and code fence mentions that name an indexed unit (a constant, a file path, a rake task, a route) become `documents` edges, and relative links between documents become `doc_link` edges, so `dependents` on a unit lists the documents that mention it. Mentions that name nothing are recorded as unresolved and produce no edge. A symlink to another indexed document is recorded as that document's alias (`metadata.aliases`) instead of a second unit. Resolution runs after every extractor in full and incremental runs, so an unchanged document follows its targets as they appear and disappear.
+  Documentation units take no part in PageRank, the incremental blast radius or `graph_analysis.json`.
+  Retrieval includes them by default; `config.retrieve_documentation = false` or `WOODS_RETRIEVE_DOCUMENTATION=0`
+  excludes them unless a caller asks for `types: ["doc"]`.
+  Published source is redacted with the credential scanner's shapes and the URL-userinfo pass used for configuration
+  source, best effort.
+  Source capture and the watch daemon now walk `.claude/rules`, `.claude/skills` and `.github`.
+  `documentation_paths` and `documentation_exclude` join the extraction configuration fingerprint, so changing either
+  refuses incremental runs until one full extraction.
+  Run a full extraction after upgrading: the dispatch rules changed, and incremental runs refuse the old baseline.
+- `path` and `dependencies`/`dependents` with `explain: true` say how Woods knows each edge: `reflected` (Rails
+  reported the relationship), `verified` (source text resolved against the running application), `static` (a
+  source-text match nothing checked) or `unknown`. A `path` answer names its weakest hop in one `Evidence:` line and
+  marks only the hops weaker than `reflected`; each explained edge gains an `evidence` attribute, classified by the
+  type of the edge's own source unit. The class is read from a catalog in the gem (`Woods::EdgeEvidence`) keyed by
+  source unit type and `via`, so extraction output, the graph file and `graph_sha` are unchanged and an existing
+  index needs no re-extraction. A pair two mechanisms produce takes the weaker class and reads `at least`. No
+  class means the code path executes.
+- Configured `event_patterns` can name the event with a `(?<name>...)` capture
+  and record a `(?<scope>...)` capture. Event units from configured patterns
+  also carry `metadata.scopes` and `metadata.sub_events`, filled from that
+  capture and from `scope:` / `event:` literals passed to the matched call,
+  directly, in a hash literal, or one level inside a `merge`-family argument.
+  The identifier stays the event name. A pattern with named groups but no
+  `(?<name>...)` raises `Woods::ConfigurationError` at configure time. Apps
+  without `event_patterns` are unchanged.
+- Incremental runs now re-run `EventExtractor` when a `.rb` file under any
+  `config.event_paths` root changes, not only under `app/`. With
+  `event_paths = %w[app lib]`, adding or removing a publisher in a `lib/` file
+  no longer needs a full extraction. The source-capture rules fingerprint
+  includes the configured roots. Changing the `event_paths` value itself still
+  needs one full extraction.
+- Add `config.event_paths` (default `%w[app]`) to choose the directories
+  `EventExtractor` scans, so an application whose event wrapper or listeners
+  live in `lib/` can add `lib`. The setter validates a non-empty list of
+  relative paths at assignment and raises `Woods::ConfigurationError`
+  otherwise. Changing the value itself needs one full extraction.
+- Add `config.event_patterns` so `EventExtractor` recognizes an application's
+  own event wrapper (for example `Ledger.emit(:checkout_completed)`) alongside
+  ActiveSupport::Notifications and Wisper. Each entry names a `role`
+  (`:publisher` or `:subscriber`), a `pattern` whose first capture group is the
+  event name, and a `system` label. Invalid entries raise
+  `Woods::ConfigurationError` at configure time. The label lands in
+  `metadata.pattern` and a new `metadata.systems` list, never in the
+  identifier. Without the option, event units are unchanged. Changing
+  `event_patterns` needs a full extraction.
+- Link feature, system and request tests to the routes they navigate: `visit`, `get`, `post`, `put`, `patch`, `delete` and `head` with a route helper or a literal path become `exercises_route` edges to route units, resolved from the live route set, and `routes_exercised` metadata.
+  A `type: :request` declared on the first example group now sets `test_type`.
+- External services the application calls (#814). The Gemfile configuration unit records `metadata.external_services`: each catalogued service whose client gem is declared for runtime, such as Stripe, Amazon S3, Twilio or Sentry, with its category and gems. A unit whose source calls through a client constant (`Stripe::Charge.create`, `Aws::S3::Client.new`) gains an `external_service` dependency to that service (`via: service_call`), so `dependents` of the service lists its callers. Unknown gems and generic HTTP clients publish nothing. No URL or credential is read. See [External services](docs/EXTRACTOR_REFERENCE.md#external-services).
+- Add `config.external_table_consumers` and
+  `config.external_table_consumers_path` to declare other applications that
+  read or write this database's tables, as plain data (`{ "storefront" =>
+  %w[products orders] }` for reads, `{ "public-site" => { reads: [...],
+  writes: [...] } }` for both, or a YAML file of the same shape). Each
+  declared application becomes an `external_consumer` unit with
+  `via: :reads_table` and `via: :writes_table` edges to the table units, so
+  `dependents` of a table lists it. Both settings are
+  validated at assignment and raise `Woods::ConfigurationError` otherwise.
+  An incremental run follows the declared file; a change to the setting
+  itself needs a full extraction.
+- Record each extractor family's wall time during full, incremental and refresh runs, publish it in the generation manifest as `extractor_timings` (absent when nothing was timed), and end `woods:extract`, `woods:incremental` and `woods:refresh` with one sorted summary line naming the slowest families, so a slow field run says which family pays without a profiler (LOS-130).
+- Lines that reach a reader now carry the file's own line beside the annotated one. Method table entries, callback and filter `declaration` sites and test examples gain `file_line`/`file_end_line`, and reference spans in the unit's own file gain `file_line`. `line` counts lines of the published `source_code`, which includes Woods' headers and inlined concern blocks, so it was offset from the file an agent opens: by the header length, and by hundreds of lines below an inlined concern. A definition inside an inlined concern block reports the line in the concern's own file, with `file_unit` naming that concern. A line Woods added, a line of a library unit's secondary contributor file (see `source_contributors`), or a line of a unit whose placement in its file was not proven (such as a nested class published on its own) reports a null `file_line`. `docs/INDEX_LAYOUT.md` describes both line systems. Markdown `lookup` output prints the file lines first and labels the annotated ones as published source lines.
+- Controller `metadata.filters` and mailer `metadata.callbacks` entries now carry resolved applicability (W-8, #758): `applies_to`, the admitted actions the runtime `only`/`except` scopes let the filter run on (inherited, concern-supplied and `skip_before_action`-narrowed filters included); `applicability`, `resolved` or `conditional` when an `if:`/`unless:` condition Woods does not evaluate also decides it; and `owner`, the class or concern that declared it. The declared `only`/`except`/`if`/`unless` fields are unchanged. On Rails 6.0, `only`/`except` are now read from the framework's scope procs instead of appearing as an `if:`/`unless:` proc label. Impact reports compare the new fields only when both generations carry them. Run a full extraction to populate retained indexes.
+- Controller filter entries carry `declaration: {line, end_line}` in published `source_code` coordinates, like model callbacks (#817), for filters the controller's own source declares (#820).
+- Impact report `changed` records (and `Woods::Impact::UnitDiff.compare`) name the columns that moved, `column_changes: {added, removed, modified}`, when a modified unit's `columns` metadata moved (#821).
+- Flows continue through mail deliveries: `MailingListMailer.new_post(user).deliver_later` (or `deliver_now`, `deliver`) in a traced method expands into `MailingListMailer#new_post`, and the operation names it as `mailer_action`. Before, the `Mailer.action` receiver never resolved, so a job's flow stopped at the delivery. Only an indexed mailer is followed.
+- Publish foreign-key referential actions on `database_table` units. Each `foreign_keys` entry carries `on_delete` and `on_update` as lowercase strings, or `null` when none was declared. An adapter whose foreign key definitions do not report them leaves the keys out rather than guessing a default.
+- Index job classes a class macro generates with `Class.new` and `const_set` (for example `Widget::SyncNowWorker` from `async_method :sync_now`). The job unit points at the line that calls the generator, holds only the declaring line(s), and carries `metadata.generated` and `metadata.generated_by`; configuration and the perform signature come from the runtime class. Enqueue edges to these classes no longer dangle. A class bound by a generator outside the application still gets no unit.
+- Add persistent generation retention pins through `woods:pin[N]` and `woods:unpin[N]`, with pin status in `woods:stats`. Pins survive process restarts, remain outside immutable payloads, and serialize with pruning while retaining active-reader protection.
+- `rails generate woods:install` prints an Index Server entry for `.mcp.json` that names no absolute path and no
+  `cwd`, so one committed file works in every checkout and worktree on every machine. It runs
+  `bundle exec woods-mcp-start --checkout --await-index` through `sh`, after changing into `CLAUDE_PROJECT_DIR` when
+  the client sets it, and into the application directory for an application below its checkout root (Bundler looks
+  for the Gemfile up from the working directory, never down). It writes every variable as `$NAME`, never `${NAME}`,
+  which Claude Code rewrites from its own environment. A configured `output_dir` inside the checkout becomes the
+  entry's `WOODS_OUTPUT`; one outside it cannot be served by `--checkout`, and the generator says so.
+  `--mcp-config` adds it to `.mcp.json` at the application root, keeping every other server, and never
+  replaces an existing `woods` entry, a file that is not a JSON object, or one `woods-agent-config` manages: it says
+  so and prints the entry instead. `--mcp-service <service>` gives the container form, which runs
+  `docker compose exec` with the session directory as `--client-root` and passes a developer-exported
+  `WOODS_MCP_CLIENT_ROOT_MAP` through. An application below its checkout root gets a relative `WOODS_OUTPUT`.
+  The container entry passes no `-w`: the service's `working_dir` must be the application root, in a mount of the
+  whole checkout. A `.mcp.json` that cannot be read is skipped with the reason, and an `output_dir` inside the
+  checkout is followed when the application is reached through a symlink.
+- `woods-agent-config setup --scope project` writes the same checkout-aware entry, from one shared builder, for a
+  new installation inside a git checkout: no absolute path, no `cwd` and no `BUNDLE_GEMFILE` (Bundler finds the
+  Gemfile from the project directory). `--entry-form relative|absolute` chooses explicitly; the plan summary names
+  `entry_form` and the receipt records it. An existing installation keeps its form (a receipt without one counts
+  as absolute): `setup --entry-form relative` over it refuses, and `update --entry-form relative` migrates it. User
+  scope, and a root outside any git checkout, stay absolute. Preflight checks that the installed Woods accepts
+  `--checkout --await-index` and that a git checkout contains the root where the server runs.
+  Setup in another checkout of a committed relative entry adopts it, byte-identical to what it would write, and
+  writes only that checkout's own receipt (`"adopted": true`); a different or absolute unowned entry is still
+  refused. The plan's `notes` say what the tool does not do itself: keep the receipt out of version control, and for
+  Compose, run the service with the application root as its `working_dir` and pin the project name for worktrees.
+  For a relative Compose entry the preflight runs the same `docker compose exec` as the entry, with no `-w`, and
+  setup refuses a service whose working directory is not the `--container-root` application, or where Bundler
+  resolves another application, naming both; a `BUNDLE_BIN` binstub that fixes the Gemfile no longer hides a wrong
+  working directory. The `.gitignore` note names lines covering the receipt and the lock files apply keeps.
+- Index Rails generators and report their templates (#678). `lib/generators/**` is no longer excluded from the lib extractor: a class inheriting from `Rails::Generators::Base` or `Rails::Generators::NamedBase` is a `lib` unit with `metadata.kind` set to `generator`, and other Ruby there is an ordinary lib unit. Generator templates (`generators/**/templates/**/*.rb`), which are ERB with a Ruby extension, are never extracted and appear in `skipped_files.json` with the reason `template`.
+- Each generation can now publish a commit table, `git_commits.json` (W-3, #753): every HEAD-reachable commit in a bounded window that touched an indexed path, newest first, with full sha, parents, author, committer date, subject (`message`), the rest of the message (`description`) and the files it touched with their status, plus a `paths` index from each indexed path to its commits, from which co-change is answered. The window and bounds are configurable (`git_commit_table_days`, default 365; `git_commit_table_limit`, default 5000 commits, with `truncated` when exceeded; `git_commit_table_files_limit`, default 100 files per commit, with `files_omitted`). Full runs write it; incremental and refresh runs keep it when its head, window, bounds and indexed-path digest are unchanged and rebuild it whole otherwise, so both publish the same table. It is absent, not empty, when the application has no readable git history. `Woods::PublishedIndex#git_commits` reads it (`commits_for`, `co_changes`, `commit` by short sha). `git_recent_commits` (default 5) raises the per-unit `metadata.git.recent_commits` count.
+- Each published generation records a bounded `git_enrichment` summary in its manifest: `available`, `degraded` or `unavailable` with a stable reason (`head_unresolvable`, `no_repository`, `shallow_repository`, `history_read_failed` and others), coverage counted per typed unit (eligible units with facts, units whose history was unavailable, expected exclusions), and how many facts this run refreshed versus retained from an earlier capture. `woods_status` (`index.git_enrichment`), `woods:extract`, `woods:incremental` and `woods:stats` report it; a manifest written before the summary reports `unknown`. A zero-commit file counts as facts, and a source archive without Git still publishes normally. Refs #661.
+- The MCP `graph_analysis` tool now serves the `unresolvable_routes` section: `analysis: "unresolvable_routes"` is accepted, `analysis: "all"` pages and renders it, and the markdown and plain renderers print each entry as the route, its `Controller#action` target and the reason.
+- Graph nodes summarise each unit's unresolved renders (`unresolved_render_count`) and the actions its action facts cover (`fact_actions`), with `node_facts` naming the summaries the writer publishes. `PublishedIndex#units_with(:unresolved_renders | :action_facts)` answers from them without opening units, or nil for an older generation (#837).
+- Record the mutation a GraphQL field is wired to. `field :ship_widget, mutation: Mutations::ShipWidget` now yields a `field_resolver` edge to the `graphql_mutation` unit, as `resolver:` already does for resolvers.
+- **Client GraphQL operation documents are indexed (#675).** A new `graphql_operation`
+  unit type covers `.graphql` / `.gql` files under `config.graphql_document_paths`
+  (default `app/javascript/**/*.{graphql,gql}` and `app/frontend/**/*.{graphql,gql}`):
+  one unit per named operation and per fragment, identified as `gql:<Name>`. Each
+  unit carries edges to the resolver, mutation and type units it selects
+  (`root_field`, `type_reference`) and to the fragments it spreads
+  (`fragment_spread`), so `dependents` of a mutation or type lists the client
+  documents that use it. Selections the schema no longer has are recorded in
+  `metadata.unknown_fields`, never as edges. Documents are parsed with the
+  graphql gem when the host loads it; without it the family is skipped with a
+  logged note and every document is listed in `skipped_files.json` as
+  `graphql_unavailable`. A schema dump (`schema.graphql`) or an unparseable
+  document is listed there too (`schema_definitions`, `parse_error`). Incremental runs and the watch daemon re-run the family on a
+  document change and on any `.rb` change under `app/graphql`. The dispatch rule
+  fingerprint changes, so run one full extraction after upgrading.
+- Extract `.haml` templates under `app/views` as `view_template` units with
+  partial, instance-variable, helper, controller, and navigation metadata.
+  Scans follow HAML's comma-continued multi-line Ruby, skip silent-comment
+  bodies, and read only the `#{...}` interpolations of non-Ruby filter bodies
+  (`:javascript`, `:plain`, `:css`, ...). No HAML gem is loaded at extraction
+  time.
+- View templates (ERB, HAML, jbuilder), Phlex components, view components,
+  mailers and controllers now carry `helper_call` edges to the application
+  helper modules whose methods they call, and `helper_method` edges to the
+  controller or mailer that declares a called name with `helper_method`. A
+  helper module mixed into every view by Rails had no incoming edge before.
+  `metadata.helper_calls` lists the called names per module;
+  `metadata.ambiguous_helper_calls` records a name more than one module
+  defines when the runtime cannot say which one Rails resolves;
+  `metadata.helper_methods` on a controller or mailer lists the names it
+  declares. The catalog is read from `app/helpers` with Prism and
+  cross-checked against the runtime (`helper` mixins, dynamic definitions,
+  `helper_method`). Only catalog names match: Rails built-ins and partial
+  locals never produce an edge. Incremental extraction re-runs the five
+  consumers when a helper source changes.
+- The view engine protocol gains an optional `scan_method_calls` operation,
+  implemented for ERB, HAML and jbuilder.
+- Add `WOODS_HOOK_CONTEXT_DEADLINE_MS` (integer 100–5000, default 850) so a host where the context helper's startup needs more headroom can raise the plugin hook's private deadline; the helper's inner deadline follows at three quarters of it. The hook spec now drives the helper with the client shell's environment.
+- A not-found answer from `lookup`, `dependents`, `dependencies`, `trace_flow` and `diagram` now names the units the caller most likely meant ("Did you mean: Billing::Subscription (model)?"), and carries them as `suggestions` (`{identifier, type}`, at most five) in the error metadata or traversal payload. Matched from the per-type index entries: the same name under a namespace or another unit type, a different case, the owner of a `Class#method` reference, the units published from a file path, and misspellings.
+- Add pre-change impact reports for exact typed units and bounded risk evidence
+  from published graph analysis and captured metadata. Incomplete retry policy,
+  ambiguous graph bindings and unsupported instance-variable mismatch analysis remain explicit unknowns.
+- Add bounded typed reverse propagation and retained flow evidence to impact
+  range reports, with generation-bound witnesses, filters, published PageRank,
+  explicit unknowns and work budgets. Focus, risks, renderers and wiring remain deferred.
+- Add the first W-12 impact core: retained generation/SHA/now resolution, typed
+  payload range comparison, immutable versioned JSON and explicit unknowns.
+  Propagation, risk analysis, renderers, tasks, MCP and saved reports remain deferred.
+- Add generation-bound related table, template and heuristic test evidence to impact reports, using retained typed references and shared graph budgets with explicit partial coverage.
+- Add deterministic bounded Markdown and Mermaid renderers for versioned impact
+  reports, preserving typed generation-specific witness paths, incomplete
+  coverage and unknown counts while escaping labels for each output format.
+- Add retained impact report task and local canonical JSON persistence, plus a read-only
+  conditional MCP tool using the same bounded report and renderers. Incomplete
+  analyses remain explicit; reports are not automatically shared.
+- `woods:validate` and `woods_status` report whether the index can take an incremental run (`Incremental: ready` or `needs full extraction (<reason>)`, `index.incremental` in the status payload), separately from whether it is readable. Reasons cover a legacy flat layout, a 1.x writer, an unreadable manifest and a missing or malformed source reference cache, which is read through the writer's own cache reader. Older indexes still pass validation, the incremental writer still refuses before publishing, and its refusal messages now point at `woods:validate`.
+- Index MCP read tools (`lookup`, `search`, `dependencies`, `dependents`, `structure`, `graph_analysis`, `domain_clusters`, `pagerank`, `framework`, `recent_changes`, `trace_flow`, `diagram`, `woods_status`) accept an optional `root`, the path of a linked worktree of the served repository. One server then answers each call from that worktree's index, pinned to one generation. A path outside `git worktree list` is refused with `invalid_params` naming `root`. Calls without `root` are served as before, and `woods_status` gains a `worktrees` section listing each routable worktree with its generation, branch, SHA and watcher.
+- Every class-based unit records an `:inheritance` dependency edge to its
+  application-defined parent class, typed as the unit the parent's own
+  extractor publishes: models (STI parents), Phlex and ViewComponent
+  components, jobs, serializers, services, plain Ruby objects, policies,
+  decorators, validators, managers, libraries, Action Cable channels and
+  GraphQL types join controllers and mailers, which already carried it
+  (LOS-124). The parent is the runtime superclass, never a parsed name. A
+  framework or gem parent, an abstract Active Record base (which the model
+  extractor never publishes) and any parent no extractor publishes record no
+  edge, so the graph carries no edge to a missing unit.
+- Index modules declared in an initializer. A module with behavior whose canonical declaration is a file under `config/initializers/` now becomes a `concern` unit at that path, whichever class includes, extends or prepends it, so edges to it land. A reopening of a module declared elsewhere, and a namespace wrapper with no methods of its own, produce no unit.
+- Publish optional `flows/by_unit.json` with typed unit-to-entry-point membership
+  for precomputed flows, maintained across incremental replacement and deletion.
+  Older flow generations reconstruct the inverse from retained flow documents
+  on the next flow delta.
+- Extract `.jbuilder` templates under `app/views` as `view_template` units with
+  `template_engine: jbuilder`. Partials come from `json.partial!` and from the
+  `partial:` option of any `json.*` call. A partial whose path is built at
+  runtime (a helper call or an object) is listed in the new
+  `unresolved_partials` metadata instead of becoming an edge.
+- Job units now publish their resilience facts (W-4, #754): `retry_on`, `discard_on`, `rescue_from`, `around_perform` and `rescue_handlers` (every handler in registration order, with `declared_in` and the literal `wait`, `attempts`, `queue`, `priority`, `jitter` and `block` options), plus `resilience_source`. With the job class loaded they come from the class itself (`rescue_handlers`, `_perform_callbacks` under the application root), so a declaration inherited from `ApplicationJob` or added by a concern counts and framework callbacks are left out; options are read from the handler's closure without calling it. Without the class they come from the class body's calls. Every key is present, so an empty `retry_on` states that the job does not retry.
+- Add the `js_module` unit type: one shallow unit per JavaScript or TypeScript
+  file under `config.javascript_paths` (default `app/javascript/**/*.{js,ts,jsx,tsx,mjs}`
+  and `app/assets/javascripts/**/*.js`; vendored, generated, minified and
+  declaration files excluded, and JavaScript tests, mocks and spec helpers
+  skipped unless a configured glob names them). A linear token pass, with no JavaScript
+  toolchain, records exports, imports resolved to local module paths,
+  `via: :import` edges, the module kind (`stimulus_controller`, `alpine_data`,
+  `stencil_component`, `custom_element`, `module`) and the names it is
+  registered under (`application.register`, the `*_controller` filename
+  convention and loader directories, `Alpine.data`, `Alpine.store`,
+  `window.name = function`, Stencil `@Component({ tag })`,
+  `customElements.define`). Source over 200 KB is omitted and flagged
+  `source_omitted`.
+- The Index Server's `lookup` answers one method of a unit. `PostsController#create` or `Post.recent`, when it is
+  not itself a published unit and its owner is, returns that method's file and line range, its published source
+  lines and source text, stated as a member of the owner unit (`_meta.member_of`), not a unit of its own. Lines come
+  from the published method table, or a Prism walk of older units' source; a method inlined from a concern names the
+  concern's file, and counts only when the including class responds to it: its instance methods (a `module_function`
+  as the private instance method the class receives) and its `class_methods do` definitions, never the concern's
+  own `def self.x`, `class << self` or the singleton copy of a `module_function`.
+  An owner without the method still answers `not_found`, now saying the owner exists and the method is not in its
+  published source. An identifier that is a published unit keeps resolving to it.
+- `woods:markdown` exports extraction data as a folder of plain Markdown notes with relative Markdown links, replacing the Obsidian-only export as the supported export path. `WOODS_MARKDOWN_OBSIDIAN=1` selects the Obsidian flavor (wikilinks, tags, aliases, callouts, `.obsidian/` config and `Units.base`). Settings read `WOODS_MARKDOWN_DIR`, `WOODS_MARKDOWN_INCLUDE_SOURCE`, `WOODS_MARKDOWN_INCLUDE_FRAMEWORK` and `WOODS_MARKDOWN_FORCE_PURGE`, falling back to the matching `WOODS_OBSIDIAN_*` variable. `Woods::Obsidian::VaultExporter` takes a new `obsidian:` keyword that defaults to `true`, so direct callers keep their output.
+- Controllers built on `ActionController::Metal` (a health check or webhook endpoint that skips `ActionController::Base`) are now indexed as controller units with `metadata.metal: true`, so the routes that dispatch to them resolve instead of being reported as `missing_controller`. Their actions follow the same admission rule as other controllers, and a Metal controller with no callbacks module has an empty filter chain. Every other controller unit now carries `metadata.metal: false`.
+- Each `method_effects` entry gains `analysis_status` (`analyzed` or `source_unavailable`), as callbacks have, so an empty entry can be told from a method whose text could not be read. A `source_unavailable` method is now listed. Existing keys are unchanged.
+- Attribute side effects to public methods. Model, service, job, PORO,
+  manager, mailer and controller units gain `metadata.method_effects`: per
+  public method, the jobs enqueued, mail sent, services called, columns
+  written, events published and HTTP clients called, with the effects of
+  same-class methods it calls under `via_method` (three calls deep). Their
+  existing `job_enqueue`, mailer and service edges gain `through`, naming the
+  public methods that reach the target; no edge is added or removed, and
+  `dependents` answers are unchanged. `config.method_effects_limit` (default
+  50) caps the map per unit and sets `method_effects_truncated`. Callback
+  metadata is unchanged. Run a full extraction to populate existing indexes.
+- Verified constant reference spans for a module passed to a receiverless `include`, `extend` or `prepend` (also inside `included do` blocks) gain `mixin` naming that call, so a reader can tell a module inclusion from a call. `kind` stays `constant`. The reference cache moves to format 8: run one full extraction before the next incremental one.
+- Model units now record `metadata.attribute_writers` (woods#797): every attribute an instance accepts through a public writer, read at runtime. The list includes writers from the class body, concerns and other modules (association and collection-id writers, nested attributes, `has_secure_password`, store accessors, `attr_accessor`), plus attribute names and aliases whose writers Rails generates lazily. Writers that `ActiveRecord::Base` itself defines are left out. Woods Map uses it to check permitted params against the model. Additive: `instance_methods` is unchanged.
+- `trace_flow` and `woods:flow` accept model event entry points (W-5, #755): `Post@create`, `Post@update`, `Post@destroy`, `Post@after_commit(create)` and `Post@after_commit`. The flow lists the model's callbacks for the event in the order Rails runs them, keeping only those whose `on:` scope admits it, and expands each callback the model defines, so an `after_commit` that enqueues a job continues into the job. A callback the unit does not define is listed with `unexpanded` and its reason. Assembled on demand; `precompute_flows` still covers controller actions only.
+- Model units carry `metadata.origin` (#995): `app`, `framework`, `gem` or `unknown`, from the file that first defined the model's constant, by the same rules as callback `origin`. A gem model the application reopens stays `gem` while its `file_path` names the application file. A pending autoload, a class Ruby has no source site for, or a name that now resolves to another class is `unknown`, and nothing is loaded to decide. No model is hidden. The extractor reference no longer says models must be table-backed: every named, non-abstract `ActiveRecord::Base` descendant except `HABTM_` join classes is extracted, with or without a table.
+- Index classes nested in GraphQL type files. A nested class with a method of its own, a `Struct.new` / `Data.define` subclass, or an exception class (`Error` / `Exception` superclass) declared inside a GraphQL type, mutation or resolver file now becomes a `poro` unit at that path through the owner fallback, so references such as `Types::CartType::DiscountWithCart.new` land on a unit. The same rule now admits exception and value classes nested in a namespace file; a bare class stays a namespace. Run a full extraction after upgrading; incremental extraction then redoes a file's nested units whenever its GraphQL unit is written.
+- Fall back to the PORO path for owned files whose extractor emits nothing (#672). Ruby under `config.unclaimed_ruby_paths` that a file rule owns, but for which every owning extractor produced no unit (helpers beside a serializer base, `module_function` or nested modules in a services directory, GraphQL batch loaders, custom fields, and a superclass-less `Resolvers::Base`), now becomes `poro` units marked `discovered_via: "owner_fallback"`. Full and incremental extraction make the same per-file decision. The GraphQL exclusion now uses the graphql extractor's own admission rule. Incremental extraction also drops a PORO unit whose class joins a class-discovered family through another file, and restores one when a reload drops it, so the result matches a full run. `skipped_files.json` keeps `rejected_by:<extractor>` only for files with no unit after the fallback.
+- ERB view templates now record partial locals (woods#798):
+  - `metadata.partial_renders` on every template: each literal partial render with the partial name, the render edge's `target`, the `locals` keys it passes, the `implicit_local` that an `object:`/`collection:` render defines (from `as:` or the partial's name), `dynamic_locals` when a key cannot be named, and the `line`.
+  - On partials, `metadata.locals_read`: the bare identifiers and literal `local_assigns` keys the template reads. The list is lexical and wide, because a helper call reads the same as a local.
+  - `metadata.locals_read_dynamic`: set when locals are reached by a computed key or through `binding`.
+  - `metadata.locals_declared`: the strict locals a `<%# locals: (...) %>` magic comment declares.
+
+  All four are read from the template's syntax tree, so markup and comments never contribute. Haml and Jbuilder templates publish none of these keys yet; an absent key means not read, not none.
+- The Index MCP server has an always-on `path` tool that answers "how does unit A reach unit B" with the shortest
+  chain of published edges from `from` to `to`.
+  Each hop names both units, their types and every `via` label on that edge.
+  - **Arguments:** `from` and `to`, `from_type` and `to_type` for an identifier registered under several unit
+    types, `max_depth` (1 to 20, default 10), `max_nodes` (1 to 10000, default 10000), `direction` (`forward`,
+    or `either` to also try `to` reaching `from`) and the worktree `root`.
+  - **Search:** breadth-first over the pinned generation's forward edges, with neighbours visited in sorted
+    order, so the same shortest path is returned whatever order the units were extracted in.
+    A path never passes through a documentation unit. Nothing is computed at extraction.
+  - **No path** is a successful answer.
+    It says whether the search was exhaustive or stopped by `max_depth` or `max_nodes`, so a bounded search is
+    never read as "not connected".
+  - **Refusals:** an unknown end is `not_found` with near matches, and an identifier registered under several
+    types with none named is `ambiguous_identity` with the candidate types.
+  - `Woods::DependencyGraph#shortest_path` (`Woods::ShortestPath`) is the search.
+  - The Index Server defines 32 schemas; 16 register in the packaged default.
+- Sidekiq periodic registrations made through a numbered (`_1.register`) or `it` block parameter are now
+  extracted. A registration whose cron is computed rather than a string literal keeps its unit with
+  `cron_expression: nil` and the argument's source in `metadata[:cron_source]`, and logs a warning.
+- `graph_analysis.json` now publishes `domain_clusters` and `stats.domain_cluster_count` (#799). Until now only the `domain_clusters` MCP tool returned them. These are the namespace-seeded clusters `GraphAnalyzer#domain_clusters` computes, over the application's own units: the types that carry a container, with source inside the application. Framework sources, engines, tests, configuration and gem-defined models such as `ActiveStorage::Blob` take no part. Each cluster also lists `typed_members`: each member's identifier with the type of its graph node. Full and incremental runs publish the same clusters for the same graph.
+- Add `Woods::PublishedIndex#flow_entry_points(identifier, type:)` and `#flow_document(entry_point)`,
+  which read `flows/by_unit.json` and indexed flow documents from the reader's pinned generation through
+  the bounded no-follow artifact reader. Absent flow artifacts return `nil`; malformed, mismatched or
+  symlinked ones raise `Woods::PublishedIndex::CorruptArtifactError`.
+- Index more of the Rake DSL. `Rake::Task["a"].enhance(["b"])` adds a `task_dependency` edge from `a` to `b` and lists the enhancing file in `metadata.enhanced_in`; an enhanced task that no configured file defines still gets a unit, with `metadata.kind: "enhancement"`. `execute` joins `invoke` as a `task_invoke` edge. Task classes such as `RSpec::Core::RakeTask.new(:docs)` become units with `metadata.task_class`, and a definition inside `if`/`unless` records the condition in `metadata.conditions`. `multitask`, `file`, `directory` and `rule` definitions are indexed, and every rake unit carries `metadata.kind`.
+- Record the literal commands a rake task runs in `metadata.shell_commands`: arguments to `sh`, `system`, `exec`, `spawn` and `Open3`, backtick and `%x` strings, and string arguments to helper methods defined in the rake files or their support files that shell out themselves. Credentials are redacted before publication: everything `ConfigSourceGuard` withholds (known credential shapes, URL userinfo), the value of a credential-named `NAME=value` assignment or `--flag`, the value after `Bearer` or `Basic` or of a credential-named header, the password of `-u user:password`, the password flag of tools that take one (`mysql -p`, `sshpass -p`, `docker login -p`, `redis-cli -a`), credential-named query parameters, credential literals inside a quoted argument such as a JSON body, the credential after any `Authorization:` scheme, and what `echo` or `printf` pipes into `--password-stdin`. A quoted value with spaces is redacted whole, and a quoted argument (a `bash -c` body) is read as a command line of its own. Each command is then cut to 200 characters. No edges are added.
+- Index Ruby files under a rake directory (helper modules, core extensions) as `rake_task` units with `metadata.kind: "rake_support"`, identified by their root-relative path, with the modules, classes and methods they define in `metadata.constants` and `metadata.methods`. A task gains a `method_call` or `code_reference` edge to each support file it calls into or names. Files another extractor owns (a rake directory inside `lib/`) are left to that extractor.
+- Add `config.rake_task_paths` (default `lib/tasks/**/*.rake`, `rake/**/*.rake` and `Rakefile`) to choose the files `RakeTaskExtractor` reads. Tasks in a root `rake/` directory and in the `Rakefile` are now indexed. Each entry is a relative file path, `dir/**/*.ext` or `dir/*.ext`; the setter raises `Woods::ConfigurationError` for anything else and keeps the previous value. The same entries drive incremental dispatch and the watch daemon, which re-extracts a change under any configured directory. Changing the value needs a full extraction.
+- Link code to the configuration files it reads with `reads_config` edges (#678). `config_for(:name)`, `YAML.load_file` / `safe_load_file` with a literal or `Rails.root.join` literal path, and reads through a constant listed in `config.settings_readers` (for example `[{ constant: "Settings", file: "config/settings.yml" }]`) each add an edge from the reading unit to the `config_file` unit, so `dependents` on a configuration file lists its readers. The target comes from the reader's own source and configuration, and a path that is not an indexable configuration file yields no edge.
+- Publish static and ambiguous constant reference spans, and declaration spans
+  for associations, callbacks and scopes, in `metadata.references` (#751).
+  - An unresolved occurrence whose literal spelling names indexed units gets
+    `confidence: "static"` with its one target, or `confidence: "ambiguous"`
+    with every typed candidate.
+  - Association, callback-method and scope macros get spans where runtime
+    metadata confirms them.
+  - None of these adds a dependency edge.
+- Publish `metadata.methods` on class-based units (#752): name, kind, line
+  range, visibility and owner in published-source coordinates, including methods
+  of concerns inlined as display blocks.
+- The internal reference cache advances to format 7. Run one full extraction
+  before resuming incremental extraction or targeted refresh.
+- Regression specs: `after_update_commit` and `before_validation ..., on: :update` publish `on: ["update"]` from the real Rails lambdas, and a service object called from a PORO, a job and another service reports each caller as a dependent, before and after one caller stops calling it.
+- Report persistent generation retention pins to readers: `Woods::PublishedIndex.retention_pins(index_dir)`
+  returns the pinned generation numbers, and `woods_status` adds `index.retention_pins`. Unreadable pin
+  state raises from the Ruby API and reports `retention_pins: null` with `retention_pins_error` in status,
+  never an empty list.
+- Units that reach a controller through a route helper now publish `metadata.route_helper_references` (woods#795): each `_path`/`_url` helper resolved through the live named-route map, with its route name, controller, action, verb, path and `via` (`link_to`, `redirect_to` or `form_action`). Navigation edges are unchanged and still name only the controller; before this, every helper after the first one per controller was dropped. Controllers, mailers, Phlex and ViewComponent components and view templates publish it when `extract_navigation_edges` is on. Run a full extraction to populate retained indexes.
+- Give route units a file and a line, and index route draw files (#678). Where the runtime exposes `route.source_location` (Rails 7.1+ with `ActionDispatch::Routing::Mapper.route_source_locations` on, the development default), a route drawn in `config/routes.rb` or under `config/routes/` carries that file as its `file_path`, a `line_number`, and a `drawn_in` edge to the file. Every route file is also a `route_file` unit holding its source, the routing DSL calls it declares, the files it draws (`draw` edges) and the routes located in it, so draw files are indexed on runtimes that expose no locations too. A location outside the route files, in a gem, or pointing at a missing file is ignored.
+- `lookup` flags a controller's routes that no action answers.
+  `metadata.routes` lists every route drawn to the controller while `metadata.actions` lists only the actions it has,
+  and nothing marked the difference: `resources :things` on a controller with three actions read as seven live routes.
+  A controller unit now carries `metadata.routes_without_action`, the sorted action names, after `routes`,
+  and the text formats mark each one in `routes` as `destroy (no action)`.
+  It is the `missing_action` verdict of `graph_analysis`' `unresolvable_routes` for the same generation,
+  so an inherited or gem-defined action, an implicit template and `action_missing` are never flagged.
+  The key is absent when every route has an action, and is added at read time, not stored in the unit JSON.
+- The `schema` diagram draws a `database_table` unit's foreign keys: its own and, when the generation carries reverse edges, the keys of other tables that point at it, with the table holding the key on the many side. Depth and the table budget work as for a model; a model's diagram is unchanged.
+- `woods:seed[<other checkout's index>]` gives a new worktree an index by copying another checkout's published generation and running an incremental update for what differs, instead of a full extraction. The copy is built beside the output directory and published by renaming `generation.json` last. Manifest provenance and the recorded source root describe the new worktree. A seed from another Woods version, a dirty or moved checkout, an unknown commit, a changed boot input or a different configuration falls back to a full extraction and says why.
+- Add Woods-checkout `woods:self_docs` and `woods:self_impact` tasks for atomic, browsable static guides and generation-bound impact reports without MCP or Rails boot. Preserve explicit owner-inference, parse, input and budget limits; support selected retained baselines for deletions. Map reference-only Ruby helpers under `spec/` and ignore comment/string-only constant mentions.
+- Preserve canonical and occurrence seeds for reopened definitions, and treat include/extend-only modules as definitions in both self-impact reports and the existing affected-spec selector.
+- The Index Server names the index it serves. `initialize` instructions lead with the checkout (directory name and path), branch, generation number and `updated_at`, and the Woods build that wrote the index, followed by `WARNING:` lines for a checkout, branch or build mismatch. `woods_status` leads with an `identity` block carrying the same plus `client_matches` (the index's checkout versus the launcher's), `client_root`, `client_branch`, `branch_matches` and `build` (writer versus reader). Identity costs two small file reads before the handshake. See [served index identity](docs/MCP_SERVERS.md#served-index-identity).
+- Manifests record the writer's git revision: `woods_revision` (the Bundler git source's locked revision, or `HEAD` of a checkout rooted at the gem root; `null` for a released gem), `woods_revision_dirty`, and the indexed application `root`. A reader at another version string says "Index written by Woods X, this reader is Y; run `woods:extract` or request a re-index."; one at the same version string but another revision says "Index written by a different Woods build (<rev>)". A read that fails a payload guard under such a gap answers with that message (`index_build_mismatch`) instead of `typed unit identity mismatch` / `corrupt_artifact`, and `woods_status.index.incremental` reports `cause: "build_mismatch"` with a `build mismatch (...)` status instead of "needs full extraction".
+- Extract Sidekiq-Cron jobs registered in Ruby config sources (`config/initializers/**/*.rb`,
+  `config/environments/*.rb`, `config/application.rb`) as `scheduled_job` units with format
+  `:sidekiq_cron_ruby` and a `:scheduled` edge to the job: `Sidekiq::Cron::Job.create(...)`,
+  `Sidekiq::Cron::Job.new(...).save`, and `load_from_hash` / `load_from_array` (and their bang forms) with
+  a literal Hash or Array. A Ruby config source is parsed once for all of its schedule registrations.
+- Extract Sidekiq Enterprise periodic registrations (`mgr.register(cron, job_class, options)` inside a
+  `periodic` block) from `config/initializers/**/*.rb`, `config/environments/*.rb`, and
+  `config/application.rb` as `scheduled_job` units with a `:job` edge to the registered class (#668).
+  Options are kept in metadata and a class that is not loaded is reported as a warning. Those sources
+  are now recorded as scheduled-job inputs; editing one still requires a full extraction, as before.
+- Extract Sidekiq schedules from `config/schedule.yml` (format `:sidekiq_schedule`; Sidekiq-Cron's default
+  schedule file and a common separate sidekiq-scheduler file) and from the `:scheduler: :schedule:` section
+  of `config/sidekiq.yml` (format `:sidekiq_scheduler`) as `scheduled_job` units with a `:scheduled` edge.
+  Both record the sidekiq-scheduler schedule type (`cron`, `every`, `interval`, `at`, `in`). Editing
+  `config/schedule.yml` re-extracts scheduled jobs incrementally; `config/sidekiq.yml` stays a restart
+  trigger, so its edits still need a full extraction.
+- Extract sidekiq-scheduler schedules set in Ruby config sources (`Sidekiq.schedule = { ... }` and
+  `Sidekiq.set_schedule(name, { ... })` with literal hashes) as `scheduled_job` units with format
+  `:sidekiq_scheduler_ruby` and a `:scheduled` edge to the job. Each unit records its `schedule_type`
+  (`cron`, `every`, `interval`, `at`, or `in`) and that value; `every`/`interval` durations are
+  humanized. A name without a `class` key is used as the class, as sidekiq-scheduler does.
+- Report swept Ruby files that produced no unit (#672, #663, #664, #673). `Woods::SkippedFiles` lists every `.rb` file under `config.unclaimed_ruby_paths` and `app/models` that no unit names, each with a reason: `rejected_by:<extractor>` (a file rule or class-discovered extractor owns it and emitted nothing), `parse_error`, `no_declaration`, `namespace_only`, or `not_owned` (unloaded, reopened from another file, or methods defined elsewhere). A file's own shape decides first: a namespace-only module under an owned directory reads `namespace_only`, not `rejected_by` its owner. The report is a pure function of the tree and the unit paths, so full and incremental runs agree. `woods:extract` prints a one-line summary and `woods:validate` prints it as information, never as a failure, from the published `skipped_files.json`, which every full and incremental run writes into the generation payload. An incremental run whose only change is a skip reason still publishes the updated report; a run that changes nothing stays a no-op.
+- `skipped_files.json` lists template files a sweep glob names. Add a glob such as `config/**/*.erb` to `config.unclaimed_ruby_paths` and each ERB, HAML, Jbuilder, or Slim file it matches that no unit covers is reported with a reason: `non_view_template` (a template outside the view directories, such as a crontab template), `unsupported_template_engine` (a view no registered engine reads), or `rejected_by:view_templates`. A template beside the Ruby file of a unit (a component sidecar) counts as covered. Templates are never swept as Ruby, and the default globs name none, so the report is unchanged until a glob is added.
+- Report changed source, metadata, and dependency facets on modified units in
+  SQLite and JSON snapshot diffs and `snapshot_diff` MCP details (#760).
+- Source freshness results carry `coverage: { recorded_files, verified_files }`: how many of the generation's recorded paths the check read with an unchanged identity. A quick check that stops at its time limit with no drift can now be reported as "no drift in N of M" rather than a bare `unknown`.
+- Publish verified `code_reference` edges from every constant-owned unit type (#655). Phlex components, view components, GraphQL types, mutations, resolvers and queries, mailers, serializers, decorators, validators, policies, managers and channels are now callers in the source-reference pass, beside models, controllers, services, POROs, library units, concerns and jobs. `dependents` of a model or service now lists the components and GraphQL units that read it, and a GraphQL unit follows a constant created after it without its own file changing.
+  Each caller type has an explicit list of target types. By default a component adds no `code_reference` edge to another component, and a GraphQL unit adds none to another GraphQL unit: `render`, `slot`, `type_reference` and `field_resolver` edges already state those relationships. Every other pair is on.
+  Expect the edge count to rise. On the test application scaled to 1,200 components with 9 non-component references each, the pass added 10,799 component edges (2,414 to 13,213 edges in total) and its full-extraction time went from 0.6s to 1.0s.
+- Application units now record the size of their own source file as `metadata.source_size` (#810): `lines`, every line, and `loc`, the lines with anything but whitespace. Their graph nodes record both as `lines` and `loc`. The count is of the file, not of the unit, so a model's inlined concerns are not added and two units read from one file carry the same numbers. Routes, generated classes (their file is the declaring unit's), framework and gem sources, engines, configuration, migrations and tests carry no size. With Packwerk packages, `graph_analysis.json` gains `package_sizes`: each package's distinct files, `lines`, `loc`, and `loc` by unit type. Full and incremental runs publish the same values. See [Source size](docs/EXTRACTOR_REFERENCE.md#source-size).
+- State machine units publish `transition_callbacks` (#796): each `before_transition`, `after_transition`, `around_transition` and `after_failure` call as `{ kind, on, from, to, method, block, side_effects }`. The scope is the literal one and is never evaluated; a non-literal field stays empty and is named in `unresolved`. A symbol method defined in the model file or an included `app/models` concern gets the same side-effect analysis as model callbacks (columns written, jobs enqueued, services, mailers, operations); a block, a proc or a method defined elsewhere is marked `unanalysed`. A schema change now re-runs the state machine family during incremental extraction, since columns written depend on the model's columns.
+- `woods:stats` prints `code_reference` edge counts grouped by caller unit type under the dependency graph section, so a host can see what the caller expansion added (#655).
+- `incremental_blast_radius_depth = :structural` bounds an incremental run's blast radius by edge kind instead of by hop count (#946, opt-in while it is measured). Inheritance, include and extend edges carry a change to any depth, so an STI grandchild still follows an edit to its grandparent; every other edge carries it one hop, and the walk stops there. The default stays the unbounded closure. A nested `has_many :through` is not covered; see `docs/INCREMENTAL_EXTRACTION.md`.
+- `database_table` columns carry `default_digest` (16 hex characters of SHA-256 over the default and its function, `null` without one), so a changed default is a modified column in the impact report's `column_changes` while default values themselves are still not recorded (#824).
+- Test units gain `metadata.examples`: each RSpec and Minitest group and example with its label, 1-based line extent and `focus`, `skip` or `pending` marker, read by static parsing. A label is named only where the source states it; dynamic labels are `null` and marked `dynamic`. Nothing runs.
+- Link test files to the test support they use: `it_behaves_like`, `include_examples` and `it_should_behave_like` (`behaves_like`), `include_context` (`includes_context`), `include HelperModule` (`includes_helper`) and custom matcher calls (`uses_matcher`) become edges to the defining `test_support` unit.
+  Test mapping metadata gains `shared_contexts_used`, `helpers_included` and `matchers_used`.
+- Index test support files as `test_support` units: helper modules, shared examples and contexts, custom matchers, suite configuration, support classes and scripts under `config.test_support_paths`, plus factory-directory files that declare no factory.
+  Each unit records its kind, the names it defines, and the test types its helper modules are included for.
+- A model with a `has_many :through` or `has_one :through` association now publishes a `through_chain` dependency edge to every model the association's reflection chain passes through that it does not already reference. Its published association metadata (the foreign key, the target) is read from those reflections, so `Owner has_many :parts, through: :bridges`, where Bridge's own `:parts` runs through Link, depends on Link. The edge puts Owner one hop from Link, so a `:structural` incremental run re-extracts it when Link changes; before, Owner kept the old foreign key (#961). A chain Rails cannot reflect on adds no edge.
+- Add tokenized multi-word, segment-aware (camelCase, `::`, `_`), and relative-path matching to index and MCP `search`,
+  with deterministic exact > prefix > all-token identifier > path ranking, graph in-degree centrality tie-breaking,
+  exact `total_matches` for typed in-memory identifier searches (`null` on legacy untyped summaries), and
+  `offset`/`limit` pagination.
+- Sweep Ruby under `app/` that no extractor claims (#672). Helpers, view models, routing constraints, an app-local `app/lib`, and non-component Ruby beside components now become `poro` units with `metadata.discovered_via: "unclaimed_sweep"`, including mixin modules with only instance methods. A path is swept when it matches `config.unclaimed_ruby_paths` (default `["app/**/*.rb"]`), is not under `app/assets` or `app/javascript`, and no `PathDispatcher` file rule owns it; full and incremental extraction share that per-file decision. Classes owned by a class-discovered extractor (controllers, mailers, channels, components, jobs, serializers, GraphQL) are never emitted by the sweep, and a swept class must be canonically declared in its file. Changing `unclaimed_ruby_paths` needs a full extraction.
+- `graph_analysis.json` gains an `unresolvable_routes` section (with `stats.unresolvable_route_count`) listing routes whose controller has no indexed unit (`missing_controller`) or whose action is not among the controller's actions (`missing_action`). The report is computed from the dependency graph, which now records `actions` on controller nodes and `route_action` on route nodes, so it follows controller edits in incremental runs without re-extracting routes. Controllers a gem or engine defines are not reported, and routes with no controller or action (mounts, redirects, Rack endpoints) are skipped. `woods:validate` prints one warning per entry; its exit status is unchanged.
+- `woods:validate` warns once per table a declared external consumer names
+  that the live schema did not have at extraction time, read from each
+  `external_consumer` unit's `tables_missing`. Advisory: the index stays valid.
+- Publish verified constant-read occurrences in `metadata.references` using annotated-source lines and UTF-8 byte columns/lengths (bounded progress on #751). Preserve duplicates and whole qualified constants independently of dependency edges; omit spans when original source placement cannot be proven. Incremental updates reconsider unchanged callers and preserve timestamps, Git facts, chunks and prior generation bytes during reference-only rewrites.
+  The source-reference cache moves from format 4 to 5. Run one full extraction before resuming incremental maintenance after upgrading; an incompatible baseline leaves the active generation intact. Qualification passed 273 focused examples and two booted equivalence examples. A corrected same-path comparison on the frozen synthetic rails-8.0-large corpus validated 111 spans across 40 units and identical source for all 449 typed units; actual complete unit JSON grew 1.182258%, including empty arrays. The earlier different-path comparison failed source equality and was not a pass. See [index-layout qualification](../docs/INDEX_LAYOUT.md#constant-reference-spans) for exact revisions and separate private-cache/total bytes. Other reference kinds and method-target evidence (#756) remain separate; this does not complete #751 or establish method-level reverse impact.
+- Added the `woods-map` skill (`plugin/skills/woods-map/SKILL.md`, plugin `2.4.0`)
+  and integrated Woods Map setup, diagnostics, and deep-link workflows across
+  `woods-setup`, `woods-agent-enable`, `woods-investigate`, `woods-diagnose`,
+  and `docs/AGENT_GUIDE.md`.
+- `woods_status` reports `index.history.state` (`current`, `stale` or `unknown`) by comparing the HEAD recorded in the published generation with the live HEAD. A commit with no source change now shows history as stale even when source freshness is current. The live HEAD resolves through `Woods::GitProvenance`, so linked worktrees and `WOODS_GIT_DIR` behave as they do during extraction; the repository is the application root recorded in the generation, never the one enclosing the index directory. A missing or unreachable root, or a directory Git cannot resolve, is `unknown`, never stale. `head_git_sha` and `git_sha_matches_head` use the same root.
+
+### Build
+
+- The CPU guard on uncertain-affix matching compares growth, not an absolute time.
+  It failed once under coverage at 0.10006 s against a 0.1 s limit.
+- The incremental-equivalence oracle compares `dependency_graph.json` byte for byte instead of as sorted, rounded
+  sections: both paths already serialize it key-sorted, and every comparison measured was byte-identical.
+- The incremental-equivalence oracle declares every field it does not compare once, in `IndexComparison::MASKS`,
+  each with the reason a full and an incremental run may differ there; examples that compare a document themselves
+  name a mask from the table instead of dropping keys. A red comparison ends with the masks in effect and prints
+  their reasons (`WOODS_DIFF_MASKS=1` prints them on success too). A self-check changes one value at a time in a
+  real index and requires a difference outside every mask and none inside one, and a budget fails any mask that
+  hides a whole section or artifact, or over a tenth of a document, without declaring itself wide.
+  Opt-in masks are probed too, each under the default set plus itself, and a declared mask no probe reaches fails.
+- The incremental-equivalence oracle compares `source_inputs.json` except its keys, stamps, capture accounting and the
+  documented runtime case. Scope paths an incremental run records differently from a full run are declared per example
+  as known differences, so they stay listed rather than hidden.
+- The incremental-equivalence oracle compares `source_references.json`, except each file's keyed identity digest.
+- Lines are limited to 120 columns in every file type.
+  RuboCop's `Layout/LineLength` now covers `lib/woods/mcp`, `lib/woods/extractors` and `lib/tasks`, which it excluded.
+  `script/check-line-length` holds the Markdown, YAML and shell lines a pull request adds to the same width
+  and runs in the CI lint job; existing lines are not reflowed.
+  Markdown prose is written one sentence per line.
+- The CI `build` job now runs on `ubuntu-24.04`, not `ubuntu-latest`.
+  It pins Ruby 3.3.10 exactly so the release artifact rebuilds to identical bytes.
+  That patch is not built for Ubuntu 26.04, so the job failed once `ubuntu-latest` moved to it.
+- On a pull request, the CI rows that do not run (unit specs on Ruby 3.0, 3.1 and 3.2; booted extraction on
+  Rails 6.0, 6.1, 7.0 and 7.1) keep their names and still finish green in seconds without running a test.
+  A new check, `Not run on this PR: Ruby 3.0-3.2 units, Rails 6.0-7.1 booted (label full-matrix to run)`,
+  lists them in its name, step summary and a notice; it exists only on pull requests that skip them.
+  The `full-matrix` label runs every row on a pull request: adding it dispatches CI on the branch
+  (`.github/workflows/full-matrix.yml`), and later pushes to the labeled pull request run every row.
+  A `CI gate` check needs every other CI job and fails when any fails or is cancelled, giving rulesets one
+  stable context to require.
+- The test bundle and the hosted Puma 8 rows exclude Puma 8.1.0 (`!= 8.1.0`).
+  With the Woods plugin and workers above 0, a Puma 8.1.0 cluster stop through the control app or Ctrl-C never returns.
+  Puma fixed it upstream in 8.1.1 (puma/puma#4135).
+  `WOODS_PUMA_REQ` accepts a comma-separated requirement.
+  `docs/WATCH_DAEMON.md` and `docs/TROUBLESHOOTING.md` list 8.1.0 as a known limit.
+
+### Changed
+
+- Incremental extraction re-runs the Phlex and ViewComponent families whenever a Ruby file changes, re-runs view components when a sidecar template changes, and re-runs controllers when a Ruby file under a component directory changes. Their `render` and `slot` edges are resolved against the loaded constant tables, so a newly created component retargets the units that already render it, and no graph edge could reach them otherwise. Units whose output did not change are not rewritten.
+- During extraction the inlined concern blocks of a unit's source are now decoded once, not four times.
+  The method table, the callback declaration sites and the file-line locator of each split the source into lines and
+  scanned it for block frames on their own; they now share one result per distinct source for the run.
+- The Console MCP server is removed.
+  It let an agent query a live application through Active Record and filtered secrets out of the output.
+  That filtering cannot be made complete, and keeping it safe is not viable, so Woods no longer ships it.
+  Gone: the server and its tools, the server behind `rake woods:console`, `exe/woods-console` and `woods-console-mcp`,
+  the automatic `/mcp/console` mount, the Console section of the install template, and the Console guide.
+  Those entry points remain only to stop with the removal message (see the upgrade notes).
+  The credential scanner that extraction and the exports use stays, as `Woods::CredentialScanner`.
+  `docs/CONSOLE_REMOVED.md` lists the cleanup steps.
+- `scheduled_job` units describe many more cron shapes in `metadata[:frequency_human_readable]`, for every
+  schedule format (Sidekiq-Cron YAML, Whenever quoted cron lines, Sidekiq periodic registrations, and the
+  new Sidekiq-Cron and sidekiq-scheduler sources): every N minutes, hourly at :MM, every N hours at :MM,
+  daily at HH:MM, weekly on <day> at HH:MM, weekdays and weekends, monthly on day D at HH:MM, yearly on
+  <month> D, a minute step or list within one hour range (`*/15 9-17 * * 1-5` is
+  `every 15 minutes from 09:00 to 17:45 on weekdays`), a month restriction (`0 9 * 6 *` is
+  `daily at 09:00 in June`), day and time lists and ranges, `@daily`-style nicknames, a leading seconds
+  field, and a trailing time zone, e.g. `0 7 * * *` is now `daily at 07:00` instead of the raw cron line. Every
+  description that names a day includes its time and uses plain day numbers, so the former fixed wording
+  changes too: `0 0 * * 0` is `weekly on Sunday at 00:00`, `0 0 1 * *` is `monthly on day 1 at 00:00`,
+  and `0 0 1 1 *` is `yearly on January 1 at 00:00`; `every minute`, `every hour`, and
+  `daily at midnight` are unchanged. Any shape the describer does not cover is still echoed raw.
+  Consumers that matched the raw cron text in this field should read `metadata[:cron_expression]`.
+- **Edge contract change:** each entry in a unit's `dependents` now carries `via`, the edge kind: `{ identifier, type, via }`. A caller that reaches a unit through two edge kinds (say `type_reference` and `code_reference`) still appears twice, but the rows are now distinguishable. The change is additive: readers that use only `identifier` and `type` are unaffected. See the published index layout.
+- `dependents` lists code first, then tests, schema, documentation and the rest, at each depth and under each row (`dependencies` keeps its order: forward rows carry no family). In identifier order a model's first rows were its agent-instruction and documentation files, and a first page of 50 could hold no code. Rows, counts and `families` are unchanged; only their order and therefore the contents of each page.
+- `dependents` and `dependencies` on an identifier the index lacks are now flagged as an error (`isError`, `_meta.error_code: not_found`, `_meta.suggestions`), as `lookup` already was. The structured payload still answers `found: false`.
+- `lookup`'s Markdown, plain and Claude renderers leave out metadata values that say nothing: nil, empty strings, empty lists, and hashes holding only those (an association's `through: , through_db: , polymorphic: ,`; a callback's six empty side-effect lists). `false` and `0` are kept. The JSON renderer and the structured payload are unchanged.
+- An incremental run writes the manifest's `counts` in the order a full extraction does, so `woods:stats` lists unit types the same way for both.
+- `config.extractors` is deprecated. It never selected extractors, and it still does not: every extractor always runs in full, incremental, refresh and watch runs. An explicit assignment (the default list included) now prints one deprecation warning per process naming Woods 3.0 as the removal release. Woods' own defaults and a normal boot do not warn, and reading or assigning the option keeps working until then. Remove the line from your initializer. The configuration reference, initializer template and upgrade notes no longer promise a future selection feature.
+- The `diagram` tool's `neighbourhood` flowchart declares each unit once with its label, the unit first, then draws the edges by id, and declares the `focus` class it applies (`classDef focus stroke-width:3px`). It used to repeat a unit's label on every edge and apply an undeclared class. This matches Woods Map's Graph text again, byte for byte, and still parses with the Mermaid GitHub renders.
+- `domain_clusters` now pages its output. It returns the 20 largest clusters by default (`limit`, `offset`), in a stable order (member count, then name), and lists at most 50 members, entry points and boundary edges per cluster (`member_limit`) with `members_omitted`, `entry_points_omitted` and `boundary_edges_omitted` counting the rest. `total` is still the number of clusters, and the shared `completeness` object reports `total_matches` and `has_more`. Set `WOODS_DOMAIN_CLUSTERS_LIMIT` and `WOODS_DOMAIN_CLUSTERS_MEMBER_LIMIT` to change the defaults. Clusters are computed once per published generation and exact `min_size` and `types`, so paging does not recompute them. The Markdown and plain renderers show the page position and omitted members.
+- `domain_clusters` seeds top-level model families and Packwerk packages; tooling namespaces no longer absorb models.
+- **Graph change:** event units now depend on the classes that publish and
+  subscribe to them, not on every constant those files mention. Each
+  publisher file contributes `{type: :class, target: <owner>, via: :published_by}`
+  and each subscriber file `{..., via: :subscribed_by}`, where the owner is the
+  constant the file's autoload path governs (else its first class, else its
+  primary module). `dependents` of an emitting class now reaches its events;
+  the co-location `code_reference` edges from events are gone. Applies to
+  ActiveSupport::Notifications, Wisper, and configured `event_patterns`.
+  Re-extract to pick up the new edges.
+- Label the symbolic HTTP edge `external_call`. Services and jobs that call HTTParty, Faraday, RestClient or Net::HTTP record an edge to the symbolic `http_api` target; its `via` was `code_reference`, which made it count as an unresolved constant reference. It is now `via: external_call`. The target and the reverse index are unchanged.
+- Components and view templates now link to the JavaScript modules they name.
+  `x-data="name"` / `x-data="name(...)"` resolves to the Alpine module
+  (`via: :alpine_data`), each name in `data-controller="a b"` to its Stimulus
+  controller (`via: :stimulus_controller`), and a custom element tag such as
+  `<x-shipment-card>` to the Stencil component or defined element
+  (`via: :custom_element`). The former dangling `:stimulus_controller` edges
+  (`via: :html_attribute`) are gone: a name no module registers produces no
+  edge and is listed in `metadata.unresolved_frontend_references`. An
+  anonymous Alpine scope (`x-data`, `x-data="true"`, an inline object) names
+  nothing and is not listed. Incremental
+  runs re-run `js_modules` wholesale on any module change and re-run the
+  components and templates only when a registered name appeared, moved or
+  vanished.
+- Behaviour change: a full extraction that cannot open a new payload directory now raises `Woods::ExtractionError` and leaves the published generation unchanged, instead of warning and writing the index flat into the output root (which is not atomic). Set `WOODS_ALLOW_FLAT_FALLBACK=1` to restore the flat fallback; it logs a warning when used.
+- A full extraction no longer seeds its private stage with the previous generation's `flows/` documents.
+  The run writes every flow document and index again and sweeps the rest, or removes `flows/` when `precompute_flows`
+  is off, so the hardlinks were made only to be replaced.
+  On the large testbed app (3,266 flow files) this removes about 1 second from a full extraction over an existing
+  index.
+- A normal `woods:extract` no longer forces a git history walk for `git_commits.json`.
+  Every run, full or incremental, keeps the published table when it still records the same HEAD, indexed paths,
+  window start, bounds and history rewrites (`GitCommitTable.current?`), and otherwise rebuilds the whole table.
+  The table now records `history_rewrites`: `none` for a plain history, or a digest of the replace refs and grafts
+  the walk honours (read as git reads them, including a set but empty `GIT_REPLACE_REF_BASE` and `GIT_GRAFT_FILE`),
+  so adding, changing or removing one, or changing `GIT_REPLACE_REF_BASE`, rebuilds the table; when that state
+  cannot be read, or changes while the table is walked, the run records `unknown` and the next run walks again.
+  A table written before this field cannot say which history it describes, so the first run after upgrading walks
+  history once.
+  An unreadable table is rebuilt.
+  A clean extraction (`woods:clean` first, or a fresh output directory) forces the walk.
+- A full extraction now logs a progress line before each step after the request flows (`Writing dependency graph...`,
+  `Writing skipped files report...`, `Building git commit table...`, `Writing manifest...`,
+  `Publishing generation...`), and two between deduplication and dependents (`Annotating units...`,
+  `Rebuilding dependency graph...`).
+  The commit table's `git log -U0` walk could take seconds with no line naming it, so its time was read as part of
+  the flows step.
+  With `WOODS_PROFILE=1` the three steps that had no timing line now have one: `source accounting`,
+  `flow withdrawal` (when `precompute_flows` is off) and `summary`.
+- Type a GraphQL edge to a loaded plain class by what it is. With graphql-ruby loaded, a reference from a GraphQL file to a class under `Types::` that graphql-ruby does not own (a nested error or value class) is recorded as a `code_reference` edge typed `poro` (or `model` for an Active Record class) instead of a `type_reference` to a `graphql_type`.
+- `woods:incremental` now says why a run became a full extraction: it lists each restart input that forced it (the first ten, then a count) with its source, a commit in the range, the working tree, or `CHANGED_FILES`. The default change set is unchanged: `git diff HEAD~1` compares the last commit's parent with the working tree, so it includes staged and unstaged changes to tracked files but not untracked files. That is now documented in `docs/INCREMENTAL_EXTRACTION.md` and in `rake -D woods:incremental`, and the task prints a note when an uncommitted change forced the full run. Set `CHANGED_FILES`, or commit or stash local changes, to keep them out (#948).
+- Extraction does less work that grows with the size of the index.
+  PageRank iterates over node positions instead of identifiers, which halves its time on a 10,000-unit graph
+  (0.48 s to 0.22 s) and applies to every run that writes the graph; the scores are bit-identical.
+  The source-input scan no longer resolves the path of each regular file:
+  a file resolves to its own name under its directory's resolved path, and only a symlink is resolved on its own.
+  Controller route info is rendered for the controllers a run extracts instead of for every route in the application.
+  Measured on a 10,392-unit application, a one-comment `woods:incremental` run went from 13.5 s to 12.5 s;
+  Rails boot, eager load and drawing the routes file remain 5.4 s of that.
+- Lexical `codebase_retrieve` writes a matched unit's runtime metadata as one line of JSON per entry, without empty values, and leaves out framework callbacks that record no side effect, unless the query matched one (it says how many it left out; `lookup` still lists them). Pretty-printed in full, a model's metadata could take its whole share of the token budget and leave no room for its source. On the testbed's Canopy app the same 8,000-token answer went from 12 sources to 14 and the top model gained its source code.
+- `recent_changes` adds a notice when the index's Git facts are `unavailable` or `degraded` (a shallow clone, a source archive), so an empty list is not read as "nothing changed".
+- Explicit lexical retrieval (`WOODS_RETRIEVAL_MODE=lexical`) rebuilds its snapshot after a new publication much faster in a long-running server: it re-tokenizes only the units whose indexed text changed and reuses the rest from the previous build in memory. Answers are byte-identical to a cold build. Each unit file is now parsed once into frozen data shared by the index and its metadata store, which removes two JSON copies per unit and lowers resident memory. A new process's first query is unchanged in cost. Nothing is written to disk.
+- `lookup` refusals for mixed evidence controls (`compact`/`outline` with `include_source: false` or `sections`, or `full` with `query` or `budget`) now carry a `hint` in `_meta` naming exactly the incompatible controls and how to recover. The refusals themselves, their text, `error_code` and `argument` are unchanged.
+- A full `lookup` answer longer than 40,000 characters now comes in pages. A large model with its concerns inlined rendered to hundreds of thousands of characters (263,082 on one application), which could spend most of an agent's context on one unit. Nothing is dropped: the pages, in order, are the complete rendering, cut at line ends. Each page opens and closes with its position (`lookup page 2 of 7: characters 40001-79988 of 263082`) and says which `page` and `answer_id` to ask for next; `_meta.lookup_page` carries the same as data. A later page must name the `answer_id` its predecessor gave and is refused with `stale_index` when the unit has changed since (the index was republished between two calls), so pages of two versions are never joined. Set `WOODS_MCP_LOOKUP_MAX_CHARS` to change the limit (`0` turns paging off), or pass `max_chars` on a call. In the JSON response format the unit itself is paged, so every page parses and holds a readable part of it: `{"lookup_page": {...}, "unit": {...}}`. A value that fits travels whole; long source is cut at line ends and a long list between items, and `lookup_page.parts` says which lines or items a page holds. Merging the pages' `unit` objects in order (objects by key; strings and lists under the same key joined) gives the unit. A unit that fits is answered exactly as before. `evidence: "compact"`/`"outline"` keep their own `budget`.
+- **Edge shape change.** Migration and database view units now point at
+  `database_table` units instead of at a model name derived from the table
+  name. A migration links every table it creates, alters, drops or references
+  with `via: :migrates`; a view links each source table with
+  `via: :view_source`. The `via: :table_name` and `via: :reference` model
+  edges remain only where a model owns the table today, and they name that
+  owner. A table the live schema no longer has gets no edge and is listed in
+  the migration's `tables_unresolved`, so migrations for renamed or removed
+  models no longer carry dangling model edges. Every table argument is read
+  as a symbol or a string, with or without parentheses, including the new
+  name of `rename_table` and both arguments of `add_reference` and
+  `remove_reference`. Consumers that walked
+  `table_name` edges from migrations to reach a table should follow
+  `migrates` instead. Run a full extraction after upgrading.
+- Behaviour change: `woods:notion_sync` no longer sends raw column default values to Notion. The Columns database Default Value property now says `Has default` (with the digest where the column carries one). Set `config.notion_export_column_defaults = true` to send values again; values sent under the opt-in pass through the credential scanner and any match is redacted. The next sync rewrites existing Default Value properties.
+- Notion sync (`woods:notion_sync`, `woods:send` and the `notion_sync` MCP tool) and Unblocked sync
+  (`woods:unblocked_sync`, `woods:relay` and the unblocked-sync skill) are deprecated and will be removed in Woods 3.0.
+  They behave as before and print one deprecation line per process pointing at `woods:markdown`.
+  Their guides now open with a deprecation notice.
+- `woods:obsidian` and `woods:vault` are deprecated in favour of `woods:markdown` with `WOODS_MARKDOWN_OBSIDIAN=1`.
+  They still export the Obsidian flavor to `<output>/obsidian_vault`, print one deprecation line per process,
+  and will be removed in Woods 3.0.
+- Stop emitting a dependency edge for a polymorphic interface name that is not a constant. `belongs_to :trackable, polymorphic: true` recorded a `polymorphic_interface` edge to `Trackable`, which names an interface and usually no unit. The edge is now emitted only when a loaded constant carries that name. Model metadata gains `polymorphic_interfaces`: the sorted names of every polymorphic `belongs_to` and every `as:` the model declares. Run a full extraction to replace the affected edges.
+- `RakeTaskExtractor` parses with Prism instead of matching lines. A `task_dependency` edge now targets the task Rake would resolve from the enclosing namespace (`task build: :compile` inside `namespace :js` points at `js:compile` when that task exists) while `metadata.task_dependencies` keeps the names as written. `metadata.task_dependencies` and `metadata.description` merge every definition of a reopened task. A task whose name is computed (`task "sync_#{name}"` in a loop) is indexed when the Rake application of the extracting process loaded the file, with `metadata.name_source: "runtime"`; everything a file states literally is read from the file, so output does not depend on which process runs the extraction.
+- Cache recent-change summaries per immutable generation and selected type bucket,
+  avoiding repeated unit reads while retaining per-request reads for flat indexes.
+- The source-reference pass now copies only the unit metadata it reads (associations, callbacks, filters, scopes,
+  source contributors and the line map) instead of a JSON copy of each unit's whole metadata.
+- `SECURITY.md` now says what counts as a vulnerability. A report that crosses a boundary Woods enforces
+  (authentication, a write or eval capability, code execution, another client's data) gets a private fix, a patch
+  release and an advisory. A report stays private while its impact is unclear. The supported versions table names
+  2.1.x as the current line.
+- Resolve constant references by one rule. Reference scanning (`LexicalConstant`) and GraphQL, model and concern edge targets (`ConstantPaths`) now share one lexical lookup that never triggers an autoload: a pending autoload is named by its registration instead of being loaded during extraction.
+- `incremental_blast_radius_depth` now defaults to `:structural` (#946): an incremental run follows inheritance, include and extend edges to any depth and every other edge one hop, instead of the unbounded transitive closure. On a production app of about 11,400 units, a one-line non-leaf edit re-derived 440 units instead of 7,243 and took about half the time, with payloads equal to a full extraction on every change measured, including an STI root change that a depth of 1 got wrong. Nested `has_many :through` chains are reached through their `through_chain` edges, and flows within the flow assembler's depth are reassembled whatever the bound (#963). Set `incremental_blast_radius_depth = nil` to keep the previous unbounded closure, for example on a tree whose class hierarchy the graph does not record as inheritance edges.
+- `test_support` units are excluded from retrieval by default, like `test_mapping`; pass `types: ["test_support"]` to opt back in.
+- Emit a template's `view_render` edge only when the controller its directory
+  names exists at runtime as an `ActionController::Base` or
+  `ActionController::API` subclass. A mailer view directory links to its
+  `ActionMailer::Base` subclass with a `:mailer` edge. Directories such as
+  `shared/`, nested `layouts/`, or versioned API paths no longer produce edges
+  to controllers that do not exist. This also removes those dangling edges
+  from ERB templates.
+- `woods_status` reports `worktrees` as a fixed-size summary by default: `{ scope: "other_checkouts", count:, by_state: { indexed:, unextracted:, missing:, unreadable: } }`, counting the linked checkouts other than the one the call describes (the launch checkout, or the one named by `root`). A machine with dozens of worktrees no longer pays one entry per checkout on every status call. The new `worktrees` argument takes `summary` (default), `list` (the previous per-checkout entries, served checkout included) or `none` (section omitted).
+
+### Dependencies
+
+- The MCP client test dependencies resolve `hono` 4.13.18 (was 4.13.13), clearing three moderate advisories
+  (GHSA-4m76-xfj5-7975, GHSA-h7mg-cq63-vhpq, GHSA-3gg2-335m-rxc6) that failed `npm audit` in the MCP transports CI job.
+  It is a development-only transitive dependency; the gem does not ship it.
+- The MCP client test dependencies resolve `@hono/node-server` 2.1.8 (was 2.1.5), clearing two moderate advisories
+  (GHSA-qv5m-9pm6-hqp3, GHSA-jpvv-r467-5p4w) that failed `npm audit` in the MCP transports CI job.
+  It is a development-only transitive dependency; the gem does not ship it.
+
+### Fixed
+
+- A writer killed mid-run (a container restart, `SIGKILL`, an OOM kill) no longer blocks the watcher and every other writer until `LOCK_STALE_TIMEOUT` passes. `extraction.lock` now records the holder's host beside its pid, and a lock written on this host by a pid that no longer exists is stale at once. Locks from another host, or written before the host was recorded, are still judged by age, since a pid cannot be checked across namespaces. A rake writer that has to wait now says so once, naming the holder's pid, host and lock time (`Waiting up to 600s for the extraction lock held by pid 123 on web-1 since …`), instead of waiting silently.
+- The ablation harness's per-call timeout no longer spends its whole TERM grace on a child that already died. The timeout interrupts the executor's own `Process.wait2`, so a leader that exited on TERM stayed a zombie, and a zombie still answers `kill(0)` for its process group: a `ruby -e 'sleep 30'` call with a 0.2 s timeout returned after 2.2 s. The owned pid is now reaped inside the same poll loop that probes the group, which returns as soon as the group is really empty while a TERM-compliant descendant of an exited leader still gets the full grace to shut down before KILL. A probe the kernel refuses with `EPERM` (seen on macOS) now counts as alive and runs out the grace instead of escaping `call` and aborting the whole ablation run with the process still running. On Linux the probe also reads the group's members from `/proc` and ignores the ones already in state Z, so a descendant the dead leader orphaned, which only init can reap, no longer keeps the group "alive" until init gets to it.
+- Index the application channel base (#672). `ApplicationCable::Channel` was excluded by name, and the PORO sweep leaves channel classes to `ActionCableExtractor`, so the file produced no unit. It is now an `action_cable_channel` unit with `metadata.abstract: true`. A base defined outside the application's source is still skipped.
+- Every admitted controller action now has an action chunk. A public `attr_reader` in a controller's own file is admitted as an action, as any public method defined there is, but it has no `def` body, so it got no chunk. Such an action's chunk now holds its declaring line and records `metadata.declaration_line`, so chunks map one to one onto `metadata.actions`.
+- Omit action facts when Ruby's line-only source location can identify multiple
+  bodies, including Proc-backed methods installed from another file and renamed
+  Method objects. Compact definitions sharing a line with another definition,
+  a block opening or a generated-method declaration are conservatively omitted;
+  action names and ordinary definitions on separate lines remain available.
+- Match generated declarations at their method-token source line, including
+  multiline receivers and literal reflective calls with parenthesized targets.
+- Per-action facts (W-7) now take a filter's applicability from the same computation that publishes its `applies_to` (W-8), so a filter whose `only` scope a `skip_before_action ..., except:` narrowed no longer contributes assigns, params or redirects to actions Rails skips it for. Stacked `only` scopes intersect and stacked `except` scopes union, as Rails evaluates them. Run a full extraction to refresh retained indexes.
+- Applying an agent configuration plan no longer rolls a fully applied change back when only the recovery journal could not be removed afterwards. The journal is now marked committed once every file is replaced; a failure before that still restores the originals, while a committed journal left behind is removed by the next apply or `recover` (which answers `already_applied`) and is never restored.
+- Preserve chained receiver calls and nested argument calls in the alternate AST parser adapter, including calls that pass a block.
+- A route to an anonymous Rack class gets the same `app` name on every boot. Its endpoint was named `#<Class:0x...>`, an address that changes per process, so the route unit's metadata and source differed between two extractions of the same code. An anonymous class is now named after its nearest named superclass (`anonymous subclass of Object`), and a mounted anonymous module reads `anonymous module`.
+- A class that descends from an application-defined serializer base (a class under `app/serializers` or `app/blueprinters` that has no framework serializer ancestor) is now published as one `serializer` unit. Placed in a path the unclaimed-Ruby sweep covers, it was also published as a `poro` unit. Incremental runs prune the duplicate the same way a full run omits it.
+- Serializer extraction finds runtime descendants of application-defined
+  bases (any class it admits from `app/serializers` or `app/blueprinters`), so
+  method-only and DSL-only subclasses are indexed at any depth. Standalone
+  classes under `app/serializers` named `*Serializer` are admitted without a
+  superclass. Serializer units now record `metadata[:parent_class]`.
+- The normalized AST, mostly its Prism adapter, no longer drops child expressions that Ruby evaluates.
+  Flows, callback `operations`, method effects and method call graphs now see a call in a hash key, value or `**splat`.
+  They also see calls in string and heredoc interpolation, a `yield` argument and a block-pass (`run(&Builder.build)`).
+  Every later `rescue` branch, its exception list (`rescue *Errors.list`) and the `else` of a `rescue` are kept too.
+  Block and lambda parameter defaults, `class << expr`, `def (expr).name` and `rescue => record.error` are kept too.
+  So is the expression under a constant path (`builder::OPTIONS`).
+  Both adapters now keep default parameter values (`def call(client: Client.new)`) in a `:parameter_defaults` child.
+  That child follows the body statements, and flow operations list its calls ahead of the body.
+  A file containing an empty `()` no longer fails to parse.
+  An over-claim is removed: code that does not run where it is written no longer counts as run.
+  In flows and callback `operations`, `hook = -> { NotifyJob.perform_later }` used to list an enqueue and lists none.
+  The same holds for `lambda {}`, `proc {}` and `Proc.new {}` bodies and for a `defined?` operand.
+  A lambda or proc literal no longer adds a `lambda` or `proc` call operation either.
+  A method defined inside another no longer adds its defaults or body to the enclosing flow: they run when it is called.
+  Only the receiver of a nested `def (expr).name`, which runs when the method is defined, stays in that flow.
+  Method effects no longer read events, external calls or same-class calls there.
+  Their job, mailer and service names still come from the method text, so a lambda body still adds those.
+  An incremental run keeps the old operations, method effects and call graphs of every file it does not re-extract.
+  Run a full extraction after upgrading to pick up the recovered calls.
+- Concerns kept under an autoload-only root (`app/views` by default) no longer disappear after a Rails reload (#1040). The configured component-directory walk now finishes right after the eager load, before path dispatch or any extraction family reads the shared concern classification, so full, concurrent, incremental and refresh runs classify in the same load state. An unrelated edit followed by a reload and an incremental run used to drop those concern units and keep them dropped until a full extraction. The walk therefore runs for every application, where it used to run only when a component base class (`ApplicationComponent`, Phlex, ViewComponent) existed: an application without components that puts `app/views` on an autoload path now has the Ruby files there loaded on every run, as its eager-loaded directories already are. A directory no autoload path owns is still never loaded, and `component_paths: []` still walks nothing.
+- The tolerant line scanner that names classes in source Prism cannot parse no longer takes quadratic time on a long line ending in `end`. Its block-opener test, `\b(do|def|…)\b.*(?<!\bend)\s*$`, backtracked to every earlier keyword; on Ruby 3.0 a 250 KB line took over two minutes. It is now three linear tests with the same answers.
+- Refuse a root-relative glob whose brace alternation leaves the root, such as
+  `{../shared,app}/**/*.rb`, as `../shared` already was.
+- A bundle installed below the application root (`.bundle`, `tmp/bundle`, or any configured gem install directory) no longer counts as application source. Framework jobs and other gem classes found there are not published as application units. The check follows the gem install directories RubyGems and Bundler report, so an in-root engine or `path:` gem still counts as application source.
+- Caching extraction no longer reports `ActiveRecord::Base.cache do`, another receiver call named `cache`, or an app method named `cache` in a controller or model as fragment caching. Fragment caching is read from view templates only, and only for a call with no receiver.
+- `CachingExtractor` no longer reports a `cache_key` or `cache_version` call for a bare identifier passed to another cache call, such as the local in `json.cache! cache_key do`, `<% cache [cache_key, 'v1'] do %>`, or `Rails.cache.fetch(cache_key)`. A receiver call (`record.cache_key`) still counts there, and an implicit-self call anywhere else (`"#{cache_key}/x"` in a model) still counts. `cache_key_with_version` is now counted; the word boundary previously rejected it.
+- `CachingExtractor` reads each cache call's own arguments with Prism, so `metadata.cache_calls[].key_pattern` is now filled for ERB, HAML, and jbuilder fragment caches (`cache [record, "v2"] do`, `json.cache! [widget, 'v2'] do`), not only for `Rails.cache.*`. Keys keep interpolation, brackets, and multi-line arguments whole (up to 120 characters), and `cache_if`/`cache_unless`/`cache_if!` take the key after the condition. A new `options` field records literal `expires_in`, `race_condition_ttl`, `if`, and `unless` values. `ttl` no longer carries a trailing ` do` or loses a closing parenthesis. ERB and HAML `cache_if`/`cache_unless` blocks are now detected as fragment caching.
+- `CachingExtractor` reads the key, TTL, and options of a cache call that sits inside a larger expression, such as `<%= Rails.cache.read(key) || fallback %>` in an HTML attribute, `<% elsif Rails.cache.read(key).present? %>`, a ternary, `&.`, `&&`, or a chained block. Those calls previously reported `key_pattern: nil`.
+- `CachingExtractor` ignores cache calls inside comments: Ruby `#` and `=begin`/`=end` in `.rb` and `.jbuilder` files, ERB `<%# ... %>` and `<% # ... %>`, and HAML `-#` silent comments (with their indented block) and `- # ...` lines. A commented-out call no longer counts toward `cache_calls` or `cache_strategy`, and a file whose only cache calls are commented out is no longer a caching unit.
+- `CachingExtractor` scans in linear time. The fragment-cache pattern rescanned the rest of a line from every `cache` token, which is polynomial on Rubies without regex memoization: a single 300 KB line of repeated `cache ` took 77 seconds on Ruby 3.0. It now reads tokens (backslash pairs, quoted strings, single characters) and stops each scan at the next `cache` token outside a string. Checking bare `cache_key` arguments against cache call ranges is a binary search rather than a scan of every call, and every scan works in byte offsets: a character offset on a UTF-8 string is counted from the start of the string, which made 50k key-method calls in one file take 11 seconds.
+- A fragment cache key whose string mentions `cache` (`cache [record, "cache me"] do`) is read as one call at the outer `cache`, and a `cache ... do` inside another cache call's arguments (`Rails.cache.fetch([id, "cache me do"])`) is no longer reported as a fragment cache.
+- `CachingExtractor` reads source files as UTF-8 whatever the process locale. Under a POSIX locale (`LANG=C`), a file containing any non-ASCII character was read as US-ASCII and its caching unit was silently dropped.
+- The caching extractor detects a `Rails.cache` call written without parentheses. `Rails.cache.fetch "k" do`, `Rails.cache.exist? :k`, and the other store methods matched only when a `(` or `[` followed the method name, so a command-style call was never recorded. A first argument on the same line now counts too.
+- Keep callback column-write detection linear on adversarial source.
+  `update_column` followed by a long run of spaces, and `update_columns(`
+  repeated without a closing paren, each took time quadratic in the method
+  body on Ruby 3.0 and 3.1. A source nested too deeply to parse is now
+  treated as unparseable instead of raising `SystemStackError`.
+- Model callback `side_effects` now describe the method body Ruby runs for the callback.
+  A method defined twice in one class reported the first definition, which Ruby discards.
+  A method a prepended module overrides reported the class's own body.
+  A same-named method in a class earlier in the model file could be read in place of the model's.
+  The analysis now maps the method's `source_location` into the model file or a concern and reads the def there.
+  When several defs of the name start on that line, the one at the column Ruby compiled the method at is read.
+  On a Ruby that reports no column, the owner's def is read; of several, the last one of a statement list.
+  Defs in exclusive branches (`if`/`else`, `case`, a ternary, `&&`, a modifier `if`) are then `unsupported`.
+  If no def can be told apart, the callback is `unsupported`, never another def's effects.
+  When that body calls `super`, the body `super` reaches is read too, its operations after the first body's.
+  A callback whose body, or a body its `super` reaches, lies outside those files is `unsupported`.
+  A definition of the same name no longer stands in for it.
+- Proc and lambda labels (model and mailer callback filters, controller filters and conditions, validation options, mailer defaults) no longer publish an absolute path for a callable defined outside the application. The lambda `dependent: :destroy` registers carried the host checkout's bundle path, so an index differed by machine and leaked local paths. A gem file is now named by its gem directory (`#<lambda activerecord-7.1.6/lib/active_record/associations/builder/association.rb:93>`, or `rails-<sha>/…` for a Bundler git checkout), a `path:` gem by its loaded spec, a standard-library file as `ruby/<path>`, and any other file by `external/<basename>`; application files stay root-relative. Re-extract to refresh the labels.
+- A model callback's `side_effects[:jobs_enqueued]` now names each job the way Ruby resolves it inside the class that defines the callback, matching the model's enqueue edges. `PingJob.perform_in(...)` in a callback of `Fleet::Shipment` used to be recorded as `PingJob`; it is now `Fleet::Shipment::PingJob` or `Fleet::PingJob`, whichever is loaded, and stays as written when neither is.
+- Model callback operations (`metadata[:callbacks][].side_effects[:operations]`) now report the line in the file the callback body lives in, plus that file. A callback defined in a concern was numbered in the analyzer's joined model-and-concern text, so its lines ran past the end of the model file and named no file. A model-defined callback reports the model's file; a concern-defined one reports the concern's file and line; a body read from outside the application root reports neither rather than a wrong line.
+- A callback's `services_called` and `mailers_triggered` are now resolved in the method's lexical scope, as `jobs_enqueued` already was, so each name agrees with the model's own dependency edge to that class.
+- A relative partial rendered from a directory no controller owns now resolves through the pages that render it. `shared/_navigation` rendering `"account_head"` is found by Rails through the view prefixes of whichever controller renders the page, so `ViewTemplateExtractor` takes the owners (controllers or mailers) that reach the template through render edges and layouts, and resolves the name through each owner's prefixes. When they agree on one file the `render` edge targets it. Otherwise no edge is recorded and the name is listed under `metadata.unresolved_partials` as `{ kind: "caller_prefix", name:, candidates: }`. A relative partial with no file anywhere no longer leaves an edge to a template that does not exist. `render template: "layouts/<name>"` now records a `render` edge to that template, so a layout that renders another layout carries its controllers' prefixes through to the partials the inner layout renders.
+- Resolve test navigation on the hosts a spec names or inherits: literal `host!` arguments and host-shaped literals in a file that calls `host!`, configured helper literals, and, for feature and system specs only, the literal Capybara support host. A file naming several hosts exercises every route one of them decides, redirect routes are candidates, a matching subdomain constraint beats an unconstrained route, and a request whose host is unknown stays ambiguous instead of falling to a single route.
+- Slice a source line longer than 100,000 characters when the chunk ceiling
+  is itself above 100,000. The slicer built a `.{1,N}` pattern, which the
+  regex engine refuses for `N` over 100,000, so embedding such a unit raised
+  `RegexpError`.
+- Point `extend` edges at the mixin that owns a `ClassMethods` module. A model extending `Mixin::Persistence::ClassMethods`, or the implicit `ClassMethods` of a concern's `class_methods do` block, recorded an edge to `…::ClassMethods`, which is never a unit. The edge now targets the owning module, and a concern's `extend ClassMethods` of its own module records no edge. A module whose `ClassMethods` live models extend is now discovered as a `concern` unit wherever the application declares it, including a file under `config/initializers/`. Run a full extraction to replace the affected edges.
+- A reference that appears only in a comment no longer produces a dependency edge. Every shared scan reads its source through `Woods::Extractors::CommentBlanking`: the model, service, job, mailer, navigation, and form scans of `SharedDependencyScanner`, `ReferencePatterns` (which `CallbackAnalyzer` and `JobExtractor` also use), the partial and route-helper scans of view templates, the interactor, API client, HTTP, and Redis scans of `ServiceExtractor` and `JobExtractor`, the configuration-file reads of `ConfigReadScanner` (`config_file` edges), the token fallback `ConstantPaths` uses for source Prism cannot parse, the request and host reads of `TestRouteResolver` (a trailing `# visit widgets_path` or a commented `host!` no longer decides a test's route edges), and the declaration and usage scans of `TestSupportCatalog` (a shared example, matcher, or helper named only in a comment is neither a `test_support` name nor a `test_support` edge; the published source keeps its comments). Ruby comments are found with Prism, so `=begin`/`=end` blocks are covered, and a `#` in a quoted string or an interpolation is still read as code. Heredoc text is prose as well: the YAML, SQL, or markdown body of a heredoc (such as a component's `translations <<~YAML`) no longer produces an edge, while a `#{...}` interpolation inside it still does. A heredoc whose body is Ruby is read whole: one tagged `RUBY` or `RB`, and one passed to `class_eval`, `module_eval`, `instance_eval`, or `eval`. Templates use their engine's comment forms: ERB `<%# ... %>` and `<% # ... %>`, HAML `-#` blocks and `- # ...` lines.
+- A compact class or module declaration inside its own namespace module is named as Ruby names it.
+  `module Billing; class Billing::Invoice` was published as `Billing::Billing::Invoice`, a constant that does not exist.
+  A qualified declaration's first constant is now read as the innermost module's own constant when the file declares
+  it, else as an enclosing module of that name.
+  Otherwise the declaration stays nested, since a nearer constant may come from another file:
+  `module Billing; class Invoice::Line` stays `Billing::Invoice::Line`.
+  A declaration written `class ::Billing::Refund` is now read, with its body, instead of skipped.
+  Source-named units (services, POROs, libraries, concerns and the other source-derived types) take the new names.
+  So do method table owners, `lookup Owner#method` on any unit whose source is written this way, and the self-map.
+  The mixin scan of concerns, mailers and components (their `include`, `extend` and `prepend` calls) changes too.
+  It read a nested prefix as a sibling or top-level module the file declares:
+  `class Invoice; end; module Billing; class Invoice::Line` was `Invoice::Line` there, and is `Billing::Invoice::Line`.
+- Component discovery asks the owning Zeitwerk loader (`cpath_expected_at`) for each file's constant before falling back to `camelize`, so a component named through an inflection (`api_card` => `APICard`) under an autoload-only `app/views` root is loaded and indexed in both the Phlex and ViewComponent families; a file whose expected constant resolves to nothing is now counted as unresolved and logged with the constant that was expected, instead of passing silently.
+- `MailerExtractor`, `ViewComponentExtractor`, and `PhlexExtractor` read source files as UTF-8 whatever the process locale. Under a POSIX locale (`LANG=C`), a mailer or component whose source contained any non-ASCII character was read as US-ASCII and silently dropped.
+- `ViewComponentExtractor` and `PhlexExtractor` sort `metadata.public_methods` and emit units in component-name order, so repeated extractions of an unchanged app produce identical output.
+- Component extraction no longer emits a Phlex or ViewComponent class object that a Rails reload left behind. The previous object stays in `descendants` under the name its replacement now holds, so a wholesale component re-run after a reload could publish the stale class's metadata.
+- Phlex and ViewComponent `render` edges now name the component unit they reach instead of the name as written. A target is resolved the way the running app resolves it: `render TierGrid.new` inside `Billing::V2::ManagePage` targets `Billing::V2::TierGrid`; a Phlex Kit call (`Header(title: "x")`, `Ui::Header(...)`, or `menu.NavItem(...)` on a block argument) targets the Kit's component. An aliased constant (`Card = Ui::Card`) targets the component it names. Lookups read loaded constant tables only, so nothing is autoloaded.
+  A helper call (`form_with`, `t`, `render partial("x")`) no longer produces a `render` edge. A capitalized render that names no component class produces no edge and is listed in the new `metadata.unresolved_renders` as `{ name:, reason: }`. Re-extract to replace the stored edges. A render of a component class the application does not define (a gem's component) produces no edge either and is listed in `metadata.external_renders` as `{ name:, gem: }`.
+  Slot declarations resolve the same way: `renders_one :header, HeaderComponent`, a string class name, the component a lambda slot builds, and each entry of a `types:` hash produce a `slot` edge to the unit, on Phlex components as well as ViewComponents. A slot that names no component is listed in `metadata.unresolved_slots`.
+  A ViewComponent's sidecar templates (ERB and HAML, beside the component file or in its sidecar directory) are now read for renders and Kit calls, and those edges belong to the component unit. A template is evaluated in the component class, so a constant in it is looked up from that class alone.
+  Controller units resolve `render RowComponent.new` the same way, from the controller's lexical scope, and carry `metadata.unresolved_renders` and `metadata.external_renders` too. The old scan only saw names ending in `Component`.
+- The path-free container entry no longer serves a session in a linked worktree the mounted checkout's index when
+  no mount map is set. It hands the server what the session's checkout is, with no path in it
+  (`--client-identity main|linked:HEAD:branch`, `WOODS_MCP_CLIENT_IDENTITY`), and the server refuses a different
+  worktree kind, HEAD or branch with the mismatch message, naming `WOODS_MCP_CLIENT_ROOT_MAP` and
+  `--allow-mismatch`. A session in the mounted checkout still starts, with or without uncommitted changes.
+  An identity that agrees is reported as agreeing (`client_identity_agrees` in `woods_status`, and the warning),
+  and one with neither HEAD nor branch, as sent from outside any git checkout, counts as no identity.
+- Model event flows (`Post@create`) now treat a callback that an inlined concern defines as application code. Before, the model's `source_code` carried the concern only as a comment block, so such a callback was marked `unexpanded: "not defined in the unit"` like a framework callback. The operation now names the concern in `defined_in`, and the flow expands it in the concern unit (`Taggable#normalize_tags`). This was found by Woods Map's M3 check of its Lifecycle diagrams against flow documents.
+- Models and controllers now record each inlined concern in `metadata.inlined_concerns` by its full name (#955). The name was demodulized, so `include Canopy::MoneyColumns` was recorded as `MoneyColumns` while the concern's own unit, and the model's `include` edge, are `Canopy::MoneyColumns`. Every lookup from a model to its inlined concerns missed a namespaced one: flow assembly did not find a callback the concern defines (it was marked `unexpanded`), the lifecycle diagram counted that callback as a framework one, and source evidence did not find the concern's display block, whose header already carried the full name. Two concerns with the same short name in different namespaces were also recorded identically. The inlined source itself was already correct. Controllers had the same demodulized names and are fixed the same way.
+- Concurrent extraction no longer drops a second database's tables when that database's pool is small.
+  Workers were sized by the default pool alone.
+  A worker then waited out `checkout_timeout` on the second pool, and its table listing came back empty.
+  The worker count now follows the scarcest writable pool.
+  With no free connection, the extractors run on the calling thread.
+  A full run now refuses when a schema read fails on a database the same run could otherwise read.
+  That is a checkout timeout or a failed connection on a pool that answered another of the run's queries.
+  A refused statement counts too.
+  So do the index and foreign key reads for a model's schema header, which still show as unknown.
+  It raises `Woods::ExtractionError` naming the extractors, and the previous generation stays active.
+  A database no read in the run reaches is published and warned about, as before.
+  That covers no connection, no database, and a pool held elsewhere for the whole run.
+  Queries of other application threads do not count as the run's reads.
+- `config.concurrent_extraction = true` no longer corrupts source-reference analyses or exhausts the database pool. Every extractor thread shared one `SourceReferences::MemoCollector`, whose underlying `Collector` keeps the record it is building in instance state, so two threads parsing at once interleaved each other's declarations and references; the memo now serializes its parses. The run also started one thread per extractor (42) against the ActiveRecord pool (5 by default), so schema-reading extractors could wait out `checkout_timeout`; threads are now a bounded pool no wider than the connections free when it starts (a connection the calling thread already leases doesn't count), each worker holds a connection only while an extractor runs, and with none free the extractors run on the calling thread. The flag stays off by default.
+- With `config.config_file_values = true`, a key set beside a YAML merge key (`<<: *default`) now publishes its own value instead of the merged default, whichever side of the merge key it sits on. The merged default no longer adds a second entry for the same key.
+- A large YAML file no longer loses `top_level_keys` and `environments` in its `config_file` unit once the key walk spends its visit budget. The top-level and environment pass now has a budget of its own.
+- Record Gemfile declarations as Prism-parsed gem metadata instead of dependency edges, and restrict configuration constant edges to application-owned source.
+- Exclude Git-ignored and untracked configuration, route, YAML and generator sources from full and incremental indexing; report skipped paths and mark the manifest when Git filtering is unavailable.
+- Controller action chunks now cover exactly the admitted actions in `metadata.actions`. Chunks were still built from every Rails `action_methods` entry, so gem DSL readers and setters, unrouted mixin helpers, gem-inherited actions and public framework methods (such as `run_callbacks` on a Metal controller with callbacks) each got an `:action` chunk. Controller chunk counts fall to the admitted action count.
+- Resolve a relative view partial (`render 'show'`) through the rendering
+  controller's runtime `_prefixes` when the template's own directory has no
+  such partial, then through `application/`, as Rails does. Incremental limit:
+  changing a controller's superclass does not re-extract the templates under
+  it; edit the template or run a full extraction.
+- Controller extraction no longer publishes a reloaded controller's previous class. A reload leaves the old class object in `ActionController::Base.descendants` under the name its replacement holds, and on Rails 6.0/6.1 the extractor could publish that stale class instead of the live one, so a filter added to a base controller disappeared from a full extraction while an incremental run kept it. Discovery now skips a class its name no longer resolves to, as component and job discovery already did.
+- Retarget resolved controller render edges when a Ruby edit outside component directories changes a component constant, selecting controllers individually and preserving qualified ancestor matching.
+- A `generation.json` that exists but cannot be read or is malformed now stops every writer instead of reading as "nothing published". Readers already refused such a marker, but extraction, `woods:refresh`/`woods:incremental`, the watch daemon's runs, the self-map writer and `woods:seed` treated it as generation 0: they staged generation 1, replaced the retained `payloads/gen-1` and moved the number backward. They now fail with an error naming the marker and leave every payload and the marker itself untouched, even with `WOODS_ALLOW_FLAT_FALLBACK=1`. A missing marker still starts a new index at generation 1.
+- `frequency_human_readable` no longer misdescribes two cron shapes. A weekday list that repeats a day (`0 0 * * 0,7`, where 0 and 7 both mean Sunday) read "weekly on Sunday and Sunday"; each day is now named once. An hour step that does not divide the day (`0 */15 * * *`, which fires at 00:00 and 15:00, gaps of 15 and 9 hours) read "every 15 hours"; it now lists the hours it fires at, or falls back to the raw expression when there are too many to list.
+- Resolve a rendered view partial to the template file that exists under any
+  registered engine, preferring the renderer's format. A partial rendered across
+  engines no longer becomes an edge to a nonexistent `.html.erb` identifier.
+- A Ruby file under a declared source root (`woods-extract --source-root PATH`, the manifest's `extra_roots`) is now incremental input everywhere a change is classified: the launcher, `woods:hook_refresh` and the plugin hook, `woods:incremental` and the watch daemon (which no longer depends on an `app/` edit sharing the batch). An incremental run that consumes such a file refreshes its declared-scope identity so `woods:source_status` returns to `current`, and the hook task prints one stderr line naming any Ruby path it dropped and the roots it knows. Previously a declared-root edit was dropped with no output.
+- A constant described inside a `module` block in a spec is resolved as Ruby resolves it: through the file's lexical nesting, innermost scope first, against the loaded constants. `module Nested; describe AssignPositions do` targets `Nested::AssignPositions`; `module Spree; describe Spree::Order` targets `Spree::Order`, not `Spree::Spree::Order`; and `module SpecHelpers; describe Widget` targets a top-level `Widget`. The nesting is prefixed only when nothing loaded resolves.
+- Repeat extractions now publish byte-identical controller units. Lists the controller extractor derived from reflection or a Set are sorted: `actions`, the keys of `action_sources`, `inherited_gem_actions` and `routes`, each filter's `only`/`except` lists, action chunks, and included concerns (which also fixes the order concerns are inlined into `source_code`). The filter chain keeps execution order and each action's routes keep route-table order. Every unit's `dependents` is serialized sorted by identifier then type, on the full path and when an incremental run rewrites it, so the two paths no longer differ in `dependents` order.
+- Each per-type `_index.json` is now sorted by identifier, in full and incremental runs alike. Previously its order followed discovery order, so the tail of `jobs/_index.json` differed between two identical full extractions.
+- A direct `Extractor#refresh`, `#extract_changed` or `#extract_all` call no longer publishes over a generation another writer published while it ran. Such a call builds its stage without the lock and takes the lock only to publish; it used to renumber its stage to the generation after the current one, so a stage seeded from generation 1 could go live as generation 3 without generation 2's changes. It now keeps the number it staged under and refuses with `generation moved to <n> during publication (expected <m>)`, removing its stage and leaving the newer generation active. Rake tasks, the watch daemon, the MCP operator tools and `Woods.extract!` hold the lock for the whole run and are unaffected.
+- A file with no commit in the 365-day history window is published as `change_frequency: dormant`, not `new`.
+  `new` now means the commit that created the file is inside the window.
+  A long-committed file nobody touched for a year read as `commit_count: 0`, no contributors and `new`,
+  which looked like a file that was never committed.
+  Retrieval ranks such a unit as dormant; run a full `woods:extract` to replace labels already published.
+- Record a unit's `(target, via)` dependency pair once in the published dependency graph, however many times the unit emits it; two edges that differ in a relationship attribute such as `through` stay separate. A GraphQL unit whose extractor already guessed a `code_reference` edge gained a second entry for the same pair from the verified reference pass, and `dependents` counted it twice; the pass now skips a pair the unit already carries, and graph registration keeps the first occurrence of any repeated pair (#655). A full extraction's `dependents` collapses the same pairs, so a target reached under two unit types (a model named `*Service`) is listed once in both modes.
+- Per-directory eager loading now skips a directory the autoloader does not manage, such as `app/mailers` created after boot, with a warning. It used to abort the run with a `Zeitwerk::Error` once the full eager load had hit a `NameError`.
+- Edge evidence no longer calls two kinds of edge `verified` when only the target's existence was checked. A
+  model's `polymorphic_interface` edge (the association name camelized, kept when a constant of that name exists)
+  and an `external_consumer`'s `reads_table` and `writes_table` edges (an operator's declaration, kept when the
+  table is in the live schema) are now `static`. docs/MCP_SERVERS.md also states the known false positives of
+  route-helper and `view_render` edges, which stay `verified`.
+- `woods:embed` applies the documented `:in_memory` fallback for an unset `metadata_store` or `graph_store` before it records `woods.json` and now always writes the metadata dump, so the packaged Index server boots semantically from such an index instead of failing on blank store types. Blank store types in snapshots written by earlier runs are treated as unset, and a snapshot naming a store adapter the gem cannot build fails with a one-line `BootstrapError` instead of a backtrace.
+- `woods:embed` and `woods:embed_incremental` now write `woods.json` for a pgvector or Qdrant index.
+  Before, they stored every vector but wrote no snapshot, so the packaged MCP server booted pattern-only.
+  It now boots in semantic mode with only `WOODS_PG_URL` or `WOODS_QDRANT_URL` set.
+  The vectors stay in the backend.
+  The promoted dump holds `woods.json` and, when metadata is in memory, `metadata.msgpack`.
+  Connection URLs, passwords and API keys are never written to it.
+  An incremental run that changed nothing writes no new dump, unless no current snapshot exists yet.
+- Template detection outside `ViewTemplateExtractor` now recognizes HAML and jbuilder as well as ERB. `CachingExtractor` scans `.haml` and `.jbuilder` views (and recognizes jbuilder `json.cache!` blocks), and incremental runs dispatch those views to it. `MailerExtractor` records `.haml` and `.jbuilder` mailer templates, and `ViewComponentExtractor` detects HAML, jbuilder, and Slim sidecars in the sidecar-directory form. The shared list lives in `Woods::Extractors::TemplateExtensions`, derived from `ViewTemplateExtractor::ENGINES`.
+- A Ruby `#` comment on its own line inside a multi-line ERB code tag is now blanked like a `<%#` comment, so a commented-out cache call or render there no longer counts as a call or an edge.
+- `woods:evaluate` no longer reports unit precision as token efficiency. Each retrieval source now carries the estimated `tokens` of the text rendered for it (the truncated text when a unit was cut to fit), `token_efficiency` is the share of the context's `tokens_used` spent on expected units, and the old number survives as the new `unit_precision` metric (`mean_unit_precision` in aggregates and thresholds). When sources carry no token figure the score falls back to unit precision, and the per-query and report-level `token_efficiency_basis` fields say which basis produced it. A lone expected unit that rendered 50 of 8,000 tokens used to score 1.0 and now scores 0.00625. A thresholds file (`EVAL_BASELINE_FILE`) that gates on `mean_token_efficiency` was calibrated against the old unit-count number and will now fail: move that threshold to `mean_unit_precision`, or re-baseline it against the rendered-token share.
+- Normalize `event_paths` entries such as `./lib`, `lib//events` and `.`, so an incremental run
+  re-runs events for the same roots a full extraction scans.
+- Keep method effects and action facts within their resolved source definitions,
+  including same-line methods, aliases, nested definitions and receiver-changing
+  blocks. Dynamic render targets retain source evidence, and splatted
+  `params.expect` arguments no longer interrupt extraction.
+- Refresh inherited mailer callback facts after parent or concern edits through
+  app-owned inheritance edges. Run a full extraction once after upgrading to
+  populate these edges in retained indexes.
+- Preserve protected-field SQL refusals for legal PostgreSQL relation aliases
+  while retaining unaliased ON/USING and MySQL STRAIGHT_JOIN column projections.
+- Factories declared with `parent:` or nested in another factory now model the parent's class, across files, and a leading `::` on `class:` is dropped, so `factory_for` edges point at the real model.
+  A nested factory also records its enclosing factory as `parent_factory`.
+- Factory options are read from the parsed `factory` call: options on continuation lines, hash-rocket options (`:parent => :page`), and `aliases` combined with other options are all honored, and a `factory` inside a string or comment is no longer a definition.
+  Factory units record `aliases`, and a parent named by alias links to the factory that owns the alias.
+- Controller filters now record where they were declared, and the before filters in a request flow report that line and file. `metadata[:filters]` entries gain `line` and `file` when the site can be known: a proc filter's own source location, or the first `before_action`, `around_action` or `after_action` declaration of that kind (including the `prepend_`/`append_` forms) naming the filter in the controller or an app-defined ancestor, in method resolution order. A filter no app source declares, such as one a gem adds, keeps no site rather than a guessed one.
+- Request flows now follow the action body Ruby dispatches, which `action_sources` records.
+  A prepended override was skipped for the controller's own definition of the same action.
+  A body that calls `super` continues, at each call, into the definition Ruby reaches from it.
+  The continuation keeps statement order and sits inside the branch or transaction that holds the call.
+  The controller extractor records that definition, one hop, as `super_source` in the action's `action_sources` entry.
+  It can be another prepended module, the controller's own body, or a base controller's.
+  Without that record, the flow stops at the call and shows it as an unresolved `dynamic_dispatch` of `super`.
+  Of two definitions of one action in one owner, the later one is read, as Ruby runs it, even on one line.
+  Of definitions in exclusive branches of one line, the one Ruby compiled is read.
+  `action_sources` records the column at which its `def` starts, as `column`.
+  An action whose recorded body no indexed unit holds shows only its filters, not a shadowed local body.
+  Precomputed flows (`precompute_flows`) and `trace_flow` change alike.
+- Request flows now include the calls in an `if`, `unless`, ternary or `case` predicate, emitted ahead of the conditional at its own level. `if @widget.save` is the side effect of a typical create action, and dropping it left an action's flow with only the conditional and its responses. Calls inside branches, blocks and transactions were already reported; calls nested in another call's arguments and `.new` remain excluded by design, with enqueues in arguments still reported.
+- Flows now follow rooted calls and no longer send a call on a top-level constant into an app class that shares its short name (#967). A rooted call such as `::Billing::Invoice.create!` was recorded with its leading `::` and then never resolved, so the step silently dropped out of the flow. A rooted name now matches its exact unit, from the graph or from disk, and never a unit of the same short name in another namespace. With `precompute_flows` on, a single-segment call target (`I18n.t`) that matches exactly one app unit by short name (`Lint::I18n`) while the booted app already defines a top-level constant of that name is now marked ambiguous, naming both candidates (`::I18n` and `Lint::I18n`), instead of expanding the app unit. The check reads `Object.const_defined?(name, false)` and never autoloads. The precompute publishes its verdicts in `flows/top_level_constants.json`, so `trace_flow` assembling a flow on demand without Rails reaches the same answer. Indexes without that file resolve as before. An incremental run that changes the verdicts (for example by adding `Lint::I18n`) reassembles every carried flow that calls a receiver whose verdict changed, so stored flows match a full run and an on-demand `trace_flow`. Some flows get shorter where a step becomes ambiguous. This is still a static approximation, not Ruby's lexical constant lookup.
+- Request flows no longer expand FactoryBot factories as callees. A lowercase receiver (`shipment.dispatch!`) used to resolve by name to the factory of the same name and appear as a `factory` step in controller flows. A flow callee now has to be a constant-shaped receiver (`Ledger`, `Billing::Ledger`), and a unit that exists only for the test suite (`factory`, `test_mapping`) is never a callee.
+- `trace_flow` expands an enqueued job by the `perform` it runs. A step such as `NotifyJob.perform_later(...)` was looked up by `perform_later`, which a job never defines, so the job step reported no operations. `perform_later`, `perform_async`, `perform_in`, and `perform_at` now all expand the job's `perform`.
+- A flow or callback operation for a call laid out over several lines now reports the line where the method is named (`Homepage` / `.fetch_banner(...)` reports the `.fetch_banner` line; an implicit `.()` call reports its dot), not the line the expression starts on. When the two differ the operation also carries `statement_line`, the line the call starts on. Operations on one line are unchanged.
+- Request flows and callback operations keep a call negated with `!` or `not`. `return self if new_record? || readonly? || !buffered_data_present?` used to drop `buffered_data_present?`, because the negation is a `!` call whose receiver was never walked.
+- Flow assembly now follows `Const.new.method` calls into the named unit. `PaymentProcessor.new.process(order)` and `Billing::Gateway.new.charge(order)` previously produced no service step, because the `.new` receiver did not match a constant. Flows from `woods:extract` with `precompute_flows` enabled, and `FlowAssembler` output generally, gain the steps for these services; flows for existing apps can therefore grow on the next extraction. The recorded operation target is unchanged.
+- Request flow operations now report the line in the file a reader opens, plus that file. Lines used to be counted in the unit's annotated `source_code` (route, filter and schema headers, inlined concern blocks), so an operation on line 37 of a controller could be reported as line 399. Extraction now records `metadata[:source_line_map]` for a unit whose annotated source moved its lines, and only for those units, so every other unit serializes byte-identically. Every flow operation gains a `file` key; an action defined in a concern reports the concern's file and lines, and the markdown flow shows `file:line` for an operation read from a file other than its step's.
+- An incremental run no longer rewrites every flow-bearing controller in its blast radius when nothing in the controller changed (#994). The unchanged check compared the published `metadata.flow_paths` against a fresh unit that never has it yet, so those controllers were written again with only `extracted_at` different, and `Re-extracted N affected units` counted them. With `precompute_flows` on and a published flow family, the check now leaves the annotation out. The flow refresh still takes each retained controller, and rewrites it, and counts it, only when its flow annotation really changes. With the gate off, or no published flow family, the annotation is compared as before.
+- A child process forked inside a running watch daemon, for example by a host callback during start-up catch-up,
+  no longer acts for the daemon.
+  The child unwound the same run, so it published status under its own pid, wrote `watch_pending.json` and, with
+  a claim lease, removed the daemon's claim; `woods:watch_status` then read the live daemon as stopped.
+  The status record, the pending paths and the claim now belong to the process that started the run.
+  In a child the daemon writes none of them and does not take the claim for its own.
+- A child forked during `woods:seed`'s incremental run no longer finishes the seed.
+  It used to promote the half-built `<output>.seed-<pid>` directory, fall back to a full extraction, or remove the
+  directory, and the parent's seed then failed.
+  The child now leaves the seed to the process that built it.
+- A model whose table is absent and that subclasses another model (such as a framework model the application never installed) no longer fails extraction with a logged error. Rails decides `descends_from_active_record?` from the table's inheritance column and raised; the extractor now answers from the class tree, extracts the model with `table_exists: false`, and no longer marks the models extractor's consumption unverified, which had kept source freshness from ever reaching `current`.
+- `woods_status` source freshness no longer recommends `fresh_capture` when the recorded source root is not a
+  directory where the server runs (an index extracted in a container and read on the host).
+  The state stays `unknown` and the reason stays `source_root_unavailable`.
+  The recommendation is the new `map_source_root`, and `root_advice` gives the remedy as text:
+  launch the server where the root exists, or set `WOODS_SOURCE_ROOT` to the path of the same checkout on this
+  machine.
+  The SessionStart hook prints the same advice.
+- A routed action a controller inherits from a gem controller (an app sessions controller that subclasses an authentication engine's and adds no `create` of its own) is no longer reported as `missing_action` in `unresolvable_routes`. The controller unit records such actions in `metadata.inherited_gem_actions` with the gem owner, and the graph node carries their names; the gem bodies are still not admitted as actions, chunks, or flows.
+- Runtime job discovery skips a class whose definition site does not
+  declare it, such as a worker built with `Class.new` and `const_set` by a
+  generator module. Such classes previously became `job` units carrying the
+  generator file's path and source.
+- Preserve accurate Git-enrichment coverage when incremental publication retains multi-source libraries from an older index. Count their existing contributor facts as retained, including an explicit zero when history is absent, and preserve unchanged retained facts if Git becomes unavailable. Pin each extraction's history walk, commit table, manifest branch/SHA and Git summary to one capture so a concurrent HEAD move cannot relabel earlier facts. A failed capture remains unavailable for that run; a subsequent run resolves Git again. Follow-up to #899.
+- Woods' git reads no longer take the checkout's index lock.
+  `woods_status`, extraction, worktree routing and seeding, and the build-identity check now run git with
+  `GIT_OPTIONAL_LOCKS=0`, so a `git status` that refreshes stat data no longer rewrites `.git/index` under `index.lock`.
+  A developer's `git checkout` could fail on that lock while a client polled `woods_status`.
+  Git before 2.15 ignores the variable, so there the reads behave as before.
+  `git diff` (the `woods:incremental` range) does not honour it and still refreshes the index.
+- On a git older than 2.31, which cannot run the history walk, extraction no longer fails each walk and reports
+  `history_read_failed` in the Rails log only. It skips the walks and prints one line on the terminal naming the
+  version found and the version needed, once per process (a resident watcher says it once), and the
+  `git_enrichment` summary records the reason `git_too_old`. A failing git walk now names git's first stderr line
+  in its warning.
+- `Woods::DependencyGraph#to_h` returns a snapshot that is the caller's alone. Edge hashes were already copies, but their `target` strings were the live graph's, and the nodes, reverse, file_map, type_index and stats sections were the memoised hash's own containers, so appending to a snapshot's edge target rewrote what `dependencies_of` answered and every later `to_h`. Every container and every string is now duplicated. No shipped caller mutated a snapshot, so published output is unchanged.
+- `DependencyGraph#unregister` now drops the graph's memoized serialization, PageRank, suffix index and
+  structural view, as `register`, `remove` and `annotate` already did; before, a caller that unregistered a unit
+  read `to_h`, `pagerank` and `structural_graph` as they were before the call. Every mutator now clears memos
+  through one private method, and a spec checks each mutator against a graph that never built them.
+- Record whole constant paths in GraphQL dependency edges. A reference such as `Resolvers::Ledger::Create.new` or `Types::Inputs::DraftWidget` was recorded by a single segment (`Create`, `Types::Inputs`) and matched no unit. References are now read as written, resolved lexically against loaded constants (innermost nesting outward, then the top level), and kept as written when nothing resolves. A bare `WidgetType` inside `module Types` now yields a `type_reference` edge to `Types::WidgetType`. graphql-ruby built-ins (`GraphQL::Types::ISO8601DateTime`), core and gem classes, value constants, and references in comments no longer produce edges. Run a full extraction to replace the affected edges.
+- The plugin edit hook queues refreshes again on jq 1.6 (Debian 12, Ubuntu 22.04). Its NUL check used
+  `contains("\u0000")`, which jq 1.6 answers `true` for every string, so every root and path was rejected and no
+  refresh was queued. The check now uses `index`, which answers correctly on jq 1.6 and 1.7.
+- The session-start hook no longer reports "source freshness is unknown" for a current index when the machine is busy. Its deadline timer was stopped with TERM, and a timer still holding the hook's inherited traps ran the hook's cleanup, deleting the status it had just recorded. The refresh hook had the same race and could release its run lock early. Both now stop the timer with KILL, which runs no trap.
+- Ignore multiline factory and model `subdomain:` attributes, transformed record hashes, and record-owned literal text when inferring test request hosts, while preserving encodings and nested executable URL/request options. Keep quoted, symbolic and empty literal options intact on Ruby 3.0. Direct `attributes_for` URL/request options respect plain-hash removal, selection and merge precedence for explicitly named symbolic fields; unresolved transformations retain possible literals without claiming a definite host. Copying converted keys into a plain hash preserves their uncertainty through later symbolic writes and removals. Reverse merges retain possible receiver keys when the fallback controls opaque key behavior; proven plain-hash selection, removal and same-key overwrites clear string and symbol hints independently, including grouped writes and nil removal through `compact`. Factory defaults, unnamed runtime options, variable values and arbitrary helper returns remain outside this heuristic. Refs #730.
+- `woods-mcp-http` validates a configured `WOODS_MCP_HTTP_TOKEN` before it hydrates the index and reports an unusable token as the one-line `ConfigurationError` operator message (exit 2) instead of a backtrace after several seconds of hydration.
+- The Index Server's background warm-up no longer stays `warming` forever when it dies of an exception outside `StandardError` and `ScriptError` (such as `NoMemoryError` or `SystemStackError`), or when its thread cannot be created (`ThreadError`). The warm-up now records `failed`, so waiting tool calls go on and `woods_status` reports `hydration` as `failed` with the error.
+- Impact reports no longer raise `callback_side_effect_change` or `filter_chain_change` for moved lines alone (#1085).
+  A callback operation's `line`, `statement_line` and `file` are left out of the comparison.
+  So are a filter's declaration `line` and `file`.
+  The risk evidence still shows them.
+- Impact ranges are cheaper on large applications, with byte-identical reports. On a generated application of about 10,300 units with 753 changed, a range's comparison went from about 8.5 s to 4.6 s and from 6.2M to 4.1M allocations.
+  - `RangeDiff` compares each unit's facets by value (`Woods::Impact::Value.same?`) instead of hashing the canonical JSON of every facet on both endpoints.
+  - A unit whose file differs between the endpoints only in its `extracted_at` is parsed once and shared, frozen (`Woods::Impact::Endpoint::SharedParse`). `IndexReader#each_unit` takes an optional `decode:` for this; every result is still validated.
+  - `Report.compare` takes `cache:`, a bounded `Woods::Impact::ReportCache` that keeps the comparison per resolved pair of payloads and parameters. `gen:N`, a SHA and `now` naming the same pair share it, and each report keeps its own selectors. A cached pair answers in about 40 ms.
+- A saved impact report whose writer died part-way (a `SIGKILL`, an OOM kill, a container restart) no longer wedges its report ID. A report is now written into a private staging directory under `explorer/impacts/` and renamed into place whole, so a crash leaves nothing at the report's path, and the next save of that report removes the dead writer's staging directory. A report directory an older version left without its `impact.json` is recognized and replaced too, instead of being refused as a conflicting report on every later save; a directory holding anything a writer does not make is still kept and refused.
+- `woods:impact`, `Woods::Impact::Report.compare` and `change_impact` now resolve a commit SHA that several retained generations recorded (incremental runs and the watch daemon extract again without a new commit). As `from` it names the commit's first capture, as `to` its last; only a prefix matching different commits is still ambiguous. Before, any SHA captured twice, including the current generation's own, could not be used at all.
+- `woods:validate` and `graph_analysis` (`unresolvable_routes`) no longer report a routed action Rails serves by implicit render as `missing_action` (#726). A non-partial view template named for the action, in any format or handler (`show.html.erb`, `index.haml`), owned by the controller or by a controller it inherits from, resolves the route. A controller that defines `action_missing` (now recorded as `metadata.action_missing: true` and on its graph node) resolves every routed action. The graph cannot tell whether a controller renders implicitly at all, so a template beside an `ActionController::API` controller still resolves its action.
+- Incremental extraction and `woods:refresh` refuse to build on a generation whose extraction-shaping configuration differs from this run's. A run that left out an initializer or loaded another environment used to publish a valid-looking generation without the facts that configuration produces (`reads_config` edges, `external_consumer` units, `exercises_route` edges). Each manifest now records `extraction_config`, one digest per setting in `Woods::Configuration::EXTRACTION_KEYS`; the refusal names the changed settings, never their values, and asks for a full `woods:extract`. A baseline written before this change warns and runs, and its next full extraction records the digests. The refusal is `Woods::ExtractionConfigChanged`, a `Woods::ExtractionError`. The watch daemon answers it with one full extraction in the same cycle instead of staying degraded until someone runs one by hand.
+- An incremental run with `precompute_flows` now reassembles every controller whose published flow steps into a unit defined by a changed file, even when the dependency graph holds no edge from the controller to that unit (for example a lib class instantiated inside an action). Such a controller used to be carried forward with its old step lines, so its flow document drifted from what a full extraction writes (#945). The controllers come from the previous generation's flow inverse (`flows/by_unit.json`), or from its flow documents when an older generation has no inverse; an unreadable inverse or document stops the run rather than carrying a flow it cannot check.
+- The incremental summary now names the blast radius beside the units written (`Re-extracted 450 affected units (blast radius: 7254 units).`), and the flow refresh line counts every published flow the run keeps (`N kept`) instead of only the re-extracted controllers it carried forward (#966). A bounded radius used to log 1 carried forward where the unbounded one logged hundreds, for identical output.
+- Incremental extraction and targeted refresh no longer publish from a baseline they cannot read. When
+  `generation.json` names a payload directory that is missing, or one that holds no `dependency_graph.json`, or
+  names no payload while the output root holds no `dependency_graph.json`, the run refuses with
+  `Woods::ExtractionError` before writing anything and names the directory. A graph held in memory by a reused
+  extractor no longer stands in for a published generation's missing graph file, including a baseline that
+  disappears while the run seeds it. Earlier writers started from an
+  empty or stale graph and published a generation without the units and edges the run did not touch. Run a full
+  `woods:extract` to rebuild the index; a full extraction now also recovers from an empty payload pointer, which
+  it used to copy into itself until a filesystem call failed.
+- An incremental run now re-extracts an unchanged unit whose reference resolves to a constant the run added,
+  removed or redefined.
+  Adding `Billing::ReconcileJob` used to leave an unchanged `Billing::Invoice` enqueueing the top-level
+  `ReconcileJob` until the next full extraction, because the graph before the run held no edge to the new job.
+  Jobs, services, mailers and model short names follow the same rule.
+  A model that runs the reference through an included concern or a parent class is re-extracted with it.
+  An edit inside a method body touches no constant and costs nothing extra.
+- `woods:incremental` no longer refuses to run after an extracted edit is reverted. The default change set was only `git diff HEAD~1`, which describes the last commit and the working tree, not what the index holds: a reverted file left the diff while the index still carried the edit, and every later run failed with `Woods::SourceReferences::RebuildRequired` until a full extraction. A new file git did not track yet was ignored with exit 0, and deleting one that had been indexed left its unit behind. The default now also adds every file whose bytes no longer match the digest the published index records for it, and every recorded file that is no longer on disk, and prints how many it added. `CHANGED_FILES` and CI ranges are used as given.
+- Incremental runs and targeted refreshes compare a re-extracted unit with the published one by what the extractor produced, leaving out the `dependents`, Git facts and source-reference edges the second pass adds. A unit with any dependent never matched before, so every Ruby change re-registered whole job and serializer families and published a generation. A Ruby change that alters no unit now ends as a no-op; a retained unit still has its dependents refreshed, and its Git facts rechecked when its own source changed.
+- Three incremental triggers now cover the runtime facts their families
+  publish, so an incremental run matches a full one. Adding or removing a
+  job file under `app/jobs`, `app/workers` or `app/sidekiq` re-runs
+  `scheduled_jobs`, whose `job_class_resolved` follows whether the named
+  class is loaded. A model file under a pack or engine
+  (`packs/billing/app/models/invoice.rb`) re-runs `database_tables` and its
+  consumers, as a model under `app/models` does, so table ownership follows
+  it. A root-level `node_modules/` directory is excluded from
+  `config.graphql_document_paths` like a nested one; `**/*.graphql` no longer
+  indexes installed packages' operation documents.
+- When the index directory does not exist, `woods-mcp` and `woods-mcp-start` now say that the process sees
+  nothing at that path, and that a server run inside a container needs the container path (for example
+  `/app/tmp/woods`) while a server on the host needs the host path, before the extract advice.
+- Library classes now carry their `:inheritance` edge (#965). A library is usually still a pending autoload during extraction, so the runtime lookup the edge relied on found nothing and no library unit got one. The parent is now read from the class's own declaration and resolved lexically against what the runtime defines or registers, without loading either class. A parent that overrides `self.name` no longer produces a dangling edge: the edge names its constant, for every unit type, controllers and mailers included. A library declared as `module A` then `class B::C` is now a reference target (#956). On a production app, 105 library units had a published parent and no edge, and 99 PORO edges pointed at no unit; `:structural` incremental runs and `dependents` answers could not reach those children.
+- Controller actions defined outside the controller class are now indexed: a routed action from an included concern, from a module prepended out of another controller's file, or from a base controller appears in `metadata[:actions]` and gets a request flow assembled from its defining body, with the controller's own before filters. Each action's owner, defining unit, file and line are recorded in `metadata[:action_sources]`, and a `:action_source` dependency edge to the defining unit makes an edit to that file re-extract the receiving controllers and rebuild their flows incrementally. Each controller also gains an `:inheritance` edge to an app-defined parent controller, so a routed action a base controller gains later reaches its subclasses; editing `ApplicationController` now re-extracts every controller and rebuilds their flows. **Behavior change:** an action is now admitted only when its method body is application source and its name is not a setter, so public methods a gem DSL defines on a controller (for example `expose(:widget)` readers and writers) are no longer actions and no longer get flows. A method counts as an action without a route only when the controller defines it in its own file; public helpers from mixins, base controllers, or an app DSL defining methods from another file count only when routed.
+- Update the CI-only MCP Inspector pin to 2.12.0 and refresh its Vite lock
+  resolution within Inspector's declared range. This resolves the currently
+  reported TypeScript SDK and Vite audit findings. The Inspector and its Node
+  dependencies are development tooling and are not shipped in the Ruby gem.
+- Refresh the CI-only MCP Inspector lock resolution of `undici` (8.12.3) and `fast-uri` (3.1.9) within their declared ranges, resolving the newly reported audit findings. These Node dependencies are development tooling and are not shipped in the Ruby gem.
+- `rails generate woods:install` writes `config/initializers/woods.rb` and nothing else, and needs railties only: the generator no longer loads Active Record at file load, so it runs in an application without it (#618). The legacy `woods_units`/`woods_edges`/`woods_embeddings` migration, which Woods 2's shipped paths never use, is written only with the new `--legacy-migration` option; without Active Record that option is refused before anything is written. The generated initializer no longer claims that installing the `tokenizers` gem gives exact token counts; counts are estimates unless a model-matched tokenizer is injected. The generator is now exercised for real in the suite (default, repeat, pretend and refusal runs on a railties-only bundle; the legacy migration under the Rails appraisal rows).
+- Stop turning an interpolated partial name (`render "rows/#{kind}"`,
+  `json.partial! "receipts/_#{order.kind}"`) into a render edge to a template
+  that cannot exist. ERB, HAML, and jbuilder templates list it in
+  `unresolved_partials` with kind `interpolation`, and drop it from
+  `partials_rendered`.
+- A test that sets an IP request host (`host! "127.0.0.1:3000"`) is read as a host without a subdomain, as Rails reads it. The host was split on its dots like a domain name, giving the subdomain `127.0`, which satisfied a wildcard subdomain constraint and could link the test to a subdomain-only route.
+- The Ollama and Qdrant clients and the MCP provider probe connect to a bracketed IPv6 literal host (`http://[::1]:11434`, `http://[fd00::5]:6333`) by its address. The brackets were handed to the socket layer as part of the hostname, so such a URL failed with a name-resolution error even though the Qdrant private-host check already read it correctly.
+- A small domain cluster with no edges to any other cluster no longer stops small-cluster merging. Other under-size clusters still merge into their most-connected neighbor, and the isolated one is left as it is.
+- A jbuilder `json.array!` or other `json.*` call whose arguments start on the line after an open parenthesis now keeps its `partial:` edge. Statements continue while a parenthesis is open, as well as after a trailing comma.
+- A class with job ancestry (`ActiveJob::Base`, `Sidekiq::Job`, or
+  `Sidekiq::Worker`) defined in an application file is exactly one unit, a
+  `job`, even when it is the primary class of an `app/models` file.
+  PoroExtractor defers to the shared `Woods::Extractors::JobAncestry`
+  predicate instead of emitting a duplicate `poro` unit, and the job unit
+  keeps its job metadata, `job_enqueue` edges, and resolved source
+  references.
+- Any unit whose source enqueues a job (`perform_later`, `perform_async`, `perform_in`, `perform_at`, or `.set(...)` before one) now records a `:job_enqueue` edge to that job, resolved through the lexical nesting at the call site, beside its existing `:code_reference` edge. Only job units recorded `:job_enqueue` before, so an enqueue written in a model or controller was indistinguishable from a plain mention of the job. `consolidate_dependencies` keeps a `:job_enqueue` edge beside the first edge to the same job.
+- A job whose queue comes from a block (`queue_as { ... }`) no longer publishes the block's
+  `#<Proc:0x... path:line>` text as its `queue` metadata.
+  That text held a process address and a host file path, so two full extractions of the same app differed.
+  The class-discovery path now applies the rule generated jobs already follow:
+  a queue stated as a string or symbol is kept by name, and a computed one is left out.
+- Job units now take part in the source-reference pass as callers, so a
+  job gains the same resolved `code_reference` edges to application classes
+  that a model, service, or PORO with the same source would have.
+- A comment or string that mentions `retry_on`, `discard_on` or a job callback no longer becomes job metadata. `NotifySubscribersJob`, whose comment says it "declares no retry_on or discard_on", published `retry_on: ["or"]`; job declarations and `callbacks` are now read from calls (or from the loaded class), never from text.
+- Job extraction admits classes by runtime ancestry as well as by source
+  markers: any class defined in the application whose ancestors include
+  `ActiveJob::Base`, `Sidekiq::Job`, or `Sidekiq::Worker`. Marker-less worker
+  leaves and iterable jobs without `def perform` become `job` units, so
+  `perform_async` call sites now resolve to them. Gem-defined jobs stay out.
+  Class-discovered jobs resolve their file under every job directory, and job
+  units record `metadata[:parent_class]`.
+- `create_join_table` is read with the table name Rails gives it. `create_join_table :catalog_categories, :catalog_products` was recorded as `catalog_categories_catalog_products`; Rails writes the prefix the two tables share once, `catalog_categories_products`. A `table_name:` option now overrides the derived name, so the migration's `tables_affected` and its `:migrates` edge point at the table that exists instead of listing it as unresolved.
+- Compact `lookup` ranks a unit's own matching methods ahead of the concerns inlined into it.
+  A concern block holds a whole module and so matched more query terms than any one method;
+  a few concerns could take the budget while the unit's matching action was omitted.
+- `lookup` says what to do when `budget` or `query` is passed without compact or outline evidence,
+  and the schema states that a full lookup refuses them.
+- A rake task unit's source names the line of the file that defines the task.
+  The unit still carries the whole rake file, because a task calls the helpers its file defines.
+- `woods-extract` binds its capture to the physical application root (`File.realpath`) and the booted child compares its own root the same way, so a symlink alias passed to `--root` now verifies the boot boundary instead of silently publishing `boot_verified: false`; incremental paths named through the alias still resolve. A handed-off capture the child cannot consume is now reported once on stderr by the binding that failed (root, output, operation, rules, parent process, nonce, snapshot), never by value.
+- `woods-extract incremental` keeps a symlinked source under its in-tree path instead of resolving it to the symlink target, so the source is dispatched like any other instead of being dropped or refused. A path named through an alias of the root still resolves under the physical root.
+- Lexical retrieval no longer keeps every new word a query contains.
+  The index stemmed query terms through the same memo it fills while tokenizing the corpus, so each term no unit holds
+  stayed in memory until the next generation was built, outside the token cache's budget.
+  A long-lived lexical server grew by up to about 145 KB per maximum-size query of new words.
+  The memo is now frozen once the index is built; query terms are stemmed without being kept, and matching is unchanged.
+- Job enqueue, service and mailer references now resolve through the lexical nesting at their call site, the way Ruby's constant lookup does: each enclosing class or module innermost first, then the innermost one's ancestors, then the top level. `PingJob.perform_in(...)` inside `class Shipment` used to record a `PingJob` edge that matched no unit when the job is `Shipment::PingJob`; it now targets `Shipment::PingJob`. A reference keeps its written name outside any class or module, after an explicit `::`, or when no candidate is a loaded constant. A job that enqueues itself by its bare name inside its namespace no longer gains a dangling self-edge.
+- An explicit `reload` in lexical mode no longer keeps the corpus it replaced.
+  The served retriever took only the new snapshot and kept the index, retriever and decoded units it had built itself,
+  so it held two corpora until the next generation was built.
+  A reload now installs the new build's whole state, and the next generation reuses the installed corpus.
+- Lexical `codebase_retrieve` ranks the unit that answers more of a question above units that repeat one rare word: terms are singularized (a question about "labels" reaches `set_label`), and a document's score is weighted by the share of the query's words it holds. In full evidence, one long top source no longer takes the whole budget and ends assembly: each source gets a fair share among the next four candidates, so a lexical answer keeps several sources.
+- Lexical document and snapshot reuse across generations is now tied to the lexical configuration key: after a change to the stemmer rules, stop words or tokenizer, a hard-linked unit is re-tokenized rather than served from the previous generation's tokens. After an explicit reload installs another snapshot, a generation that republishes the units of the last build is served that build's own snapshot, not the installed one.
+- Lexical retrieval's faster tokenizer again yields exactly the terms of the former whole-text splitting for text whose lower-case form is not all letters and digits. "İ" (U+0130) lower-cases to "i" and a combining dot, which ends a term, so "İstanbulRoute" is the terms "i", "stanbul" and "route" again rather than one term holding the dot. A spec checks the tokenizer term-for-term against the former definition.
+- A library module that a model includes is counted once by the manifest and the dependency graph, as a concern and not as a second library unit. A booted example now covers a full run and the removal of the include.
+- A module under `lib/` that a live model includes or extends is now published as one `concern` unit, not also as a `lib` unit under the same identifier. The concern wins, as it already does over the PORO sweep for modules under `app/models`. Incremental runs and `woods:refresh` move the unit between the two families as an include is added or dropped, so `woods:stats` and the dependency graph agree.
+- The native (`listen`) file watcher no longer starts after it has been stopped. A stop that arrived before or during startup used to leave a running listener with nothing left to stop it, and a stop that made `listen` refuse to start was reported as a failed backend, which sent the daemon to its polling fallback.
+- A locked writer (`woods:extract`, `woods:incremental`, `woods:refresh`, the gem map and the MCP `pipeline_extract`
+  run) no longer waits up to a second after its work ends. The lock heartbeat now wakes as soon as the block finishes
+  instead of sleeping out its current one-second tick; beat timing is unchanged.
+- A compact or outline `lookup` no longer sends every selected span twice.
+  The evidence text already names each span's kind, lexical owner, name and published lines, so the records in
+  `structuredContent.data.evidence.spans` now carry only `name`, `start_byte` and `end_byte`, plus `receiver` and
+  `physical_location` when present.
+  A 41-method outline drops from 15,928 to 8,851 characters sent.
+  Unit-level provenance and `codebase_retrieve` evidence records are unchanged.
+- `lookup` of `Owner#method` / `Owner.method` now answers the definition Ruby calls, read through the owner's
+  published superclass chain, and says so where the index cannot tell. A unit that inherits a superclass's
+  override of an inlined concern's method answered the concern's method; the parent's own definition is now the
+  answer, named in `inherited_from` (`member_of` stays the asked owner). Several inlined concerns defining one name
+  answered the later line, which for a model is the concern Ruby reaches last; a model's concerns are now ranked in
+  their published `included_modules` order, while a controller's, sorted by name, are listed as `candidates` with
+  a statement that Woods cannot tell which one Ruby calls. A concern a class prepends now outranks its own body,
+  and a `prepend` of a module whose source is not inlined adds a `caveats` entry, as does an inlined-concern answer
+  under an unpublished parent (an abstract `ApplicationRecord`) when no read unit's body is shown, by a Prism
+  walk, to include that concern, since the parent's own definition could then come first. A concern unit no
+  longer answers `Concern.x` for a definition in its own `class_methods do` block; the not-found answer says it
+  is a class method the concern gives to its includers. The `statement` now says how the answer was established
+  (own body, inherited, inlined, prepended).
+  A class nested in its own superclass's body, published as its own lexical range (a nested job or PORO), answered
+  the enclosing class's definition of the name; it now answers its own, and inherits only what it does not define.
+  A name a class body defines by a call rather than a `def` (`attr_reader`, `alias_method`, `delegate`,
+  `define_method`, ...) answered a superclass's `def` as inherited; that level's call is now the answer, under
+  `defined_by`. A call Woods does not know that carries the name (a base class's DSL) now gives an answer that
+  says Woods cannot tell which definition Ruby calls and lists `candidates`, the call first and then every
+  definition past it, instead of presenting the superclass's. Such a call with no other definition of the name on
+  that side leaves the member `not_found`, as before, and the message names the call.
+  An answer from such a call states the visibility Ruby gives it where Ruby fixes it (`delegate` public unless
+  `private: true`, an alias that of the method it copies), and no longer reads "a instance method" without one.
+  Common Rails calls are read by the side they define: associations, `attribute`, `alias_attribute` and
+  `store_accessor` define instance methods, ranked where Ruby ranks the modules they define into; `scope` a class
+  method; `class_attribute` both sides, as its options allow; and `serialize`, `has_secure_token`, `layout`,
+  `helper` and `rescue_from` define none of the names they carry.
+  A `delegate` or `alias_method` passed to `private` (`private delegate :x, to: :y`) is answered as private, as
+  Ruby makes it, not as public or as the aliased method's visibility.
+  An answer from `scope` now states its visibility (public, unless a later `private_class_method` names it), as the
+  other Rails calls' answers do, in the owner's own body and in a superclass.
+  A Rails call names only the methods it defines: an association, `attribute` or `alias_attribute` its first
+  argument (not `attribute`'s type), and `store_accessor` each key under its `prefix:` and `suffix:`.
+  `accepts_nested_attributes_for :items` after `has_many :items` no longer turns `Owner#items` into a cannot-tell
+  answer: it defines `items_attributes=` only. `composed_of` and `enum` (its value scopes and `value?`/`value!`)
+  are read as definers, and `delegate_missing_to`, `attr_readonly`, `normalizes`, `encrypts`, `default_scope`,
+  `queue_as`, `retry_on` and `discard_on` as calls that define none of the names they carry.
+  A `store_accessor` or `enum` option that is not a literal no longer hides the names the call may define: a
+  superclass method such as `lamp_glow` under `prefix: SOME_CONSTANT` is a cannot-tell answer, not a confident one.
+  A candidates answer no longer says "the definition above overrides" a farther definition.
+  A `delegate` whose prefix is not a literal no longer leaves a superclass's prefixed method as the confident
+  answer, and a plain-text lookup again says a method's file line is not mapped where it is not.
+  A parent named with a type by its `:inheritance` edge is no longer read from another type's unit published under
+  the same identifier: the chain stops there and says so, naming both types.
+- `Woods::MCP::LookupPages.merge_json_units` no longer changes the pages it merges.
+  It assigned the first page's nested objects into the result and merged later pages into them.
+- A `lookup` page is now at most its page limit, measured on the whole text sent.
+  JSON pages were sized by each part's own text, without the indentation they are printed at or the
+  escapes of a cut string, and text pages did not count their position lines, so a page could run well
+  past the limit.
+  Every part is now measured as it is printed beside the page's `lookup_page` object at its longest, and
+  a long string is cut by its escaped length.
+  A `max_chars` below 1,000 is refused by the tool's input schema.
+  A server limit below 1,000, or (in JSON) a page size at which a single list item does not fit, is
+  refused with `invalid_params` and `_meta.required_max_chars`: the smallest page size that serves this
+  unit in this format, so one retry at it succeeds.
+  Pages are cut differently than before, so an `answer_id` from an earlier version is refused as stale.
+- `lookup` refuses a `type` it cannot resolve with `invalid_params` and lists `accepted_types`, matching `search`, instead of answering `not_found` with a hint to search that sent agents in a circle; an untyped `lookup` of an identifier published under more than one type now names every type in `_meta.ambiguous_types`.
+- Mailer and ViewComponent `_path`/`_url` references no longer record a `via: :url_helper` edge to a route name that matches no unit. A helper naming a live route already targets the controller that route dispatches to (`via: :link_to`); a name with no live route now records no edge. The shared navigation scan also stops reading a keyword label (`base_url: host`) or a method the source defines (`def tracking_url`) as a route helper. A shorthand keyword with no value (`t('.notice', widgets_path:)`) passes the helper's result, so it still counts as a call.
+- The advice for an unreadable `generation.json` no longer says to restore it to the newest retained `payloads/gen-<n>`.
+  A writer moves its stage into place before it writes the marker, so a retained directory may never have published.
+  Once the marker's number has gone backward, a writer can also replace a directory an older marker names.
+  The writer refusal and the watcher now share one message.
+  Restore the marker only from a complete backup of the marker and the payload directory it names.
+  Otherwise keep the old output directory as it is, and extract and validate into a fresh one.
+  `docs/TROUBLESHOOTING.md` gives the marker's shape and the reason.
+- `woods-mcp-start` now hands over to `woods-mcp` under the Ruby that ran it (`RbConfig.ruby`, so a Ruby installed under a path with spaces also works) instead of through the `woods-mcp` shebang, which could pick another Ruby off `PATH` and fail with `cannot load such file -- active_support/inflector`. A launcher started from a source checkout with `ruby -I <checkout>/lib exe/woods-mcp-start …` now carries that `lib` forward through `RUBYLIB`, ahead of any other entries (including another checkout's `lib`), so the server no longer activates an installed Woods gem and fails with `Gem::ConflictError`. Launches through `bundle exec` and the packaged binstub were not affected.
+- MCP tool text in the Markdown, Claude and plain formats no longer prints Ruby `inspect` output.
+  A nested value in `lookup` metadata, a tool result with no renderer of its own, graph analysis stats
+  and a search's applied scope read `(key: value)` and `[a, b]` (`null` for a missing value inside them),
+  not `{"verb" => "GET"}` or `["a", "b"]`.
+  A whole-unit `lookup` lists each dependency and dependent as `key: value` pairs, not a Ruby Hash.
+  The plain format now separates them with `; `.
+  It prints no key for a value that says nothing (nil, `""`, `[]`, `{}`, or a list or object of only
+  those), at the top of its metadata or nested inside it, and no metadata heading when nothing is left.
+  `false` and `0` are still printed.
+- The self-map's method units now come from the method table, so they include the wrapped and conditional
+  definitions it reads.
+  `private def`, `protected def`, `private_class_method def self.x` and `memoize def` were missing.
+  So were the singleton copies of `module_function` methods (808 in Woods' own source).
+  A `def` inside parentheses (`flag ? (def a = 1) : (def a = 2)`) and methods defined by metaprogramming are
+  still not read.
+  Visibility now follows Ruby: `private :name` after the definition, `initialize` and `respond_to_missing?` are
+  private, and a `module_function`'s instance side is private.
+  A method call graph keeps calls on absolute constants (`::Parser::CurrentRuby.parse`), which it dropped.
+- `metadata.methods` lists definitions the method table skipped: those passed to any call (`memoize def total`,
+  `private memoize def total`),
+  in a `begin` body, under `if`, `unless`, `elsif`, `else` or a modifier, and in a block of the body.
+  An entry for a definition Ruby runs only on one path carries `candidate: "conditional"` or `candidate: "block"`.
+  Entries the table already held keep their keys and values,
+  unless a newly read later definition of the same name replaces one, as Ruby does.
+- The self-map publishes each alternative body of one method in one file (an `if`, `elsif` and `else` each
+  defining it) as its own unit, `Alt#pick [lib/alt.rb, occurrence 2]`, instead of writing them to one artifact
+  and listing the shared identifier twice, which the index reader refused.
+  The self-map writer now refuses two units that would share an artifact.
+- A member `lookup` no longer answers one of several definitions of a method that the source does not order,
+  such as the bodies of an `if` and its `else` or the branches of a `case`, as the method Ruby calls.
+  It lists them under `candidates` with a statement that Woods cannot tell which one Ruby calls,
+  unless a controller's `action_sources` names the one Ruby installed.
+  The method table now also reads definitions in the branches of a `case` as `candidate: "conditional"`.
+  Where Ruby may run none of those definitions and their body holds no plain `def` to fall back to, the next
+  definition (the superclass's, or a plain `def` behind a call Woods does not know) is named in a caveat as the
+  one Ruby then calls, not listed as overridden.
+  An earlier plain `def` that an `if` and its `else` both replace is listed as overridden, not as a candidate.
+- Action chunks now publish the method body Ruby dispatches: the per-file method map is keyed by `[name, line]` and selected through `source_location`, so a redefined action, two classes in one file sharing an action name, or a `class << self` def beside the instance method no longer publish the first `def` by that name. Flow documents index class methods (`def self.x`) and no longer fall back to the whole unit when the called method is not defined locally, which reported unrelated operations as the method's. An enqueue nested in another call's arguments (`Audit.record(NotifyJob.perform_later(...))`) now yields its `async` operation.
+- `metadata.methods` now publishes the kind and visibility Ruby reports for each definition.
+  `initialize`, `initialize_copy`, `initialize_dup`, `initialize_clone` and `respond_to_missing?` are private
+  instance methods even under a bare `public`.
+  `module_function :name` after the definition makes the named methods `module_function` entries, as the bare and
+  inline forms already did.
+  `private_class_method def self.x` records the method (it was missing), `public_class_method` is honored, and a
+  later `public :name` or `protected :name` on a module function splits it into an `instance` and a `singleton`
+  entry.
+  A `def` written inline after `private`, `protected`, `public`, `private_class_method` or `public_class_method` under
+  a bare `module_function` is now read as a module function, then changed by that call.
+  `private_class_method def x` there was an `instance` entry reading public and is now private on both sides, and
+  `private def x` keeps its public singleton copy.
+  Such an inline `def` passes its name to the call as Ruby does, so `private_class_method def a` beside an earlier
+  `def self.a` now marks `self.a` private instead of the new instance method, and `private def self.b` marks an
+  instance method `b`.
+  A `def self.x` inside `class << self` is left out instead of replacing the owner's own `self.x`: Ruby defines it
+  on the singleton class's singleton class.
+  The same holds for a `def` in a `class << self` nested in another `class << self` or in a `class_methods do` block.
+  A `def self.x` under a bare `module_function` is a `singleton` entry, not a `module_function` one: Ruby defines
+  no instance method for it.
+  The table now applies the body's statements in order: a later definition replaces the earlier one on the same
+  side, and `module_function :a` replaces an earlier `def self.a`, so no superseded definition is left beside the
+  live one for a member lookup to choose.
+  A spec evaluates each covered form and compares the table, visibility and definition line, with Ruby's own answer.
+  A `def self.x` inside `class_methods do` is left out too: it defines a method of the ClassMethods module, which an
+  includer never receives, and its entry sat beside the sibling `def x` as a second `singleton` entry.
+- Middleware arguments that are procs, and methods of anonymous middleware classes, are now labelled by a stable site (`woods-1.0.0/lib/woods/railtie.rb:12`, `config/application.rb:20`) instead of an absolute path (#968). The middleware unit no longer differs between machines or containers that install the same gems in different places, as callback and filter labels already did.
+- Concern `include`/`extend` edges and `metadata.included_modules`, and the `*Helper` includes of Phlex,
+  ViewComponent and mailer units, now come from real `include`/`extend` calls with constant arguments in the
+  Prism tree.
+  A comment such as "the include of this module" no longer produces a concern dependency named `of`, and a
+  string, heredoc, method name or `extend self` declares nothing.
+  Every constant of `include A, B` and of a multi-line argument list is now read, not only the first.
+  A concern's `metadata.included_modules` no longer lists a module the concern declares in its own body, such as
+  the `ClassMethods` a `self.included` hook extends the including class with, whether written `ClassMethods`,
+  `self::ClassMethods` or in full.
+  A module the concern brings in from elsewhere stays listed wherever the call is written.
+  The `*Helper` includes of Phlex, ViewComponent and mailer units count only calls without a receiver or on
+  `self`, outside a method body.
+  A constant's name comes from its parsed path, so a comment inside a multi-line `Depot::` + `Weighable` path no
+  longer ends up in the name.
+  A qualified declaration such as `module Outer::Trackable` inside `module Outer` is read as `Outer::Trackable`, so
+  its own `ClassMethods` stays out of `metadata.included_modules`.
+  `extend self::ClassMethods` in a concern's body or `def self.included` no longer records an `extend` edge to a
+  concern named `self`, and `include self::Helpers` there targets the concern's own `Helpers`.
+  Where `self` is the including class or cannot be told (`base.class_eval { }`, `included do`, any other block,
+  an instance method), a `self::` constant gives no edge and is not listed in `metadata.included_modules`.
+  A module found at runtime and written inside its namespace (`module Depot` around `module Trackable`) resolves
+  `self::` and its own nested modules against its full name, `Depot::Trackable`.
+  A source that already declares that full name is read as written, so a `Depot::Depot` concern's own
+  `ClassMethods` gives no edge.
+- A constant written straight in `include`, `extend` or `prepend` now publishes an `include` or `extend` dependency edge instead of a `code_reference` one, for every unit type the source-reference pass covers (#959). Models, controllers and concerns already emitted these edges for their runtime mixins; mailers, jobs, services, POROs, lib units and the other class-based types did not, so `incremental_blast_radius_depth = :structural` stopped one hop short of, for example, a subclass mailer whose base mailer includes a changed concern. An identical edge an extractor already records is not added twice. The source reference cache moves to format 9, so the first incremental run on an older index asks for one full `woods:extract`.
+- Model callbacks declared with `on:` now publish it as `conditions.on` (`after_commit :notify, on: :create` gives `["create"]`). The scope was lost: Rails encodes it as a generated lambda, which appeared as an opaque `"Proc"` under `conditions.if`. It is read from the lambda's captured local (`fire_on` for commit callbacks, `options[:on]` for validation callbacks) without calling it, and the generated lambda is no longer listed under `if`. Re-extract to refresh model units.
+- An incremental run that re-runs the table units also re-extracts a loaded
+  model whose table was created, dropped or re-qualified by that change, so
+  its `table` edge, columns and schema header match a full extraction without
+  re-running every model.
+- Extract three module shapes that produced no unit (#673). An `ActiveSupport::Concern` that no model includes becomes a `poro` module unit when it has a `ClassMethods` method or an `included` / `prepended` block, with `active_support_concern: true` and the `ClassMethods` names in `class_methods`. A singleton method wrapped by a prepended memoizer, or redefined in place by a helper in another file, still counts when the module body declares it with `def`. A constant-only module becomes a unit with its constants in `metadata[:constants]`. A namespace file whose governed constant is a module now also emits the classes nested in it that define a method. Namespace-only modules remain excluded.
+- Validator-to-validator edges keep the referenced validator's full
+  constant path (`Cart::ShippableValidator`) instead of only its last
+  segment, so they resolve to the namespaced validator unit.
+- A constant read through a unit's class credits the unit (LOS-126). `Kit::Button::VARIANTS`, `::CoreModel::UNSHIPPED` and `Library::Book::STATES` now resolve to `Kit::Button`, `CoreModel` and `Library::Book` in the constant-reference pass: the path is cut back while it names a value, the first class or module reached is the target, its `metadata.references` span covers the class path as written and carries no `method`. A class or module nested in a unit (`Kit::Button::Icon`) is its own constant and credits nothing but itself, so the regex model scan no longer links a model for `Library::Book::Chapter.new` when `Chapter` is a loaded class or module; a value or an unloaded name read through the model still does.
+- A flow now lists an enqueue anywhere in an expression a call evaluates as an async operation.
+  Keyword arguments, arrays, hashes, parentheses, splats, ternaries, `||` and interpolation all count.
+  An enqueue in a receiver chain counts too, as in `render json: { id: ReportJob.perform_later.job_id }`.
+  Before, only an enqueue passed directly as a positional argument, or nested in another call there, was listed.
+  An enqueue inside a lambda or proc argument, or a `defined?` operand, is still not listed: it does not run there.
+  Run a full extraction to refresh precomputed flows and callback `operations`.
+- A job class nested inside another class's file no longer inherits the enclosing class's edges. Its source, enqueue edges and data dependencies now come only from the lines of its own class body, so it no longer shows a job enqueuing itself or a data dependency written in the enclosing class's methods. The enclosing class keeps its own edges.
+- The `notion_sync` MCP tool no longer reports `synced: true` for a run that hit errors. The result now carries a `completeness` hash in the same shape as `search`: `status` (`complete`, `partial` or the new `failed`, which search never emits), `reason` (`exhausted`, `page_errors` or `nothing_synced`), `has_more` and `total_errors`, the error total before the listed `errors` are capped at ten. A non-complete run also sets `partial: true` and a `hint`. `synced` is false only when nothing synced. `Woods::Notion::Exporter#sync_all` also returns `error_count`.
+- Target the class an association resolves to. `has_many :links, class_name: "PlanLink"` on `Pricing::Model` recorded `PlanLink`, though Rails resolves it to `Pricing::PlanLink`. Edges and association metadata now use the reflection's own class, then a lexical lookup from the owner's namespace, then the written name. Run a full extraction to replace the affected edges.
+- `script/parallel-rspec` with `COVERAGE` set now clears the coverage directory it reports into, not always `coverage/` under the checkout, and fails when a process's result is missing from the merge instead of reporting a partial total.
+- A targeted refresh or an incremental run no longer leaves the index reading as `drifted` right after it adds a file
+  (#1124). `refresh` also re-runs every whole-app family whose rule matches a file of a named family that the
+  family has not recorded yet, so `refresh(:rake_tasks)` after a new rake file re-runs `test_mappings` and
+  `refresh(:factories)` after a new factory file re-runs `test_support`. When an
+  incremental run skips the table family because no schema input changed and table ownership is unchanged, it
+  records the new model-directory file in `whole:database_tables` without re-running the family. A later edit to
+  the file still reads as changed.
+- The `path` tool's evidence no longer depends on hop order. A path whose weakest class is `static` read
+  `at least static` whenever its first `static` hop came from a label two mechanisms share, even when a later
+  hop was exactly `static`; it now reads `static` and names that exact hop as `weakest_hop`. A path is
+  `at least` its class only when every hop of that class is.
+- A pattern-only Index Server boot (no embedding provider, no `woods.json`) now ends in a terminal `not_configured` bootstrap state with a reason in `woods_status`, instead of reporting `hydrating` forever; `WOODS_REQUIRE_INDEX=1` now also refuses a static source map, which previously bypassed the check.
+- A library class under a namespace nothing has loaded yet (a compact `module A::B` declaration in an autoloaded `lib/`, where Zeitwerk registers `A` as a pending autoload) is now a reference target. The constant lookup used to drop the pending-autoload evidence at the unloaded segment, so every reference to such a class was discarded: no source-reference span and no `code_reference` edge, and the class was missing from its callers' dependents and blast radius. On one field app that was 56% of lib units (#956). The library is matched only when it is a `lib` unit whose static declaration names it and whose file is where the namespace's absolute autoload path puts it (Zeitwerk's file-to-constant convention); a relative path, another file, another unit type or an identifier published twice still stays unresolved.
+- A pending library class whose parent is named relatively (`class Child < Base` inside `module Outer; module Scope`) now gets its inheritance edge to the class Ruby binds. When `Outer::Scope` included a module that also defines `Base`, the edge pointed at that module's `Base` instead of `Outer::Base`, so the structural blast radius followed the wrong parent and missed the real parent's descendants. Each enclosing scope's own constants are now checked first, innermost out, then the innermost scope's ancestors, then the top level, matching Ruby's lookup order. Nothing is loaded and no autoload or `const_missing` runs.
+- The packaged MCP server can serve a pgvector index on Active Record 8.0 and 8.1 again.
+  It opened its `WOODS_PG_URL` connection with `ConnectionPool#connection`, which Active Record 8.0 removed.
+  Boot then failed with a `NoMethodError` backtrace.
+  It now calls `lease_connection` where the pool has it (7.2 and later) and `connection` before 7.2.
+  That also ends the 7.2 deprecation warning.
+  A failure to open that connection, a missing `activerecord` or `pg` gem included, is now one `BootstrapError` line.
+  The URL and its password are left out of that line.
+  A pgvector store that cannot be opened at boot, such as a database that refuses the connection, gives the same.
+  Both exit with status 2 instead of a backtrace.
+- A pipeline cooldown entry whose timestamp cannot be parsed no longer disables the 5-minute cooldown. `PipelineGuard#allow?` now refuses that operation as corrupt state, the same way it refuses an unparseable state file, and `PipelineGuard#state_status` takes an optional operation and reports `:corrupt` for it; other operations are still judged by their own entries.
+- A `pipeline_extract` or `pipeline_embed` call whose start failed after its task record was written (for example, the cooldown record could not be saved) now marks that task `failed`. Before, the record stayed `working` for as long as the server process lived, so a client polling it never got an answer.
+- Validator extraction admits every class a file under `app/validators/` is
+  named for, so plain validator objects (an arg-less `validate`, `valid?`, or
+  delegated `errors`) become `validator` units with
+  `metadata[:validator_type] = :plain`. ActiveModel validators are unchanged.
+  Models that construct these validators now gain `validator` edges.
+- Require an application-defined constant for a polymorphic interface edge. `belongs_to :addressable, polymorphic: true` recorded a `polymorphic_interface` edge when a gem defined a constant named `Addressable`. The edge now needs a class or module the application itself defines; a gem-owned name produces no edge. The interface name stays in `metadata[:polymorphic_interfaces]`.
+- A model whose polymorphic `belongs_to` declares `inverse_of` (including the association `delegated_type` defines) is extracted again. Reading the association asked Active Record to compute the inverse, which it cannot do for a polymorphic association, and the error dropped the whole model with only a warning while the run reported success. The association now publishes the declared `inverse_of` name. An association that raises any error while its metadata entry is built is now skipped with a warning, where before only a `NameError` was; that rescue covers the association metadata, not every pass that reads associations.
+- Decide PORO and job ownership by one rule (#672). The PORO sweep, owner fallback, nested classes, and incremental family pruning now ask `ClassFamilies`, whose job family is `JobAncestry.admitted?`, the rule `JobExtractor` admits by. A class with job ancestry that the job family refuses, such as one generated with `Class.new` in a file that does not declare it, is no longer withheld from both.
+- Host source is now read as UTF-8 whatever the process encoding. A bare `File.read` tags bytes with `Encoding.default_external`. A Rails boot sets that from `config.encoding` (UTF-8 by default), so a booted extraction under `LC_ALL=C` already read source correctly. Code that reads without that boot, or a host whose `config.encoding` is not UTF-8, got US-ASCII or that encoding instead, and the first regex or Prism call on a multibyte byte raised, so the extractor skipped the file. Every extractor and the incremental re-add of a moved class now read host source as UTF-8, almost all through `Woods::SourceFile.read`. A Solid Queue `recurring.yml` with multibyte YAML is read the same way.
+- A source file holding bytes that are not valid UTF-8 now keeps its unit on every host, UTF-8 included. The bytes are replaced with U+FFFD; before, the first scan raised and the unit was dropped. Readers that refuse or report invalid UTF-8 by design keep doing so: the `lib/` extractor, route files and the test support catalog refuse it, config file outlines report it as a parse error, and an external consumer declaration file with invalid UTF-8 is a configuration error.
+- Keep promoted concern metadata and dependencies within their owning declarations, and preserve class-method names from `class_methods do` and `module ClassMethods`.
+- `Woods::PublishedIndex#unit(identifier, type:)` and `#units` now read unit bodies through the MCP reader's guarded typed path instead of a duplicate: a symlinked type directory or unit file, a unit body naming another identifier, or an indexed identifier whose unit file is missing, raises `IOError` instead of being served to (or silently dropped from) RuboCop cops and gate scripts. The `graphql`/`rails_source` family aliases keep their PublishedIndex meaning, and a `generation.json` that parses but names no valid generation now raises `CorruptPointerError`.
+- When the Puma launcher stops unexpectedly, Puma's log now says that maintenance is inactive until Puma restarts,
+  and that restarting Puma resumes it.
+  It no longer tells the developer to fix the launcher configuration, which sent them looking for a fault that was
+  usually not there (a killed launcher prints the same message); it points at any error the launcher printed instead.
+- A Pundit policy's nested `Scope` class now ends at its own `end`. The scanner counted only `class`, `module` and `do` as block openers, so the `end` of a multi-line `def resolve` closed the Scope early: predicate methods later in the Scope were listed as the policy's `authorization_actions`, and a `private` inside the Scope hid the policy's own actions declared after it. The Scope's extent now comes from the parsed source, and source that does not parse falls back to a line scan that counts every block opener and ignores keywords in comments and strings.
+- A rake task body now keeps a statement that shares a line with the block's `do`/`{` or `end`/`}` (`task backfill: :environment do ::Tenant.where(active: true).find_each(&:touch)` followed by `end`). The body used to be only the lines strictly between the two delimiters, so such a statement reached no dependency scan and the task carried no edge to the model, service or job it named; `source_lines` counted it as 0. The leading `::` was never the trigger (LOS-129).
+- Fix rake files that produced no unit. A file holding non-ASCII text was dropped whole when the process default encoding was not UTF-8; rake sources are now read as UTF-8. String task names (`task "name" => :environment`), parenthesized and braced signatures (`task(name: :environment)`), signatures split across lines, definitions joined with `;`, and a file starting with a byte order mark are now parsed.
+- A task spec that describes a rake namespace (`describe "ledger"`) now links to every `ledger:*` task and records `rake_namespace`, and one that describes a task links to that `rake_task` unit.
+  A task-shaped describe that names neither is kept as the description, with no edge to a unit that does not exist.
+- Fix a rake task reopened or enhanced in a second file, which left that file mapped to nothing in the dependency graph. Every file that defines or enhances a task now maps to its one unit, so the file counts as covered and a change to it reaches the task. `woods:validate` expects a node's `source_paths` in `file_map` rather than only its `file_path`.
+- Scale the publication source recheck's time budget with the work the capture recorded (50 ms per visited file plus one second per 4 MiB hashed, floor 10 s, ceiling 120 s). A loaded machine refused an otherwise correct extraction with `scan_time_budget` during final verification; the file and byte caps still bound the work, and reader scans keep their wall-clock budgets.
+- Boot and retrieval diagnostics now redact database connection details in every place they appear.
+  That covers the MCP servers' boot messages, `woods_status`, tool error responses, task records and their logs.
+  One helper, `Woods::DiagnosticRedaction`, applies the same rules at each of these sites.
+  The pgvector schema setup error no longer carries the database adapter's error as its cause.
+  Registered connection values are removed whole, overlapping ones included.
+  They and the other rules are matched against the original text, so a registered `password` cannot hide `password=x`.
+  A registered URL's password given as a query parameter, such as `?password=x`, is registered as well.
+  Unquoted values that hold punctuation, host names in PostgreSQL and MariaDB errors and invalid UTF-8 are covered.
+  Store, boot and reload errors with a redacted message no longer keep the error they translate as their cause.
+  A Qdrant URL that the parser rejects is left out of its error message.
+  Any other URL loses its whole credential run, through the last @ before its host.
+- Every unit published from configuration source now passes through the
+  same credential redaction. `scheduled_job` units built from a Ruby or
+  YAML schedule source (`config/initializers/sidekiq.rb`, `config/schedule.yml`)
+  and `concern` units built from a module declared in `config/initializers/`
+  published the file verbatim, so a Redis URL or an API key beside the
+  schedule or the module reached the index. A `redirect(...)` route now
+  redacts the userinfo of its target in `metadata.redirect_target` and in
+  the unit source. The Ruby guard also withholds a generated-looking literal
+  (a long run mixing letters and digits) assigned to any key the YAML
+  extractor treats as sensitive (`pepper`, `key_derivation_salt`,
+  `encryption.primary_key`, `*_webhook`), not only credential-named keys;
+  readable settings under those names (`key: '_session'`) are kept. YAML
+  mapping keys that read as generated tokens are published as `[REDACTED]`,
+  so a mapping keyed by secrets no longer lists them in `key_paths`.
+- A controller filter declared unconditionally twice in one file, for example `before_action :x` and later
+  `prepend_before_action :x, only: :show`, now records the later declaration's `line`, the one Rails keeps,
+  in `metadata[:filters]` and in request flows; when a declaration of that kind and name is conditional or
+  deferred (such as an inactive `if false` redeclaration), `file` and `line` are omitted instead of guessing.
+- The Redis session tracer store now writes each request in one MULTI/EXEC transaction: the append, the per-session trim, the TTL and the recency-index entry. They used to be separate commands, so a crash or dropped connection between them could leave a session list with no TTL, kept forever, or one the index never named, never evicted.
+- Service, mailer and job reference scanning is linear in the size of the source again. The scan read character offsets from each match, and a character offset into a UTF-8 string is counted from the string's start, so ordinary text took quadratic time: a 1.5 MB file spent about 20 seconds in dependency extraction. Positions are now byte offsets, and the references found are unchanged.
+- Remove the payload seeded for an incremental run or targeted refresh that is refused with a source-reference `RebuildRequired` (an older cache format or a changed `source_reference_callers`). The refused generation is never published, so the seed only occupied a hard-linked copy of the active payload until the next run replaced it. The active payload is never touched.
+- Woods excludes `regexp_parser` 2.13.2, so a fresh install no longer fails when an MCP server defines a tool.
+  That release made `Regexp::Syntax::Base.implements` private,
+  and `json_schemer`, which the `mcp` SDK requires, raises `NoMethodError` while loading.
+- A successful `reload` of the Index MCP server now clears the boot hydration failures of the stores it replaced.
+  A store that could not be read at boot used to keep `codebase_retrieve` refusing (`phase: 'boot'`) until a restart.
+  `woods_status` kept reporting `bootstrap.status: degraded` after a reload had swapped in readable stores.
+  A failure of a store the reload did not replace stays recorded, and the status now names it.
+  A degradation from an unreachable provider is left as it is.
+- Git `change_frequency` no longer reads a file renamed inside the 365-day window as `:new` when its content is
+  older than the window.
+  A creating commit that also deletes a path is read again with git's rename detection (one extra `git log`
+  over only those commits), and a rename is followed back to the commit that created its source.
+  The source is looked up only in the history that reaches the rename's first parent, and a file a merge brings
+  in is followed into the merge's other parents.
+  A file created inside the window and renamed later stays `:new`.
+- `codebase_retrieve` now reports a blank (whitespace-only) or oversized query as a typed `unsupported_argument` error naming the `query` argument, the same way it reports an invalid scope, instead of failing with a generic internal tool error.
+- A reused `Woods::Extractor` instance no longer leaks one run's state into the next. A full extraction no longer keeps the previous run's results, so an extractor the configuration had since disabled, such as `rails_source` after turning off `include_framework_sources`, no longer has its earlier units written. An incremental or refresh run no longer sees the previous full run's in-memory results, which could make `SUMMARY.md` report stale totals.
+- A reused Extractor no longer keeps the previous run's answer to "is this directory a symlink". A directory that became a symlink between runs now resolves to both spellings of its paths, as a fresh instance does.
+- Strip the leading `::` from recorded constant targets. `has_many :versions, class_name: "::Depot::CrateVersion"`, a factory `class: "::Depot::Crate"`, a `serializer: ::Depot::LabelSerializer` option, `include ::Depot::Weighable` in a concern, and `"::Depot::Crate".constantize` now target the unit's own identifier (`Depot::CrateVersion`) in edges and metadata. A concern written `extend ::ActiveSupport::Concern` no longer records an edge to `::ActiveSupport::Concern`. Run a full extraction to replace the affected edges.
+- A route file with an invalid UTF-8 byte (a stray Latin-1 byte in a comment) no longer fails the routes extractor. The read refused the file with `ExtractionError`, which dropped its `route_file` unit and marked routes as failed, so every incremental routes re-run aborted publication. The file is now read like other host source: the bad byte is replaced with U+FFFD and the unit is kept.
+- A literal path in a feature, system or request test is matched the way Rails routes it: among the routes it fits, in route order, using the subdomain the file names (`host!`, `Capybara.app_host`, a `subdomain:` option, or a helper from `config.test_subdomain_helpers`). When the subdomain is unknown, one static route wins over `/:param` and `*glob` routes; anything still undecided is recorded as `routes_ambiguous` with no edge.
+  Paths inside `redirect_to`, `have_current_path`, `assert_redirected_to` and `assert_current_path` are recorded as `routes_asserted`, not as exercised.
+- `RouteExtractor` now emits a unit for every route that dispatches to no controller action, instead of dropping it: mounts, `redirect(...)` routes, and Rack endpoints. Each carries `metadata.kind` (`mount`, `redirect`, `rack_endpoint`) and what it points at (`metadata.app`; `redirect_target`, which is `"dynamic"` for a block, and `redirect_status` for redirects). The kind is appended to the identifier (`"ANY /cable (mount)"`, `"GET / [subdomain=www] (redirect)"`), so controller-route identifiers and units are unchanged. These units emit no `route_dispatch` edge; an engine mount links to its `engine` unit with `via: :mount`. A controller route whose action is a dynamic path segment (`get 'pages/:action', controller: 'pages'`) is skipped: Rails defaults its action to `index`, and the route was emitted as that action with a false `route_dispatch` edge.
+- `lookup` no longer shows an empty `routes_without_action` for a controller whose every route has an action.
+  A key the unit file itself carries is dropped when the generation flags nothing, a blank action name in
+  the graph analysis is not listed, and the Markdown, Claude and plain formats skip an empty metadata object as
+  they skip an empty list.
+- Avoid Ruby's Fiddle warning when a Ruby 3.4 or later bundle omits the optional gem.
+  Woods uses the existing payload flush fallbacks when Fiddle is unavailable.
+- Count Capybara `scenario` blocks in a test mapping's `test_count`.
+- The table of dispatch-rule scopes a process keeps between extraction runs was keyed on two configuration values, while the named matchers also read the documentation, config-file, GraphQL document, JavaScript, test-support, external-consumers and Rake task paths when they match. Changing one of those in the same process (a watch daemon, a long session) could leave a newly covered file classified by the old configuration and skipped. The table is now keyed on the whole extraction-shaping configuration fingerprint, so any such change starts a new table.
+- A model unit's `scopes` no longer lists a nested model's scopes, and verifies only names the live class answers.
+  It listed every `scope` call in the file, including those under `if false` or inside a method body.
+  A declaration span (`kind: scope`) on any of them was published as `verified`.
+  Each `scopes` entry now carries `confidence`.
+  It is `verified` when the call is inside the model's own class declaration and the live class answers the name.
+  The live class must answer it as an Active Record scope of its own, not as a class method or an enum scope.
+  A name is an enum's scope only when that enum's whole `V` and `not_V` family answers as scopes.
+  The method-friendly aliases Rails 6.1 and later define (`in_progress` for `in-progress`) form a family too.
+  An explicit scope named for a value of an enum with `scopes: false` is therefore `verified`.
+  Every other entry stays, `static`, and its declaration span is `static` too.
+  A nested model's scopes appear on the nested model's unit.
+  The live check cannot tell which call defined a name.
+  So a dead declaration reads `verified` when a concern defines a live scope of the same name.
+- Reuse generation-owned key-only lexical postings in scoped retrieval while preserving subset scores and ordering, avoiding scoring unrelated units for selective or absent terms without retaining their document payload in detached views.
+- `search` ranks identifier matches by match quality: the exact identifier, then an exact short name (the last `::` segment, a table's name after `table:`, a path segment, a route's path rather than its HTTP verb), then prefixes, then other matches, shorter names first. The order no longer depends on type directory or summary order, so it is stable across generations of the same source, and a broad query no longer pushes the exact name or its table off the page. `IndexReader#search` takes `max_scan:` for one call, so an in-process caller can size the deep-field budget to the index, and a deep search reports `scan: { scanned_units:, candidate_units: }`. The MCP tool keeps `WOODS_SEARCH_MAX_SCAN`.
+- Deep-field `search` (`fields: ["source_code"]` or `["metadata"]`) no longer stops after a fixed 500 unit files. By default it reads every candidate unit in the requested types, so a mid-size index is searched completely, and stops early only past 256 MiB of unit JSON or 10 seconds. Before, a search over a ~11k-unit index read about 4% of it and answered 0 results that agents took as absence. `WOODS_SEARCH_MAX_SCAN` still overrides, now as an exact unit count that replaces both caps. A stopped scan's JSON `scan` reports `scanned_units`, `candidate_units`, `total_units`, `scanned_bytes`, the `budget` and `limit_hit`; its hint names how much was read and `WOODS_SEARCH_MAX_SCAN`, and says plainly that zero results is not evidence of absence. Completeness stays `partial`/`scan_budget`.
+- `search` no longer reports `result_limit` as its stop reason when it also skipped an unreadable or corrupt unit. The completeness block now keeps `unreadable_or_corrupt_source` and its repair hint, and still sets `has_more` when a match beyond the page was found.
+- A model on a second database now gets its own table's indexes and foreign keys in its schema header comment.
+  The header read them through `ActiveRecord::Base.connection`.
+  A `connects_to` model therefore showed the default database's table of the same name, or no sections at all.
+  The header and `metadata[:foreign_keys]` now come from one foreign key read, so they cannot disagree.
+  The model extractor's index and foreign key reads now go through `model.connection_pool.with_connection`.
+  `model.connection` kept the connection leased to the worker thread for the thread's life.
+  With concurrent extraction and a one-connection pool, the tables worker then timed out.
+  That run published a generation without the second database's tables.
+  Before Rails 7.2, Active Record's own schema reads still lease the connection that way.
+  A header section whose read fails now prints `Indexes: unknown (could not be read)` or the same for foreign keys.
+  Before, a failed read looked like a table with no indexes.
+  A table that truly has no indexes or foreign keys still prints no section.
+- `rake woods:seed` seeds again instead of always running a full extraction.
+  The task holds the target index's writer lock, and the seed's incremental run in `<output>.seed-<pid>` was
+  refused for writing a directory that lock does not cover, so every seed fell back and the task still exited 0.
+  The staging run now publishes under its own directory's writer lock.
+  If that run no longer owns the lock when it finishes, the seed fails with the lock error instead of falling back.
+  A fallback prints `Not seeded, ran a full extraction instead: <reason>`, with no absolute host path in the reason.
+- Class-discovered serializers whose source cannot be resolved get a nil
+  `file_path` instead of a fabricated `app/serializers/` path, so an
+  incremental run no longer prunes a unit a full extraction still emits.
+- A full run now builds `skipped_files.json` from the same path set an incremental run uses, the dependency graph's registered paths. A secondary file of a multi-file library unit is no longer listed as skipped by a full run while an incremental run omits it.
+- An incremental run re-extracts view components when a Slim sidecar template changes. Sidecar detection already recorded a `.slim` template in `sidecar_template`, but the incremental trigger recognised only the engines Woods scans, so adding, moving, or deleting a Slim sidecar left that field stale until the next full extraction.
+- Capture temporal snapshot identities using each extracted unit's type, preserving
+  distinct GraphQL and framework/gem-source types within an extractor family.
+  Retained historical snapshots keep their recorded types; comparisons across the
+  correction can report the old identity deleted and the corrected identity added.
+- Preserve concurrent Solid Cache session records while another writer is completing its first admission, initialize session activity before publishing TTL-enabled admissions, and prevent pre-clear admissions from retiring newer sessions.
+- A full extraction on an unchanged tree no longer aborts with `Source-reference input was not captured` when the machine is under load. The source capture that runs before boot gave up after a fixed 10 seconds and kept only the files it had hashed by then. The walk visits `app/` before `lib/`, so a slow capture on a large application dropped late `lib/` files, and the source-reference pass then refused the run. The capture now gets the same 120-second ceiling as the publication recheck, in both the `woods-extract` launcher and an in-process `woods:extract`. The file and byte caps still bound its work. A capture that genuinely stalls past the ceiling still refuses publication, and an input that changes or vanishes during the run is still refused. When the capture is incomplete, the refusal now names why, for example `scan_time_budget (120.0-second cap)`, instead of reading like a race on one file.
+- An invalid byte in a source file no longer disables the source line map for the whole unit. The byte now affects only its own line, and the rest of the unit keeps real file line numbers.
+- A fixture class under `spec/lib/` whose file name ends in `_test.rb` is indexed as a `test_support` unit of kind `class`; only `spec/**/*_spec.rb` and `test/**/*_test.rb` are test files.
+- A controller or mailer filter whose `only` scope a `skip_before_action ..., except:` narrowed now publishes the
+  actions both scopes name in `metadata[:filters]` `only` (an empty list when they share none), instead of every
+  action either names. Request flows read that list, so they no longer show the filter on actions Rails skips it
+  for. Run a full extraction to refresh retained indexes.
+- AASM and state_machines events are no longer merged or dropped. Event blocks were found by matching keywords on each line, so a `do` in a comment or a string, a method named `class` (`object.class`) or a `:begin` symbol opened a block that nothing closed, and the next event's transitions were folded into it; an `end` with trailing content (`end # pay`) did not close the event. Events and their transitions are now read from the parsed source, so block boundaries come from the parser, and a transition's `from`, `to` and `guard` come from its arguments: a `guard:` in a comment or string inside the transition's block is no longer taken as its guard. `self.transitions` is read like `transitions`. AASM events are read only inside `aasm` definitions, a `do ... end` block, a forwarded `proc { }` or `Proc.new { }` literal, or a forwarded lambda literal that accepts the one argument AASM's `instance_eval` passes (`->(*) { }`, `->(dsl) { }`), and only from the calls the definition runs as it is read, receivers and arguments included (`event(:pay) { ... }.tap {}`), and blocks Ruby runs once at once (`tap`, `then`, `yield_self`, and `instance_eval` or `instance_exec` on the definition itself). A lambda the definition does not run (assigned to a variable, forwarded to a callback, or passed as a callback option such as `after: -> { }`), a `rescue` clause, a loop body and a `defined?` operand declare nothing: an `event` or `transitions` call in a callback block (`after_all_events { ... }`, an event's `after { ... }`), a `define_method` block or a method body is not a declaration. An AASM model whose source does not parse still uses the line scanner, which now ignores comments and strings and keeps an event open at end of file with the transitions read so far.
+- `woods_status` now answers a bounded, degraded report when `generation.json` is malformed or has an invalid shape, instead of the generic corrupt-artifact refusal. The report sets `ready: false`, `index.state: unusable_publication` and an `index.diagnostic` that points at `woods:validate`. No payload is guessed, and every other tool keeps refusing an unusable publication.
+- The first `woods_status` no longer waits on the RubyGems update probe. A missing or expired cache entry is answered at once from the last cached result and the probe runs once in a bounded background thread. `server.update` carries `pending: true` until the probe lands, then the usual `checked` and `latest_version`. No new network requests are made, and `WOODS_NO_UPDATE_CHECK=1` still disables the probe.
+- Both stdio MCP servers now run the SDK transport through `Woods::MCP::StdioTransport`, which answers a frame that is not valid UTF-8, or whose JSON escapes decode to invalid UTF-8, with the JSON-RPC parse error (-32700) and keeps serving; previously one such frame ended the process with status 1. Frames are refused, never rewritten.
+- A string `describe` or `feature` title is read to the quote that opened it. The subject stopped at the first quote of either kind, so `describe "Account's settings page"` became the subject `Account`, a constant path that minted a phantom `:test_coverage` edge. An apostrophe in a double-quoted title, or a double quote in a single-quoted one, now stays in the description.
+- An incremental run with a bounded blast radius (`incremental_blast_radius_depth` of `:structural` or an Integer) now reassembles the flow of every previously published controller inside the flow assembly radius, whether or not the bounded radius re-extracted it. Before, a controller a few code references from the change kept the flow document it had, though a full run would rebuild it (#961). The unbounded default already re-extracted those controllers, so its flows are unchanged.
+- A pipeline task that finished just before its server process exited is no longer reported as `failed` by a reader that had read it while it was still `working`. The reader now re-reads the record under the task's own lock and leaves it alone unless it is still `working` for the same dead producer.
+- A test file that calls `host!` no longer reads translation keys, event names or other dotted strings as hosts, and a `subdomain:` attribute given to a factory or model call is no longer read as a request host. Only strings ending in a host-like last label (`.test`, `.com`, `.localhost` and similar) count as hosts read from data, so fewer spurious `exercises_route` edges are added.
+- Map feature specs without phantom coverage edges (#677). A string describe that is not a constant path (`RSpec.describe 'Widget checkout'`) no longer becomes `subject_class` or a `:test_coverage` edge to a model that does not exist; it is stored as `metadata[:description]`. A task-name describe (`'ledger:rebuild_balances'`) under `spec/tasks/`, `spec/lib/tasks/`, or `test/lib/tasks/` still names its rake task. Capybara `feature` / `RSpec.feature` blocks are read as example groups; a quoted feature title is always a description. Specs under `spec/features/`, or outside every typed directory with a `feature` block or `type: :feature`, get `test_type: :feature` instead of `:unit`; `type: :system` there gives `:system`. Constant-form describes produce the same output as before.
+- Treat a `through` association whose source is polymorphic as an interface. `has_one :referrer, through: :account_referral, source: :referrer` over a polymorphic `belongs_to :referrer` recorded a `has_one` edge to `Referrer`, which names no single class. It now follows the polymorphic `belongs_to` rule: the name joins `metadata[:polymorphic_interfaces]`, and an edge is emitted only when the application defines a constant of that name. A `source_type:` option names one concrete class, so `has_many :tagged_posts, through: :taggings, source: :taggable, source_type: 'Post'` keeps its `has_many` edge to `Post`.
+- State machine `transition_callbacks` now describe the method body Ruby runs, as model callbacks do.
+  The method was found by name in the model file, so a method defined twice reported the discarded definition.
+  A same-named method in a class earlier in the file could be read in place of the machine's.
+  A prepended module was not read at all, so its override reported the class's own body.
+  The loaded class's `source_location` now picks the definition, and a `super` in it continues into the next body.
+  A prepended `app/models` concern now joins the analysis source.
+  Same-name definitions on one line are told apart as model callbacks' are.
+  A body outside the model file and its concerns gives `unanalysed: not defined in the model or its concerns`.
+  A class that is not loaded gives the new reason `class not loaded`.
+- `dependents` and `dependencies` now say when the identifier is not in the index. The text renderers (markdown, plain, claude) dropped the not-found message, so a misnamed unit returned a bare heading that read as "nothing depends on this". The structured payload was already correct (`found: false`) and is unchanged apart from the new `suggestions` list.
+- `dependencies` and `dependents` text output no longer prints a row under a sibling it has no edge to (#1041).
+  This applies to the Markdown, plain and Claude formats.
+  Each row now sits under a listed row one depth shallower whose `deps` name it.
+  A row whose parent is not listed (filtered out, or on another page) is printed at the top level with its depth.
+  JSON output, row order in the payload, depths and counts are unchanged.
+- Test-mapping and controller dependency edges no longer name typed units that do not exist (woods#809). A Minitest integration or system test class names a scenario (`FollowPagesTest`), so it becomes the unit's `description` and links no `test_coverage` target, unless its suffix names a unit type (`UsersControllerTest`). A helper subject (`SessionsHelper`) is linked as the `poro` the PORO extractor publishes, not a `model`. A controller's template render (`render "static_pages/home"`) no longer publishes a `view` edge: no unit has that type, and which `view_template` the spelling reaches depends on the files present, which a controller re-extraction does not track. `metadata.action_facts` keeps each render as written.
+- Embedding dump retention (`dump_retention_count`) now counts only dumps that were promoted to `dumps/latest`. A dump left behind by a run that failed or was killed before promotion used to take a place in the window, so a few leftovers could delete promoted dumps early. Each promoted dump now carries a `.promoted` marker; a dump without one is kept out of the count and removed only after it has sat untouched for 24 hours, so a writer still dumping in another process never loses its directory. Dumps written by an earlier Woods (the unmarked ones older than the first marked dump) are marked once, the first time retention runs, and `dumps/.promoted_markers_migrated` records that this happened. The list of dumps to mark is written first (`dumps/.promoted_markers_migrating`), so a migration that fails or is interrupted partway resumes with the same dumps. While any of them is less than 24 hours old the migration waits and nothing is pruned, since a fresh unmarked dump may be another writer's still being written.
+- Say when a full extraction could not read the database schema, instead of publishing models without columns (or
+  no models at all) as if that were the application. This happened in a fresh worktree or a new clone before
+  `bin/rails db:prepare`, or with the database server down. The manifest records `schema_readability` per
+  database (`readable`, `unreachable`, `empty`); models Rails itself defines are not counted. `woods:extract`
+  prints a warning naming each database and the fix, and `woods:validate` lists it. Incremental readiness
+  reports `needs full extraction` for such an index, and an incremental run or refresh that would rewrite
+  models or table units while the live database cannot be read refuses instead of emptying them.
+- An incremental run now resolves a controller's `unresolved_renders` entry when the component it names is created outside the component directories. Any Ruby edit re-extracts the controllers that still hold an unresolved render, and only those, so the result matches a full run without re-running every controller.
+- `woods_status` no longer names a latest version it never checked. With `WOODS_NO_UPDATE_CHECK=1`, or when the registry probe fails, `server.update.latest_version` is null and the new `checked` field is false; it used to repeat the installed version.
+- A controller route drawn `via: :all` (`match '/404', to: 'errors#not_found', via: :all`) is now recorded as `ANY /404` with `http_method: "ANY"`, the convention mounts and Rack endpoints already use, instead of `GET /404`. Its source line reads `match '/404', to: 'errors#not_found', via: :all`. Test mappings exercise such a route with every verb (`post "/404"` and `get not_found_path` both resolve to `ANY /404`). Readers that keyed on `GET /404` for an any-verb route find it under `ANY /404` in the next generation (LOS-125).
+- A view component's sidecar template now appears in the dependency graph's `file_map` and in the component's `source_paths`, so blast-radius and change-impact tools see a template edit as a change to the component. The component keeps its Ruby file as its primary path. Editing or deleting the template refreshes the component and leaves it published.
+- A view component now reads every sidecar template for its `render` edges: variants such as `card_component.html+phone.erb`, and any template file in the sidecar directory, not only `<name>.<ext>` and `<name>/<name>.<ext>`.
+- The reload policy now classifies `Rakefile`, `config.ru` and root gemspecs as restart triggers, and the watch daemon restarts for any Ruby under `config/` its own process loaded at boot (a helper required from the Rakefile or `config/application.rb`), with the boot snapshot fingerprinting those helpers so a supervisor restart reconciles the change once; previously such a change was captured for freshness but the resident daemon kept serving the values the file no longer set. The reload-policy change refreshes the freshness rules fingerprint: run one full extraction after upgrading to re-establish the baseline.
+- A managed watcher stopped in the middle of an extraction no longer leaves its extraction lock or its claim behind.
+  It could not finish its shutdown inside the launcher's 10 s shutdown timeout, so its guardian killed it before it
+  released `extraction.lock` and `watch_claim.json`. A replacement container then parked with
+  `owner_on_other_host` until a manual `woods-watch --recover-claim`, and once the claim was cleared its watcher
+  still reported `contended` for the lock's 600 s stale window, because a lock from another host is judged by age
+  alone. The launcher now retires both, lock first, so a successor that finds no claim is not then held by the dead
+  watcher's lock; each step runs even when the other fails. It retires `extraction.lock` through the lock's own
+  guarded capture-then-check (new `PipelineLock#retire_gone_holder`), only when the lock records this host and the
+  pid that attempt reported, that pid is gone and its process group is gone; a lock a successor wrote meanwhile is
+  put back, and a lock naming another host or pid stays however old. It retires the claim under the claim
+  coordination lock, only when the version 2 claim was recorded on this host by that pid, that watcher's process
+  group is gone (on Linux, unreaped zombies count as gone), the lease lock is free and the claim names it, and the
+  claim did not change before the removal. Any other claim, including one from another host, stays where it is,
+  and neither the claim sidecars nor the lock's guard file are touched. `docs/WATCH_DAEMON.md` now states the stop
+  budget (13.5 s for the launcher, 17 s for Puma's stop hook) and the outer stop grace a container supervisor needs;
+  Compose's default 10 s is shorter.
+- A managed watcher whose index is bind-mounted into a container can now be recovered after that container is
+  removed without a clean stop. Claims bound ownership to the lease file's device and inode as the writing process
+  saw them. On a bind mount those numbers are not stable across mount sessions or between a container and the
+  host, so `woods-watch --recover-claim` from a later session refused with `owner lease inode changed`.
+  New claims record `lease_version: 2` and a random `lease_id` written inside the lease file; recovery and
+  same-host takeover compare it through the descriptor that holds the lock, so a deleted and recreated lease is
+  still refused. A version 1 claim is recovered with its exact token and a free lease, whatever device and inode
+  it recorded. A launcher parked behind another host's claim now reports `owner_on_other_host` and prints the
+  owner host, pid and the exact recovery command, and every recovery refusal names its next step. No message
+  prints the token; refusals that need manual recovery name the "Manual claim recovery"
+  section of `docs/WATCH_DAEMON.md`. A replacement container still never takes over another host's claim on its own.
+- The watch daemon now builds a first index for a small application.
+  With no generation published, startup ran an incremental extraction unless more than 50 actionable files changed.
+  The extractor refuses an incremental run without a baseline, so the watcher stayed degraded at generation 0.
+  Startup with no generation now runs one full extraction, whatever the file count, including an empty tree.
+  A `generation.json` that cannot be read no longer starts a full extraction the writer would refuse.
+  The watcher stays degraded and names the file and the restore step.
+- The watch daemon now restarts for a live edit to a Ruby file the once loader owns (`config.autoload_once_paths`) instead of reloading and publishing a unit whose source is fresh but whose runtime-derived validations and callbacks are stale; a once-owned change found at startup is reconciled in place. An escalated restart's degraded reason now names the paths behind it instead of an empty trigger list.
+- The watch daemon no longer runs a full extraction per batch the watcher splits a burst of changes into.
+  Under polling, a checkout or pull touching many files and an initializer could arrive as three batches.
+  That cost two storm full runs, a restart and a third full run, each publishing a generation.
+  Before a full extraction the daemon now compares restart inputs on disk with its boot snapshot.
+  A restart input changed since the boot restarts the daemon at once, carrying the batch.
+  A batch whose bytes the published generation already captured no longer counts as a storm.
+  Once the boot has finished, a restart input rewritten with the bytes the boot read no longer restarts the daemon.
+  Examples are `db:prepare` dumping an unchanged `db/schema.rb`, a stash round trip, or `bundle check`.
+  `bundle check` in another container touches the lockfile without changing it.
+  It used to cost a restart and a full extraction each time, and sometimes two restarts.
+  A change made after a full extraction started still costs a restart and a second full run.
+- A watcher restarted inside the same container now starts again after a crash. A restarted container keeps its
+  hostname and reuses its pids, so the claim the killed watcher left could name the pid of the new watcher, which
+  read as a live owner. The raw task then stood down and exited 0 on every start, and a managed launcher parked with
+  `already_running`. A same-host claim naming the starting process's own pid is now stale unless a daemon in that
+  process holds it, so a second daemon in one process is still refused. A raw `woods:watch` that stands down now
+  prints one stderr line naming the claim's pid and host and the recovery step, instead of only `Watcher stopped.`.
+- The managed `woods:watch` launcher now starts under a POSIX locale (`LC_ALL=C`) when the application root or its environment holds a non-ASCII character. Its guardian runs before Bundler and Rails, so its config read took the locale's US-ASCII encoding and parsing raised before the application started. The daemon's claim file is also read as bytes now, so a non-ASCII byte in it no longer raises past the stale-claim check.
+- The watch daemon now reports `degraded`, naming the units and the reason, when reconciliation prunes a unit whose class the process still resolves (a once-owned subclass detached from its base by a main-loader reload), and keeps reporting it until the process restarts; the extractor logs each such prune. Previously the unit vanished silently behind a `running` status.
+- A watch daemon stopped while a heartbeat retry was still extracting no longer forgets the paths that retry owed.
+  Shutdown killed the retry thread after its bounded wait but did not wait for the kill to finish.
+  The daemon then saved `watch_pending.json` before the killed cycle had put its paths back, so the file was empty.
+  When another writer had published after the edit, the next start-up read the file as unchanged and never
+  extracted it.
+  Shutdown now waits for the killed retry cycle, as it already did for the watcher thread, before it saves pending
+  paths and releases its claim.
+- The watch daemon marks its status `cycle: "extracting"` (with `cycle_kind` and `cycle_started_at`) while a cycle runs, because the extractor publishes `generation.json` before the daemon can write the cycle's outcome. `woods_status` reports the cycle, the `published_generation`, and `status_behind` when the status names an older generation than the one published, so a reader no longer takes the previous cycle's record for the current one.
+- A watch daemon that died without clearing its record no longer reports `state: running` beside `alive: false`. `woods:watch_status` and the `woods_status` MCP tool now derive `state` from liveness at read time: `dead` when the record names a same-host pid that no longer exists, `stale` when it is older than `stale_after_seconds`, `unverified` for a fresh record from another host the reader is not opted in to trust (`WOODS_WATCH_TRUST_FOREIGN_HOST`), and `running` or `degraded` only while the daemon is alive. The daemon's own last word is kept as `recorded_state` (`Status#report`).
+- `woods:watch` no longer loses a stop request. A stop that arrived while a cycle was demanding a restart used to be overwritten, so the daemon reported `restart_required` instead of `stopped`; a stop now wins over a restart or the idle timeout, whichever lands first. A stop that arrived before the daemon had built its file watcher also used to reach nothing, and the watcher started afterwards kept the daemon running; that watcher is now never started.
+- The generated `bin/woods-watch` names the complete command that changes its setup, for its own mode:
+  `bin/rails generate woods:watch --operation update --mode <mode>`, plus the Procfile and Foreman command
+  in procfile mode, instead of the bare `woods:watch --operation update`, which refuses without `--mode`.
+  An existing wrapper with the old comment still repeats, updates and removes without a conflict;
+  the next setup or update rewrites its comment.
+- A watch daemon that was killed but never reaped (a zombie, common in containers whose PID 1 does not reap orphans) no longer reads as alive. On Linux, a same-host pid whose `/proc/<pid>/status` reports `State: Z` is now dead, so `woods:watch_status` and `woods_status` report `state: dead` with `alive: false`, and a new `woods:watch` reclaims the zombie's status and startup claim instead of standing down. Other platforms, and a `/proc` that cannot be read, keep the signal-0 check.
+- A writer that resumes after its lock was taken over can no longer change a published generation (#1004). Every writer now stages its payload in a private `payloads/.stage-<n>-<token>` directory, so a takeover never deletes or reuses another writer's directory. Promoting the stage to `gen-<n>`, writing `generation.json` and pruning old payloads run only while the writer proves it still owns the lock, under the same guard a takeover takes. An obsolete writer stops at that point, removes its own stage and reports `Could not publish generation … no longer held by this writer`; the successor's payload, the current generation and pinned readers are unchanged.
+- The same fence now covers `woods:clean` (each deletion), the snapshot store write after a full run (now made only after a successful publish), and the self-map (`woods:self_map`), which also stages privately and keeps its lock fresh with a heartbeat. A writer that holds the index writer lock for a different directory than the one it writes now fails instead of publishing unfenced.
+- A writer waiting for the lock no longer hangs when the holder is stopped inside that guarded step. `acquire` polls the guard and gives up within the caller's own wait (2 s for the MCP operator tools and `woods_reload`).
+- A direct `Extractor#refresh`, `#extract_changed` or `#extract_all` call, whose caller holds no lock, now takes the index writer lock for its publish step instead of publishing unfenced. It waits as the rake tasks do (`WOODS_LOCK_WAIT`) and does not publish if the lock stays held.
+- Promoting a stage to `gen-<n>` is now made durable (the `payloads/` directory is fsynced) before the generation marker is written.
+- Two extraction runs in one process no longer share a staging directory.
+  Every run in a process finds the same held writer lock, and the stage was named after that lock's token alone.
+  A direct `Extractor` call beside a locked writer therefore emptied the writer's stage and wrote into it.
+  Whichever run published first then published a generation mixing both runs' files.
+  Each run now stages as `payloads/.stage-<n>-<token>-<run>`.
+  The run that publishes second is refused with `generation moved to <n> during publication` and removes its own
+  stage.
+- A child process forked while the parent holds the index writer lock no longer acts as its holder.
+  The child inherited the lock object, its registry entry and its token, so it passed the publish fence.
+  It could also delete the parent's live lock, for example by leaving a `with_lock` block after a `fork` without a
+  block.
+  Ownership is now bound to the process that acquired the lock.
+  In a child, the lock is not found for the index, its fence refuses, its heartbeat does nothing, and its release
+  leaves the lock file alone.
+  A staging directory likewise belongs to the process that created it.
+  A child forked during an extraction or a self-map publication used to remove the parent's stage as it unwound
+  the run's cleanup or failed to publish, so the parent's own publish then failed.
+  The child now only forgets the inherited stage.
+- Every recorded-pid check now gives the same four answers: alive, dead, zombie or unknown (#1002). A pipeline lock, a supervision record or an MCP task whose same-host process has exited but was never reaped (a container whose PID 1 does not reap) is now treated like a dead one: the lock is taken over at once, the record can be pruned and the task is marked `failed`. Unknown liveness (a pid on another host, or `EPERM` with no readable `/proc` status) never triggers a takeover on its own; the lock still expires by age, and a task still fails after the 24-hour grace window.
+- The `pipeline_extract` and `pipeline_embed` operator tools now lock the index directory the server serves and write into that same directory. They used to lock `config.output_dir`, which could differ from where the server was reading.
+
+### Performance
+
+- The Index MCP server answers `initialize` before it warms its caches. The reader warm-up and the lexical corpus build run on one background thread that starts once the handshake response is on the wire, so the handshake takes under a second on any index size instead of 9-13 s on ~11,000 units, inside the 5 s probe after which Claude Code records the server as rejecting `initialize` and connects only on a later pass. A tool call that arrives during the warm-up waits for it (`WOODS_MCP_HYDRATION_WAIT_SECONDS`, default 30) and then answers from the warmed caches; after a failed warm-up it answers from the cold reader. Past the cap it waits on nothing the warm-up holds: reader-backed tools answer from the cold reader, and lexical `codebase_retrieve`, whose corpus is what the warm-up is building, answers a non-error, retryable `warming` result with no sources (`structuredContent.data.status: warming`, `retryable`, `retry_after_seconds`); never an error or a partial result. A `reload` or a newly published generation during the warm-up does not queue every other call behind it: the warm-up yields its generation pins and restarts on the new generation. `woods_status` reports the warm-up under `hydration` (`state`: `warming`, `ready` or `failed` with the error, plus `warmup`, `started_at`, `finished_at` and `duration_seconds`); `bootstrap` is unchanged. A warm-up exception is captured into `hydration.state: failed` and the server keeps serving. The self-map server benefits on every launch that finds a built map; a first launch still builds the map before the server starts.
+- `woods:embed` and `woods:embed_incremental` write each batch's metadata records inside one metadata-store transaction. On SQLite that is one journal commit per batch (32 records by default) instead of one autocommit per record, which was the fsync-per-row cost behind slow incremental runs; and a batch whose embedding fails after its records were stored now rolls those records back instead of leaving partial rows. Metadata stores gain `#transaction`: the SQLite adapter wraps the block in BEGIN/COMMIT (joining an open transaction), the in-memory adapter and the Interface default simply yield. The transaction spans the whole batch, provider call included, so the SQLite write lock is held for the batch's duration: the indexer is the store's only writer and pipeline runs serialise on the pipeline lock, and in SQLite's rollback-journal mode an open write transaction does not block readers such as the Index Server's retrieval, only the commit itself does, within `busy_timeout`.
+- Extraction blanks a unit's comments once per run instead of once per scanner. The model-name, service/mailer/job reference, config-read and route-helper scans each re-walked the syntax tree and copied the source, up to eight times for a controller or component; the result is now kept in the run's parse cache (eight scans of a 1,500-line source: about 30 ms before, 9 ms after). A full extraction also no longer deep-copies the metadata of units that have no source references. Extraction output is unchanged.
+- Within one incremental run, a type's `_index.json` is rebuilt from the entries the run already derived: a unit file whose bytes are unchanged is hashed instead of parsed and re-serialized. When a run rebuilds the same type's index more than once (controllers after the flow pass, for one), the later rebuilds reuse the entries. The directory listing still decides which units exist, and nothing is carried between runs. A table re-run also reads the published table units once instead of twice.
+- Three per-file costs that scale with unit count rather than code shape, measured on an 11,000-unit app whose container filesystem made them 3–34× their testbed cost: (1) a full extraction no longer seeds the new payload with hardlinks to the previous generation's unit directories, since it rewrites every unit of every family it extracts and sweeps the rest (families the configuration gates out, such as `rails_source` with `include_framework_sources` off, are still carried forward); (2) the publication recheck reuses the capture's identity for any file whose device, inode, size, mtime and ctime are all unchanged, so an untouched tree is re-stat'd rather than re-hashed — a changed file, or a capture handed off from the launcher process, is hashed as before; (3) `AtomicFile.write` opens its temp file directly with the final permissions instead of through `Tempfile`, and creates a missing directory on demand rather than checking for it on every write: four system calls per file instead of eight. Published payloads are byte-identical.
+- Framework and gem source extraction skips its option-constant, documented-option and DSL regex scans over a file that cannot contain a match (no `_OPTIONS`/`VALID_`, ` - `, `dsl`, `:call-seq:` or `class_methods` text), and tests a line for `def` before the definition pattern. The patterns backtracked through every word of every framework file; the family was two thirds of extraction CPU on the dummy application (119 of its 158 units) and so of every oracle extraction in the incremental-equivalence harness. Output is unchanged.
+- One-file incremental extractions spend less time on work that does not depend on the change. On a generated application with about 10,000 units in packs, a one-file model edit dropped from about 24 s to about 18.5 s, an added model file from about 16 s to about 11.3 s, and a deleted one from about 25-26 s to about 19.5-20 s; on a generated application with about 9,000 units, a one-file service edit dropped from about 15.4-16.3 s to about 13.5-14.6 s. The changes:
+  - A model edit re-runs the table extractor only to re-derive which model owns each table. With no schema dump or migration in the change set, the live schema is the one the published table units were read from, so their columns, indexes, foreign keys and primary key are reused instead of four schema queries per table. Ownership still comes from the live catalog, and a table the published units do not hold is read live.
+  - The controller extractor builds its routes map and its route helper map on first use, so reconciling controllers in an incremental run no longer walks every route twice.
+  - `DependencyGraph#pagerank` is memoized until the next registration or removal, so writing the graph and analysing it rank it once. Source and documentation references list typed identifiers without serializing the whole graph (`DependencyGraph#typed_identifiers`).
+  - Source capture matches each path against the dispatch rules once per run instead of twice, and memoizes path relativization against the bundle's gem roots. The route extractor asks git only about named route files.
+- Every extraction serialized the dependency graph three times through a deep copy (the published file, the structural analysis and the summary read the same serialization): the internal readers now share the memoized serialization (`DependencyGraph#to_h(detached: false)`), the public `to_h` still returns a copy the caller may change. The dispatch rules' classification of a path, matched for every file at source capture, is kept between runs in one process for one rule set and configuration (`SourceInputs::Scopes.shared_rule_scopes`), so a resident process classifies a tree once. The in-memory vector kernel accumulates four products per loop iteration, in index order, so scores are unchanged and a 12,000 x 768 search measured 574 ms to 462 ms per query. On a synthetic 5,173-unit application a full extraction went from 14.1 s to 13.3 s and a one-model incremental run from 5.0 s to 4.6 s before the rule-scope memo.
+- The packaged Index server in lexical mode builds its corpus once: `Server.build` binds its reader and then warms the lexical retriever, instead of the bootstrapper warming a reader the server replaced at bind, which cost a second corpus build (about four to six seconds on a 6,000-unit index) on the first `codebase_retrieve`. `bind_reader` still discards any earlier snapshot.
+- The published lexical snapshot rebuilds only what a new generation changed. The index reader's `each_unit` takes a consumer table of decoded units by unit file and file identity (device, inode, size, modification time): a payload seeded from the generation before keeps every unchanged unit file as a hard link, so the retriever decodes only rewritten files, reuses the documents of unchanged units, and reuses the whole snapshot when no unit the index reads changed. Token-cache accounting is unchanged, every answer equals a cold build, and the reader's symlink and identity guards run before any reuse. On the 11,038-unit self-map a one-file-change refresh went from 1.62 s to 0.56 s and a no-op publication from 1.60 s to the cost of one stat per unit file.
+- Lexical retrieval tokenizes faster and builds its corpus with fewer allocations, with identical terms. The tokenizer scans for runs of letters and digits first and splits only the runs that hold an upper-case letter at their CamelCase boundaries, through ASCII patterns when the text is ASCII (10-19% less CPU over the self-map's 44,152 field values, checked term-for-term against the former whole-text splitting). The index reader opens each published unit through a String path and a single `lstat` instead of `Pathname#join` plus two stat calls, a third of a corpus scan's allocations; a cold lexical build of the 11,038-unit self-map went from 8.0 s to 6.4 s.
+- The SQLite metadata store no longer rewrites a row whose type and JSON text are unchanged: the upsert carries a `WHERE` clause, so an unchanged `woods:embed_incremental` issues no write and no journal fsync per unit (500 unchanged re-stores: 710 ms to 26 ms in the audit's paired measurement; re-measured in this change). `updated_at` on both metadata backends is now defined as the last content change, and the in-memory store keeps the earlier stamp across an unchanged re-store the same way. A key-order-only difference in the JSON text counts as a change.
+- Every analysis that reads a unit's Ruby source during a run (lexical nesting, the method table, callback sites, test examples, the PORO walker, scope and callback analysis, and the rest) now shares one Prism parse and one normalized syntax tree per distinct source, through a per-run `Woods::ParseCache`. On the 10,000-unit testbed a full extraction made ~36,000 parse requests for ~11,000 distinct sources; the model and controller extractors paid most of the repeats. The cache keeps a small window (`config.parse_cache_source_bytes`, 1 MB of source by default, `0` to disable) because holding every tree for the run doubled GC marking time and gave the saving back. `app_source?` also stops expanding paths that are already absolute. Published payloads are byte-identical. About 2s off a 47s full extraction on the testbed; `WOODS_PROFILE=1` logs the run's parse and reuse counts.
+- Every unit's dependency scan rebuilt a set of all model names before looking for `constantize` targets; `ModelNameCache.model_name_set` now holds one frozen set per run, and a source that spells neither `constantize` nor `const_get` is not scanned at all. `SourceNesting.loader_roots` memoizes the expanded autoload roots a managed file is claimed against, and job discovery no longer reads and parses the file of every `ApplicationJob` descendant to admit a class its descent already vouches for. On a 7,753-unit application these were about a fifth of the wholesale job re-run of an incremental extraction, and the same share of every family's extraction in a full run; nothing extracted changes.
+- The quick source freshness check stays within its 250ms budget and reaches `current` on small applications. It classified every configuration file with one or two `git` processes of its own (`check-ignore`, then `ls-files --error-unmatch`), which alone could use up the budget, so a check of an unchanged tree stopped part way and answered `unknown`. `GitSourceFilter` now reads the index and the ignore rules for tracked files once (two `git ls-files` calls) and asks Git about an untracked path only once; a root found usable is remembered for the process. The budget now covers the whole check, including reading the manifest, rather than only the walk. Path classification allocates less per file (directory prefix tests without building strings, a reused HMAC context, rake task entries parsed once). On a generated 363-unit app the quick check went from about 270-370ms, 10-26 `git` processes and `unknown` (91-100 of 177 recorded files verified) to 60-175ms, 2-4 processes and `current`. On a generated 4,625-unit app it stays at about 255ms with 2-4 processes instead of 295-370ms with 6, and still reports `unknown` with its `coverage` when the tree does not fit the budget.
+- Resolve each lexical scope once per source-reference pass. The pass reuses a scope's ancestor chain and repeated constant lookups for the length of one run. With 1,200 component callers this takes the full-extraction pass from 1.8s to 1.0s. Extractors that load classes as they go keep unmemoized lookups.
+- A Ruby edit no longer re-extracts every Phlex and ViewComponent unit, and a Ruby edit under a component or `app/views` directory no longer re-extracts every controller. Both families re-run only when the edit touched a constant their render calls resolve, or touched an ancestor of their classes. The constants an edit touched are read from the syntax tree of the file before and after. A method body edit, or a new class that nothing renders, re-runs neither. An edit that cannot be read as constant definitions (a path outside `app/`, a syntax error, `const_set`, `autoload`, a method named like a constant) still re-runs both. Output is unchanged, and the incremental equivalence suite holds a shadowing class, a retarget through a changed base class and an unreadable edit to a full extraction (#728).
+- Parse and chunk large sources in one pass. The AST layer split the whole
+  file into lines once per definition, and the chunker recounted the line
+  breaks before every slice and the characters of every slice in progress.
+  A 1 MB file with 35,000 methods took minutes to parse and now takes under
+  a second; splitting a 1 MB chunk into 64-character slices drops from 14s
+  to 0.3s. Output is unchanged.
+- Scoped retrieval and discovery (`codebase_retrieve` and `search` with `packages:`/`source_paths:`) no longer read every metadata record on each request. The retrieval pipeline keeps one scope corpus per store bundle (`Retrieval::ScopeCorpus`): in semantic mode an immutable copy of the in-memory metadata store's records, kept while the store's new `snapshot_version` stands (SQLite reports none and keeps the per-request read); in lexical mode the index's own units; and the Index Server keeps the scope facts of the loaded generation, read once from the published units. Scoped answers are unchanged. On the gem's 6,139-unit self-map a `lib/` scope answers in 77 ms instead of 460-540 ms (lexical) and 150-175 ms instead of 560-580 ms (semantic), an empty scope in 15-21 ms instead of 38-58 ms, and a scoped Index Server `search` in 18-22 ms instead of 536-747 ms (identifier) and 83-90 ms instead of 792-849 ms (deep source), with lower warm resident memory in every mode. `MetadataStore::Interface#snapshot_version` (nil for an adapter that tracks no changes) is the new adapter seam.
+- Building a package or source-path scope (`codebase_retrieve` with `packages:`/`source_paths:`, and the scoped Index Server tools) reads and validates each metadata record once. It used to deep-copy every record through a JSON round trip before validating it, validate the contributor records once for the package check and twice more per record for eligibility, then copy the eligible subset again; the scope's own store now makes the one copy it keeps. On a 6,139-unit index a `lib/` scope builds in about half the time and an empty scope in about a third, with identical eligible keys and records.
+- A scoped lexical retrieval (`WOODS_RETRIEVAL_MODE=lexical` with `packages:`/`source_paths:`) no longer builds a second lexical index over the eligible records on every request. The pipeline's index, built once, now derives a view over the eligible keys: the BM25 statistics are recomputed over that subset and the tokenised documents are shared, so the answer is identical to the rebuilt index's while the per-request cost drops from re-tokenising every eligible unit (4.8 s for a 6,130-unit scope on the gem's own self-map) to the eligibility pass plus the search. `Retrieval::LexicalIndex#restricted_to(keys)` is the new public seam.
+- Scoped vector search (`codebase_retrieve` with `packages:`/`source_paths:`) makes one native call to the in-memory vector store instead of one per hundred eligible ids: the adapter now declares its id-filter bound (`id_filter_batch_size`, nil for in-memory, 100 by default for adapters that bind every id), so a 5,990-id scope no longer costs 60 full buffer scans. The in-memory metadata store serialises each record's whole-record search haystack once instead of on every keyword search, dropping it when the record changes or goes away.
+- The self-map (`woods:self_map`, `bin/woods-self-mcp`'s first launch) builds about a third faster. Its ~10,000 payload files were each written with their own `fsync`; they are now written without one and the payload tree is flushed once before the generation pointer moves, the same publish contract the app index already keeps. 17.4s → 11.5s on the gem's own checkout.
+- Parse each Ruby file once per extraction run (#672). The PORO sweep and the source-reference pass both parsed every PORO unit file; they now share one run-scoped `SourceReferences::MemoCollector`, keyed by content digest, in full and incremental runs.
+- An incremental cycle no longer spends one `git check-ignore` process per untracked or ignored configuration source building `skipped_files.json` (#721). `GitSourceFilter#skip_reasons` asks about every untracked source in one `git check-ignore --stdin -z` call and keeps the answers for the process until one of Git's inputs changes: the index, a `.gitignore` above a source, `info/exclude`, the Git configuration or the global excludes file it names (`GitIgnoreInputs`). A cycle over an unchanged tree now builds the report with no `git` process; after an index change it takes three (two `ls-files`, one `check-ignore`), whatever the number of sources. A fixture with 33 untracked or ignored sources went from 35 processes on every cycle to 0, or 3 after a `git add`. The report's content is unchanged. An edit to a file the configuration includes (`include.path`), or to a system configuration outside `/etc/gitconfig` without `GIT_CONFIG_SYSTEM`, is seen with the next index change.
+- The dependency graph keeps its structural view (the graph without documentation units) until its structure changes.
+  Writing the graph and analysing it each built their own view, so an application that indexes documents
+  ranked the graph twice and serialized the view from scratch in every run that writes the graph.
+  On a 10,389-node graph the write-then-analyse sequence goes from about 2.6 s to 2.1 s, with identical output.
+- Make the unclaimed-Ruby sweep cheap on large applications (#672). A swept file whose only declarations are a class-family class (controller, mailer, component, job...) and its namespace wrappers is now recognized without parsing it: its class/module lines, in order, must spell exactly its governed constant (so any nested or sibling declaration still forces a parse), and that constant must be a family-owned class, so most controller and component files no longer cost a Prism parse. Class-family base classes are resolved once per run instead of once per class, and the owner fallback resolves a unit path with `realpath` only when the path crosses a symlink. On a 1,010-file fixture the PORO extractor fell from 1.05s to 0.44s with large controllers, and its cost no longer grows with their size.
+- A model edit no longer re-runs the table, migration, database view and external consumer extractors unless the live table catalog differs from the published table units. A body-only edit, the common case, leaves all four alone. An ownership move re-runs the tables, migrations and database views; declared external consumers re-run only when the set of table identifiers changes. Schema dumps and migration files still re-run the whole family. Output is unchanged, and the incremental equivalence suite holds a model moved to another table and a model toggled abstract to a full extraction (#737).
+- Every `_index.json` entry now names its unit `type` (#828), written from the same unit on the full and incremental paths, and `PublishedIndex#units` labels an entry of a shared type directory (`routes/`, `rails_source/`, `graphql/`) from it instead of opening the unit. Listing every unit of a ~10,000-unit index with ~3,700 routes drops from about 420 ms to about 40 ms. An index written before this change, or an entry naming a type its directory cannot hold, is still labelled by the guarded unit read.
+- An incremental run decides whether a re-derived unit is unchanged before the method table, callback declaration sites and test examples are recorded, not after. Those three walk the unit's `source_code` with Prism and derive only from what the check compares, so a unit that comes out unchanged (most of a change's blast radius) skips them and keeps its published JSON byte for byte; the source line map, which depends on the file as it is now, is still recorded first. On a generated application with about 10,000 units, a one-file comment edit re-derives about 6,200 units, of which one is written: `register_and_write` dropped from about 1.35 s to about 0.94 s of a 9 s re-extraction phase, the remainder being the read and parse of each published unit for the comparison itself.
+- The in-memory vector store now keeps each stored vector's norm and takes the query's once per search, so the cosine kernel is one multiply-add per dimension instead of three. Scores are bit-identical to before (both norms are accumulated in the same order the kernel used); a 12,000 x 768 search measured 1,126 ms to 574 ms per query, filtered and id-scoped searches halved alike.
+- `woods:watch` start-up catch-up no longer re-extracts files whose modification time moved but whose content did not (#947). The modification time stays the first filter. Each candidate is then read once, bounded, and compared with the keyed digest every scope of the published `source_inputs.json` records for its path. A match drops the candidate, and the log says how many were dropped. Before, the comparison came from one whole-tree content scan. On a large application that scan could stop at its budget before it reached a candidate, so a reverted edit or a branch switch re-ran an extractor family wholesale and published nothing new. A path with no recorded digest, disagreeing digests, or bytes that cannot be read is still caught up.
+
+### Security
+
+- Redact credentials in published configuration source (#678).
+  The source of `configuration` and `route_file` units passes four checks before it reaches the index: the credential
+  scanner (known credential shapes, including URL-encoded and base64-wrapped ones), URL userinfo in any scheme with or
+  without a password, private key blocks, and a string literal assigned to or passed after a credential-named key on the
+  same line (`password: "..."`, `ENV["API_TOKEN"] = "..."`, `set :password, "..."`).
+  Each match is replaced by a marker and the rest of the source is untouched.
+  Redaction is best-effort: a credential with no recognizable shape under a name that says nothing is not detected.
+  Boot, seed, deploy, root and route files must also resolve under the application root, so a symlink that leaves it is
+  not read.
+- Bound regex backtracking in `EventExtractor`. The built-in Wisper publisher
+  pattern no longer lets two whitespace runs split the same spaces, which was
+  quadratic on Rubies without the 3.2+ match cache. On Ruby 3.2+, configured
+  `event_patterns` carry a 1-second per-match limit; a pattern that exceeds it
+  is logged and skipped for that file while the other patterns still run.
+- Guard untyped `IndexReader` unit and index reads against symlink escapes beyond the published payload directory,
+  enforce `Rails.root` containment on legacy initializer/environment and rake file readers, and require `crass >= 1.0.8, < 2`.
+- Keep template and dependency scans linear on adversarial source. The ERB
+  form-action scan, the shared scanner's form-action, service, mailer, and job
+  reference patterns, and the new HAML and jbuilder scans could backtrack
+  polynomially; on Ruby 3.0 a crafted 50k-character file stalled extraction for
+  seconds per pattern. Results are unchanged.
+- Redact credentials in the source published for rake units. A `rake_task` unit's `source_code` (the whole rake file) and a `rake_support` unit's source now pass through the same guard as configuration sources: known credential shapes, URL userinfo, private keys, and literals assigned to credential-named keys are replaced with `[REDACTED]`. Parsing still reads the raw file, so task names, prerequisites and descriptions are unchanged.
+- Make four backtracking patterns linear: the trace identifier split, the
+  chunker's `do`-block detector, the query classifier's "rails ... work" and
+  "solid queue ... recur" phrases, and the inlined-concern display block
+  lookup. Before Ruby 3.2 a crafted identifier, source line, or retrieval
+  query could hold a worker for seconds.
+
+### Testing
+
+- Run the ablation timed-executor descendant fixtures without the Bundler `RUBYOPT` the test process hands every child interpreter, and budget the two interpreter starts they need; the examples assert process cleanup, not startup speed, and no longer fail on a host where `bundler/setup` costs a quarter second per start.
+- CI can run its full matrix on any branch on request (`workflow_dispatch`). A pull request skips the Ruby 3.0–3.2 and Rails 6.0–7.1 rows, so a change those rows guard can now be checked on its branch before merge instead of first failing on `main`.
+- Add `script/ci-local`, which runs the lint, coverage-carrying unit and booted Rails 8.1 / 6.0 CI gates locally with per-gate timings, so extraction changes can be checked before a push. `--setup` installs the bundles.
+- Bound concern callback/validation scans to whole identifiers, and keep the source-input fixture database and SQLite sidecars under its excluded temporary directory.
+- Collect coverage in the Ruby 3.3 unit job instead of a second full suite run. Each parallel process stores its own SimpleCov resultset, and `script/parallel-rspec` merges them once and applies the unchanged 90% line floor. The SimpleCov settings now live in `spec/simplecov_profile.rb`. The `coverage` CI job stays as a thin check that fails when the unit jobs fail, so the release validator and maintenance rulesets keep their required check name.
+- The incremental equivalence harness and the fixture boot scripts read
+  Woods-written JSON through `Woods::AtomicFile.read`. A bare `File.read`
+  tagged multibyte unit source US-ASCII under a POSIX locale and the
+  comparison raised before it could report a difference.
+- Make the MCP Inspector contract spec pass under host defaults: the server it spawns receives the bundler path Bundler resolved for the test process (the Inspector's redirected `HOME` hid a `~/.bundle/config` path), and captured Inspector output is read as UTF-8 whatever the host locale.
+- Prove that an incremental run carries a library parent's change into its descendant's published payload before comparing it with a full run: a filter added to a base controller under `lib/` appears on its application subclass, and with the subclass's inheritance edge stubbed away the same run misses it. A pending library child publishes nothing of its parent, so its case asserts the blast-radius walk reaches it through the edge, with the same negative control.
+- Report the local CI toolchain, effective dependency locks, source paths, and omitted hosted jobs before running gates. Capture representative hosted environments and support isolated, fail-closed toolchain matching without claiming a complete hosted replay.
+- Make the watcher installation fixture select portable executable wrappers explicitly, so validation does not depend on user RubyGems configuration.
+- `script/parallel-booted` runs booted spec files as separate rspec processes, several at a time: every `:booted_app` file keeps its own Rails process (the file sets that already shared one still do), the incremental-equivalence harness is split by its top-level groups into one line-filtered process per core plus one process per `WOODS_DIFF_SEEDS` seed, and each process gets its own `TMPDIR` and `TEST_ENV_NUMBER`. The children run with fewer, larger GC cycles (`WOODS_BOOTED_GC_TUNING=0` opts out), which the harness's slowest examples measured 4-10% faster. The `rails-matrix` CI job now runs its fifteen former serial single-process steps as two parallel steps, so the booted jobs that were the critical path of every run no longer leave three of four cores idle; locally the pull-request-depth harness went from 10m34s in one process to 2m36s in four. `script/parallel_rspec_timings.json` is regenerated from a current run (722 files; it listed 648), and `script/parallel-rspec --update-timings` reads its report as UTF-8 under any locale.
+- `spec/ci/parallel_booted_spec.rb` checks the incremental-equivalence harness split with RSpec's own dry run: the line-filtered and per-seed processes together must declare every example of the file exactly once. A top-level loop with a second example, or a top-level form the line parser does not recognise, now fails that spec instead of silently dropping examples from CI.
+- Run the CI unit suite as four parallel rspec processes through `script/parallel-rspec`, each with its own `TEST_ENV_NUMBER`, temporary directory, log and JSON report. Files are split by recorded timings in `script/parallel_rspec_timings.json`, and `--update-timings` rewrites that file from an rspec JSON report.
+- Map the checkout once for the read-only `GemMapper` examples instead of once per example, cutting that spec file from about 58 seconds to about 20.
+- Keep the real ENV object while isolating source-root overrides in relocated-root specs, avoiding a reproducible Ruby 3.0 CI crash.
+- The Puma watch integration spec no longer times out intermittently under parallel CI. Puma 8 can wedge its own graceful shutdown when a stop or restart arrives as a signal, with no Woods code involved. The spec now triggers stop, restart and phased restart through Puma's control app, and bounds a stuck worker with `worker_shutdown_timeout`. Assertions are unchanged. (#883)
+- Spec fixture repositories turn off git's background maintenance, auto gc
+  and fsmonitor, and the release-state snapshot tolerates a lock file git
+  removes mid-copy. `FileUtils.cp_r` of a fresh repository raced
+  `.git/objects/maintenance.lock` into `Errno::ENOENT` in CI.
+- Enforce the elapsed-time budgets of the complexity specs only when `WOODS_RUN_PERF_SPECS` is set, which the performance workflow does for every spec that includes `WallClockBudget`. Elsewhere the block still runs and an overrun is reported on stderr instead of failing, so shared runners and parallel processes no longer fail the unit jobs on timing noise.
 
 ## [2.1.0] - 2026-09-28
 

@@ -101,7 +101,7 @@ module Woods
     # @param metadata [Hash]
     # @return [Hash] metadata without Git facts and pass-derived references
     def without_git(metadata)
-      stripped = metadata.except('git', 'references')
+      stripped = metadata.except('git', 'references', 'dynamic_dispatch')
       contributors = stripped['source_contributors']
       return stripped unless contributors.is_a?(Array)
 

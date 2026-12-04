@@ -498,13 +498,11 @@ module Woods
           # container-side "/app/tmp/woods/flows/X_y.json"), which need not
           # resolve on the reading host at all.
           path = File.join(index_dir, 'flows', filename)
-          return nil unless File.exist?(path)
 
-          # AtomicFile.read, not File.read: flow documents carry free-text
-          # (args_hint / condition strings) that can be non-ASCII, and a bare
-          # read under LANG=C tags the result US-ASCII so the first
-          # JSON.parse raises Encoding::InvalidByteSequenceError.
-          Woods::FlowDocument.from_h(JSON.parse(Woods::AtomicFile.read(path)))
+          # AtomicFile.read_contained, not File.read: enforces index-root
+          # containment without following symlinks or blocking on FIFOs, and
+          # tags UTF-8 regardless of LANG=C for non-ASCII flow hints.
+          Woods::FlowDocument.from_h(JSON.parse(Woods::AtomicFile.read_contained(path, root: index_dir)))
         rescue JSON::ParserError, Errno::ENOENT, EncodingError
           # EncodingError included so ANY unreadable precomputed flow (torn,
           # corrupt, mis-encoded bytes) degrades to query-time reassembly as
@@ -884,6 +882,7 @@ module Woods
                   description: 'Fields to search: identifier (default), source_code, metadata'
                 },
                 limit: { type: 'integer', description: 'Maximum results (default: 20)' },
+                offset: { type: 'integer', description: 'Skip this many ranked matches (default: 0)' },
                 exact_prefix: {
                   type: 'string',
                   description: 'Literal (non-regex) case-insensitive identifier prefix filter. ' \
@@ -897,8 +896,8 @@ module Woods
                 }
               }
             }
-          ) do |server_context:, query: nil, types: nil, fields: nil, limit: nil, exact_prefix: nil, exact_suffix: nil,
-                packages: nil, source_paths: nil|
+          ) do |server_context:, query: nil, types: nil, fields: nil, limit: nil, offset: nil,
+                exact_prefix: nil, exact_suffix: nil, packages: nil, source_paths: nil|
             if (query.nil? || query.empty?) &&
                (exact_prefix.nil? || exact_prefix.empty?) &&
                (exact_suffix.nil? || exact_suffix.empty?)
@@ -914,11 +913,13 @@ module Woods
             types = coerce.call(types)
             fields = coerce.call(fields)
             limit = coerce_int.call(limit)
+            offset = coerce_int.call(offset)
             search_result = reader.search(
               query,
               types: types,
               fields: fields || %w[identifier],
               limit: limit || 20,
+              offset: offset || 0,
               exact_prefix: exact_prefix,
               exact_suffix: exact_suffix,
               packages: packages, source_paths: source_paths
@@ -927,6 +928,9 @@ module Woods
             payload = {
               query: query,
               result_count: results.size,
+              offset: search_result[:offset],
+              limit: search_result[:limit],
+              total_matches: search_result[:total_matches],
               results: results,
               completeness: search_result[:completeness]
             }
@@ -1581,6 +1585,7 @@ module Woods
                   types: types,
                   exclude_types: exclude_types, **scope_options
                 )
+                bootstrap_state&.recover_provider!
               rescue Woods::MCP::Hydration::Warming
                 next warming_response.call(hydration, 'codebase_retrieve')
               rescue Retrieval::Scope::InvalidScopeError => e
@@ -2796,7 +2801,7 @@ module Woods
                          'every other tool answers a retryable building result. ' \
                          'Returns extraction metadata ' \
                          '(last run, unit counts, git SHA, staleness in seconds), retriever/embedding configuration, ' \
-                         'bootstrap state (hydrated / degraded / not_configured / failed + reason), cache hydration ' \
+                         'bootstrap state (hydrated / degraded / not_configured + reason), cache hydration ' \
                          '(hydration.state: warming / ready / failed + error), and feature flags. ' \
                          'Top-level `ready` describes structural index availability. ' \
                          'index.git_enrichment says whether Git facts are trustworthy: state (available, degraded, ' \
@@ -3327,19 +3332,15 @@ module Woods
           return { state: 'absent' } unless index_dir
 
           path = File.join(index_dir.to_s, Woods::Watch::Status::FILENAME)
-          return { state: 'absent' } unless File.exist?(path)
 
           # `recorded_state` is whatever the daemon last wrote, and a `kill -9`'d
           # daemon leaves `running` behind forever. `state` is derived from the
           # liveness verdict at read time (`stale`, `dead`) so a reader that
           # branches on it alone cannot take a dead daemon for a live one;
           # `alive` and `recorded_state` keep both answers visible.
-          # Parse first so an unreadable file stays `absent` (Status#read would
-          # soften it to a synthetic `stopped`). AtomicFile.read: the daemon's
-          # reasons contain em dashes, and a US-ASCII default external encoding
-          # turns a plain File.read of them into an
-          # Encoding::InvalidByteSequenceError.
-          JSON.parse(Woods::AtomicFile.read(path))
+          # Parse first so an unreadable or symlinked file stays `absent`
+          # (Status#read would soften it to a synthetic `stopped`).
+          JSON.parse(Woods::AtomicFile.read_contained(path, root: index_dir))
           record = Woods::Watch::Status.new(output_dir: index_dir).report
           section = { state: record['state'], recorded_state: record['recorded_state'],
                       reason: record['reason'], generation: record['generation'],

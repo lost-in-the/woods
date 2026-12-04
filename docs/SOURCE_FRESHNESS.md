@@ -90,7 +90,7 @@ bundle exec woods-extract refresh routes controllers
 (default `WOODS_OUTPUT`, otherwise `tmp/woods`); relative output paths resolve
 under the application root. Repeat `--source-root PATH` to include additional
 application-relative directories used by custom loaders. Use the same declaration
-on subsequent launcher runs. Included in Woods `2.1.1`, a Ruby file under a declared
+on subsequent launcher runs. Included in Woods `2.2.0`, a Ruby file under a declared
 root is incremental input for the launcher, the hook task (`woods:hook_refresh`,
 the plugin hook, `woods:incremental`) and the watch daemon, and an incremental
 run that consumes it refreshes its declared-scope identity, so `woods:source_status`
@@ -123,7 +123,7 @@ Rakefile, Rails boot and eager loading. A private one-use handoff binds the capt
 to root, output, action, rules, nonce and parent process. The root binds to its
 physical path on both sides (the launcher resolves `--root` with `File.realpath`
 before capturing; the child resolves its own root the same way), so a symlink
-alias passed to `--root` verifies the boot boundary; included in Woods `2.1.1`,
+alias passed to `--root` verifies the boot boundary; included in Woods `2.2.0`,
 earlier releases published `boot_verified: false` for an aliased root with no
 warning. A handed-off capture the child cannot consume is reported once on stderr
 as `woods-extract: launch handoff discarded (<binding>)`, naming the binding that
@@ -154,7 +154,7 @@ Coverage follows the shared file/whole-app dispatch rules and reload policy:
 application and lib Ruby, known views/locales/tests/packages/schedules/schema and
 boot configuration. Boot coverage also includes `Rakefile`, `config.ru`, root
 gemspecs and otherwise-unclassified Ruby helpers under `config/`; included in
-Woods `2.1.1`, the first three restart the watch daemon when they change, and a
+Woods `2.2.0`, the first three restart the watch daemon when they change, and a
 `config/` helper does when the daemon's process loaded it at boot (earlier
 releases captured them for drift reporting only).
 Normal generated/hidden directories are pruned before traversal, using the watch
@@ -286,10 +286,13 @@ tie** with the index:
 `config/application.rb` names the application's module. So an unrelated app that
 shares generated boilerplate elsewhere in `config/` does not tie, and the same
 repository at another commit keeps the tie and reports its changes as drift.
-`coverage.application_verified` shows the application-file check when it was
-captured. `false` means changed, missing or not read. A quick check that stops at
-its budget before reading `config/application.rb` cannot establish the tie. It
-reports `unknown` and recommends `deep_check`.
+`config/application.rb` is checked first so a quick check on a large tree can
+establish the tie before its budget runs out inside `app/`.
+`coverage.application_verified` shows whether it still has its captured bytes,
+and `coverage.application_checked` shows whether the scan reached it. If a quick
+check exhausts its budget before reading `config/application.rb`, it keeps the
+budget-incomplete `unknown` result and recommends `deep_check` instead of
+rejecting the root.
 
 Without the tie, the result is `unknown` with `source_root_unavailable` and
 `root_rejected: "no_identity_match"`, not drift.

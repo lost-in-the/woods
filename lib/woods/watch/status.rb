@@ -93,10 +93,10 @@ module Woods
       #
       # @return [Hash] string-keyed status record
       def read
-        return { 'state' => 'stopped', 'reason' => 'no daemon has run' } unless File.exist?(@path)
-
-        JSON.parse(AtomicFile.read(@path))
-      rescue JSON::ParserError, SystemCallError, EncodingError => e
+        JSON.parse(AtomicFile.read_contained(@path, root: File.dirname(@path)))
+      rescue Errno::ENOENT
+        { 'state' => 'stopped', 'reason' => 'no daemon has run' }
+      rescue JSON::ParserError, SystemCallError, IOError, EncodingError => e
         { 'state' => 'stopped', 'reason' => "unreadable status file: #{e.message}" }
       end
 

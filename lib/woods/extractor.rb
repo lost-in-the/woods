@@ -88,6 +88,7 @@ require_relative 'source_references/extraction'
 require_relative 'module_reconciliation'
 require_relative 'poro_reconciliation'
 require_relative 'skipped_files'
+require_relative 'namespace_files'
 require_relative 'source_references/memo_collector'
 require_relative 'doc_references'
 require_relative 'extraction/manifest_facts'
@@ -1209,6 +1210,7 @@ module Woods
       # Coverage migration still runs before the publication decision. Only
       # the disposable staged graph write can wait until a publish is needed.
       defer_graph_write = !@payload_dir.nil? && touched.empty? && !withdrew_flows
+      previous_namespace_files = published_namespace_files if touched.empty? && !withdrew_flows
       profile_phase(defer_graph_write ? 'git coverage backfill' : 'graph write') do
         backfill_git_source_counts
         write_dependency_graph unless defer_graph_write
@@ -1225,8 +1227,11 @@ module Woods
       # HEAD can move while no indexed file does (a commit of files already
       # extracted), and the table must follow it like a full run would.
       commits_changed = profile_phase('commit table') { refresh_commit_table }
+      namespace_files_changed =
+        touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed &&
+        namespace_files_changed?(previous_namespace_files)
 
-      if touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed
+      if touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed && !namespace_files_changed
         Rails.logger.info '[Woods] Incremental run changed nothing — leaving manifest timestamp untouched'
         return
       end
@@ -1825,16 +1830,39 @@ module Woods
     def seed_payload(marker, rewritten_dirs: [], strict: false)
       # An empty name joins to the output root itself, which holds payloads/.
       named = marker.payload && !marker.payload.empty?
-      if named && (source = @output_dir.join(marker.payload)).directory?
+      if named && (source = contained_payload_source(marker.payload))
         @payload_store.clone(source, @payload_dir, without_json: rewritten_dirs)
       elsif strict && marker.payload
         raise Woods::ExtractionError,
-              "Generation #{marker.number} names payload #{marker.payload}, which went missing before this run " \
-              'could seed from it. Run a full `woods:extract` to rebuild the index.'
+              "Generation #{marker.number} names payload #{marker.payload}, which is missing or outside " \
+              'the index root. Run a full `woods:extract` to rebuild the index.'
       else
         # A flat root is seeded once, on the first payload-publishing run.
         seed_payload_from_flat_root
       end
+    end
+
+    # Resolve a marker's payload directory only when it stays strictly inside
+    # `@output_dir` with no symlinked segments escaping the index root.
+    def contained_payload_source(name)
+      return nil if name.include?("\0") || Pathname.new(name).absolute?
+
+      segments = Pathname.new(name).each_filename.to_a
+      return nil if segments.empty? || segments.any? { |seg| seg == '..' }
+
+      cursor = @output_dir
+      segments.each do |segment|
+        cursor = cursor.join(segment)
+        return nil if File.symlink?(cursor.to_s)
+      end
+      return nil unless cursor.directory?
+
+      root_real = File.realpath(@output_dir.to_s)
+      target_real = File.realpath(cursor.to_s)
+      prefix = root_real.end_with?('/') ? root_real : "#{root_real}/"
+      target_real.start_with?(prefix) ? cursor : nil
+    rescue SystemCallError
+      nil
     end
 
     # The payload directories whose JSON a full run writes in full and then
@@ -3444,6 +3472,8 @@ module Woods
       # so it is not copied.
       pagerank = @dependency_graph.pagerank.sort_by { |identifier, _| identifier }.to_h
       graph_data = @dependency_graph.to_h(detached: false).merge(pagerank: pagerank)
+      ns_files = build_namespace_files
+      graph_data = graph_data.merge(namespace_files: ns_files) unless ns_files.empty?
 
       payload = json_serialize(graph_data)
       # The bytes about to land on disk are the bytes `graph_sha` covers, so
@@ -3474,6 +3504,30 @@ module Woods
     def write_skipped_files(unit_paths, flow_failures: [])
       report = SkippedFiles.with_flow_failures(SkippedFiles.new(root: Rails.root).build(unit_paths), flow_failures)
       SkippedFiles.write(payload_dir, report, durable: payload_writes_durable?)
+    end
+
+    def build_namespace_files
+      return {} unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
+
+      NamespaceFiles.new(root: Rails.root).build(@dependency_graph)
+    end
+
+    def published_namespace_files
+      return nil unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
+
+      graph_path = payload_dir.join('dependency_graph.json')
+      return nil unless graph_path.file?
+
+      published = JSON.parse(AtomicFile.read(graph_path))
+      published.is_a?(Hash) && published['namespace_files'].is_a?(Hash) ? published['namespace_files'] : {}
+    rescue JSON::ParserError, IOError, SystemCallError
+      nil
+    end
+
+    def namespace_files_changed?(previous = published_namespace_files)
+      return false if previous.nil?
+
+      build_namespace_files != previous
     end
 
     # @return [Array(Hash, Hash)] the report for the reconciled graph and the

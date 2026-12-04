@@ -108,6 +108,8 @@ module Woods
 
       def table_name(unit)
         metadata = unit['metadata'] || {}
+        return nil if metadata['abstract_class']
+
         metadata['table_name'] || table_unit(unit)&.dig('metadata', 'table_name')
       end
 

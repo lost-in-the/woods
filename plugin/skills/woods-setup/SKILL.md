@@ -56,9 +56,9 @@ This skill describes the Woods 2.x line; the authoritative minimum version lives
 ## Install and inspect
 
 Choose the published version using the canonical
-[installation guide](https://github.com/lost-in-the/woods/blob/v2.1.0/docs/GETTING_STARTED.md#1-install-the-gem)
-and confirm the selected version on RubyGems. For the 2.1 line, use
-`gem "woods", "~> 2.1"` in the development group. Older releases and prereleases
+[installation guide](https://github.com/lost-in-the/woods/blob/v2.2.0/docs/GETTING_STARTED.md#1-install-the-gem)
+and confirm the selected version on RubyGems. For the 2.2 line, use
+`gem "woods", "~> 2.2"` in the development group. Older releases and prereleases
 need their matching tag docs; a stable constraint does not select prereleases.
 Verify installed capabilities: installing this plugin does not update the gem.
 Then run:
@@ -95,6 +95,26 @@ writer major version below 2. Run a full `woods:extract` as the upgrade baseline
 A generation with no writer field can be an early v2 beta; absence alone does
 not identify v1. Read compatibility and a successful validation never replace
 the required full migration.
+
+## Upgrading from 2.1 to 2.2
+
+Run one full `bin/rails woods:extract` and `bin/rails woods:validate` after
+upgrading to Woods `2.2.0` before resuming incremental writes: Woods 2.2
+establishes reference-cache format 10 (adding `constant_registry` edges and
+`metadata.dynamic_dispatch` hints), extracts application-owned abstract
+ActiveRecord base classes, publishes `namespace_files`, and adds tokenized
+multi-word search with `offset`/`limit` pagination. Remove any Console MCP
+settings before booting (see `woods-console-disable`).
+
+## Optional: mount Woods Map (visual browser explorer)
+
+After `woods:extract` and `woods:validate` succeed, offer the companion
+`woods-map` Rails Engine when the user wants a visual browser UI over the
+published index (`gem "woods-map", "~> 0.1", group: :development`, guarded by
+`if defined?(WoodsMap::Engine) && (Rails.env.development? || ENV["WOODS_MAP"] == "1")`
+in `config/routes.rb`). Keep remote access fail-closed beyond loopback and
+follow the `woods-map` skill for remote auth, guarded initializers,
+reverse-proxy origins, and the optional RubyLLM Guide.
 
 ## Extract and verify
 
@@ -181,7 +201,7 @@ override; the shared root selects the primary checkout's HEAD. Follow the
 [worktree mount guide](https://github.com/lost-in-the/woods/blob/v2.1.0/docs/TROUBLESHOOTING.md#git-directory-mounts-for-linked-worktrees).
 
 Reconnect and call `woods_status`, then `search`, `lookup`, and `dependents` for a known class.
-The normal Index Server has 16 tools (15 before Woods `2.2.0`, which adds `path`).
+The normal Index Server has 16 tools (14 in Woods `2.1.0`; `2.2.0` adds `path` and `diagram`).
 `codebase_retrieve` requires configured embeddings in semantic mode.
 See the lexical capability check below for the opt-in provider-free mode.
 

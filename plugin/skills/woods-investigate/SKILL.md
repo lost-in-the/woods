@@ -12,7 +12,7 @@ Woods is runtime evidence: resolved routes, schema, associations, callbacks, inl
 Supporting servers include concise MCP initialization/discovery guidance without
 this plugin. That feature (#402) is available in Woods `2.0.0.beta3`; check the
 installed server version, and do not require it from protocol `2024-11-05`.
-Follow the [agent guide](https://github.com/lost-in-the/woods/blob/v2.1.0/docs/AGENT_GUIDE.md)
+Follow the [agent guide](https://github.com/lost-in-the/woods/blob/v2.2.0/docs/AGENT_GUIDE.md)
 when instructions are absent. A registered tool does not establish retrieval
 readiness or authorize maintenance or access to live application data.
 
@@ -20,7 +20,13 @@ Call `woods_status` before relying on the index. Require a ready index with a cu
 
 ## The default loop
 
-1. **Discover** with `search` when the exact identifier is unknown (regex `query`, or safer `exact_prefix`/`exact_suffix` for namespaced names; restrict `types`).
+1. **Discover** with `search` when the exact identifier is unknown. In Woods
+   `2.2.0` and later, plain whitespace-separated queries (e.g. `reports controller`)
+   tokenize with AND semantics across camelCase, `::`, `_`, and path segments,
+   rank by exact/prefix/centrality, and support `offset`/`limit` with exact
+   `total_matches` for typed in-memory identifier searches (`null` on legacy
+   untyped summaries); Ruby regex `query` and literal `exact_prefix`/`exact_suffix`
+   remain available. Restrict `types` when known.
 2. **Inspect** the best match with `lookup`.
    To read one method, `lookup` `Owner#method` or `Owner.method` (Woods 2.2).
    The answer is that method's lines and source, a member of unit `Owner`, not a unit.
@@ -37,7 +43,12 @@ Identifiers are namespaced and typed; never invent one from a filename when `sea
 
 - **Code review / change impact**: `lookup` the changed unit, then `dependents` at depth 1 before going deeper. Group results by relationship type and layer; report direct dependents separately from inferred downstream impact. Where the server reports `dependent_counts`, quote its headline (code, plus mapped tests only when `reverse_includes_tests` is on) and family counts as recorded dependents, and read `at least` counts as lower bounds; never call them what will break. To review only code, pass `families: ["code"]` rather than `types`: it filters after the walk, so code reached through a factory, migration or doc is still listed. A graph edge is not test coverage — select tests from mappings and repository search.
 - **Audit / architecture assessment**: `graph_analysis` for orphans, dead ends, hubs, cycles, bridges, cross-database edges, volatile dependencies, and undeclared package edges; `domain_clusters` for architectural domains; `pagerank` for high-impact units worth reading first.
-- **Investigating behavior / debugging**: find the exact indexed unit with `search` and `lookup`, then use `trace_flow` with `UnitIdentifier` or `UnitIdentifier#method` (for example, `CheckoutService#order`). Bare `order` names a unit, potentially a factory, rather than locating an application method. Receiverless local calls may remain unexpanded; inspect their source or trace the owning unit's method explicitly. Flow output is not proof of runtime execution or exhaustive call coverage. See the [flow workflow](https://github.com/lost-in-the/woods/blob/v2.1.0/docs/AGENT_GUIDE.md#trace-a-feature-flow).
+- **Investigating behavior / debugging**: find the exact indexed unit with `search` and `lookup`, then use `trace_flow`
+  with `UnitIdentifier` or `UnitIdentifier#method` (for example, `CheckoutService#order`). Bare `order` names a unit,
+  potentially a factory, rather than locating an application method. Receiverless local calls may remain unexpanded;
+  inspect their source or trace the owning unit's method explicitly. Flow output is not proof of runtime execution or
+  exhaustive call coverage. See the
+  [flow workflow](https://github.com/lost-in-the/woods/blob/v2.2.0/docs/AGENT_GUIDE.md#trace-a-feature-flow).
 - **Onboarding**: `structure` for the codebase overview, `lookup` and `dependencies`/`dependents` for a unit's neighborhood, and `domain_clusters` for the domain map, then the default loop on the units that matter.
 - **How one unit reaches another** (Woods `2.2.0` and later; check the connected server's tool list):
   `path` with `from` and `to` returns the shortest chain of published edges, one hop per line with its `via` labels.
@@ -51,7 +62,7 @@ Identifiers are namespaced and typed; never invent one from a filename when `sea
 
 ## Boundaries
 
-The normal packaged Index Server registers 16 tools (15 before Woods `2.2.0`, which adds `path`).
+The normal packaged Index Server registers 16 tools (14 in Woods `2.1.0`; `2.2.0` adds `path` and `diagram`).
 Conditional schemas register only when their wiring is configured:
 use the connected server's own tool list, never the source inventory.
 Use Index tools for structure; the Console MCP server, which read live data, was removed in Woods 2.2.0.
@@ -167,16 +178,24 @@ an automatic gate. See the
 
 ## Report evidence
 
-Name the tools and exact identifiers used, cite the source paths Woods returned, separate direct Woods evidence from inference, and state generation/staleness caveats. Say when a claim still needs source or test verification.
+Name the tools and exact identifiers used, cite the source paths Woods returned,
+separate direct Woods evidence from inference, and state generation/staleness
+and dynamic-dispatch caveats (`metadata.dynamic_dispatch` and `constant_registry`
+edges in Woods `2.2.0`). Say when a claim still needs source or test
+verification. If the host mounts Woods Map (see the `woods-map` skill), include
+clickable `/woods/units/:type/*identifier`, `/woods/impact?focus=...`, or
+`/woods/trail?entry=...&gen=N` links alongside the MCP generation number (unit
+and impact links open the generation current when clicked; Trail accepts `gen`).
 
-Canonical guides: [AGENT_GUIDE.md](https://github.com/lost-in-the/woods/blob/v2.1.0/docs/AGENT_GUIDE.md), [MCP_TOOL_COOKBOOK.md](https://github.com/lost-in-the/woods/blob/v2.1.0/docs/MCP_TOOL_COOKBOOK.md).
+Canonical guides: [AGENT_GUIDE.md](https://github.com/lost-in-the/woods/blob/v2.2.0/docs/AGENT_GUIDE.md),
+[MCP_TOOL_COOKBOOK.md](https://github.com/lost-in-the/woods/blob/v2.2.0/docs/MCP_TOOL_COOKBOOK.md).
 
 ## Lexical retrieval capability check
 
-This is a development capability. Before proposing it, verify the installed gem
-exposes `Woods::Configuration#retrieval_mode` and its matching guide documents
-`WOODS_RETRIEVAL_MODE`. Keep the installed-version preflight; do not infer support
-from the plugin version or an unreleased checkout.
+Lexical retrieval is available from `2.0.0.beta3`. Before proposing it, verify
+the installed gem exposes `Woods::Configuration#retrieval_mode` and its matching
+guide documents `WOODS_RETRIEVAL_MODE`. Keep the installed-version preflight; do
+not infer support from the plugin version or an unreleased checkout.
 
 When status reports lexical mode, use the matching fields/terms as discovery
 evidence and verify key units with `lookup`. At most 20 eligible matching

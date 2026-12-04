@@ -50,7 +50,8 @@ module Woods
         scopes = Scopes.new(extra_roots: @manifest.data.fetch('extra_roots'))
         return unknown('input_rules_changed') unless scopes.fingerprint == @manifest.data.fetch('rules')
 
-        current = Scanner.new(root: @root, output_dir: @output_dir, key: key, scopes: scopes, **@limits).call
+        current = Scanner.new(root: @root, output_dir: @output_dir, key: key, scopes: scopes,
+                              priority_paths: @manifest.priority_paths, **@limits).call
         compare(current)
       rescue PrivateKey::Unavailable => e
         unknown(e.message)
@@ -66,7 +67,9 @@ module Woods
         previous.each { |scope, paths| compare_scope(scope, paths, changes, current) }
         add_new_scopes(previous, changes, current) if complete?(current)
         reasons = coverage_reasons(current)
-        summarized(changes, reasons, current).merge('coverage' => Manifest.coverage(previous, current.fetch('files')))
+        coverage = Manifest.coverage(previous, current.fetch('files'), complete: current['complete'],
+                                                                       checked_paths: current['checked_paths'])
+        summarized(changes, reasons, current).merge('coverage' => coverage)
       end
 
       def complete?(current)
