@@ -73,7 +73,7 @@ if defined?(WoodsMap)
 
     # Optional alternatives (never commit secrets):
     # config.basic_auth = ENV["WOODS_MAP_BASIC_AUTH"]
-    # config.allowed_cidrs = ["100.64.0.0/10"] # or set WOODS_MAP_ALLOWED_CIDRS in env
+    # config.allowed_cidrs = ENV.fetch("WOODS_MAP_ALLOWED_CIDRS", "").split(",")
     # config.allowed_origins = ["https://map.example.com"]
     # config.token = ENV["WOODS_MAP_TOKEN"]
     # config.require_token = true

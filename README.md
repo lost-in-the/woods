@@ -60,7 +60,8 @@ These steps are for **Woods 2.x**. Choose a published 2.x version from [RubyGems
 <!-- release-state:version-banner -->
 <!-- release-state:end -->
 
-Add `gem "woods", "~> 2.2"` to your Gemfile's `:development` group for the 2.2 line. For an older release or a prerelease, use its published version and matching tag documentation. Then run:
+Add `gem "woods", "~> 2.2"` to your Gemfile's `:development` group for the 2.2 line. For an older release or a
+prerelease, use its published version and matching tag documentation. Then run:
 
 ```bash
 bundle install

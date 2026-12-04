@@ -115,7 +115,8 @@ RSpec.describe Woods::MCP::IndexReader do
         original.call(candidate, *args, &block)
       end
 
-      expect { in_us_ascii_locale { reader.find_unit('Café', type: 'model') } }.to raise_error(Errno::ELOOP)
+      expect { in_us_ascii_locale { reader.find_unit('Café', type: 'model') } }
+        .to raise_error(IOError, /symlink unit file/)
     end
 
     it 'rejects a unit replaced with a FIFO before opening without blocking' do

@@ -81,7 +81,8 @@ reasons; it does not establish complete reference coverage.
 `constantize` or `safe_constantize`.
 For example, `ITEMS.map { |key| Catalog.const_get(key.to_s.camelize) }` can link the registry to `Catalog::Header`.
 Woods follows literal collections through iteration, hash lookups, simple local assignments and namespace interpolation.
-A `Registry.fetch(key)` or `Registry.resolve(key)` can also supply candidates from a single conventional list like `ITEMS`.
+A `Registry.fetch(key)` or `Registry.resolve(key)` can also supply candidates from a single conventional list like
+`ITEMS`.
 Only a candidate resolving to an indexed class or module receives a `constant_registry` edge, with static evidence.
 The optional `metadata.dynamic_dispatch.roles` array identifies a `registry` or a potential webhook/event `handler`.
 A handler hint can explain an empty caller list when application code dispatches by name.
