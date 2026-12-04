@@ -148,5 +148,50 @@ RSpec.describe 'Index and source containment' do
         expect(rake.extract_all.map(&:identifier)).to eq(['sample'])
       end
     end
+
+    it 'refuses symlinked generation.json, escaping seed_payload, and i18n escapes or alias bombs' do
+      require 'woods/extractors/i18n_extractor'
+      require 'woods/extractor'
+      Dir.mktmpdir do |other|
+        outside_gen = File.join(other, 'gen.json')
+        File.write(outside_gen, JSON.generate(number: 5, token: 'abc', updated_at: '2026-01-01T00:00:00Z'))
+        File.symlink(outside_gen, File.join(tmp_dir, 'generation.json'))
+        gen = Woods::Generation.new(output_dir: tmp_dir)
+        expect(gen.current).to eq(Woods::Generation::UNPUBLISHED)
+        expect { gen.current! }.to raise_error(Woods::Generation::InvalidMarker)
+
+        outside_payload = File.join(other, 'payload')
+        FileUtils.mkdir_p(outside_payload)
+        File.write(File.join(outside_payload, 'leak.json'), '{}')
+        stage = Pathname.new(File.join(tmp_dir, 'stage'))
+        FileUtils.mkdir_p(stage)
+        extractor = Woods::Extractor.allocate
+        extractor.instance_variable_set(:@output_dir, Pathname.new(tmp_dir))
+        extractor.instance_variable_set(:@payload_dir, stage)
+        extractor.instance_variable_set(:@payload_store, Woods::PayloadStore.new(output_dir: tmp_dir))
+        rel = Pathname.new(outside_payload).relative_path_from(Pathname.new(tmp_dir)).to_s
+        marker = Woods::Generation::Marker.new(number: 1, token: 't', updated_at: nil, payload: rel)
+        extractor.send(:seed_payload, marker)
+        expect(File.exist?(stage.join('leak.json'))).to be(false)
+
+        outside_yml = File.join(other, 'escape.yml')
+        File.write(outside_yml, "en:\n  secret: leaked\n")
+        locales = File.join(tmp_dir, 'config/locales')
+        FileUtils.mkdir_p(locales)
+        link = File.join(locales, 'escape.yml')
+        File.symlink(outside_yml, link)
+        bomb = create_file('config/locales/bomb.yml', <<~YAML)
+          en:
+            a: &a ["x", "x", "x", "x", "x", "x", "x", "x", "x", "x"]
+            b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]
+            c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]
+            d: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]
+            e: &e [*d, *d, *d, *d, *d, *d, *d, *d, *d, *d]
+        YAML
+        i18n = Woods::Extractors::I18nExtractor.new
+        expect(i18n.extract_i18n_file(link)).to be_nil
+        expect(i18n.extract_i18n_file(bomb)).to be_nil
+      end
+    end
   end
 end

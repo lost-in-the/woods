@@ -1119,11 +1119,32 @@ module Woods
     # @param marker [Woods::Generation::Marker] the published generation
     # @return [void]
     def seed_payload(marker)
-      if marker.payload && (source = @output_dir.join(marker.payload)).directory?
+      if marker.payload && !marker.payload.empty? && (source = contained_payload_source(marker.payload))
         @payload_store.clone(source, @payload_dir)
       else
         seed_payload_from_flat_root
       end
+    end
+
+    def contained_payload_source(name)
+      return nil if name.include?("\0") || Pathname.new(name).absolute?
+
+      segments = Pathname.new(name).each_filename.to_a
+      return nil if segments.empty? || segments.any? { |seg| seg == '..' }
+
+      cursor = @output_dir
+      segments.each do |segment|
+        cursor = cursor.join(segment)
+        return nil if File.symlink?(cursor.to_s)
+      end
+      return nil unless cursor.directory?
+
+      root_real = File.realpath(@output_dir.to_s)
+      target_real = File.realpath(cursor.to_s)
+      prefix = root_real.end_with?('/') ? root_real : "#{root_real}/"
+      target_real.start_with?(prefix) ? cursor : nil
+    rescue SystemCallError
+      nil
     end
 
     # Uses {PayloadStore#link_or_copy} rather than a bare +FileUtils.ln+ for
