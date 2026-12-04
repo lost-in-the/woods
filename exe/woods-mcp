@@ -11,35 +11,52 @@
 # them via the Model Context Protocol (stdio transport).
 # Does NOT require Rails — only reads pre-extracted data.
 
-# A wrapper can exec this file directly, bypassing RubyGems' generated launcher.
-# Activate this installed gem before optional requires select dependency versions.
-# Source checkouts continue to use their calling bundle.
-Gem::Specification.find_all_by_name('woods').find do |spec|
-  File.realpath(spec.full_gem_path) == File.realpath(File.expand_path('..', __dir__))
-end&.activate
-
-# Suppress json-schema MultiJSON deprecation notice that would otherwise pollute
-# stderr during MCP stdio transport. The deprecation fires the first time
-# +json-schema+ is required — earlier revisions set the flag *after* the
-# +require_relative '../lib/woods'+ chain, which lost the race. Any MCP client
-# that parses stderr would trip on the banner. Require +json-schema+ explicitly,
-# set the flag, *then* load Woods.
 begin
-  require 'json-schema'
-  JSON::Validator.use_multi_json = false if defined?(JSON::Validator) && JSON::Validator.respond_to?(:use_multi_json=)
-rescue LoadError
-  # json-schema isn't in every bundle — MCP clients without schema validation
-  # just don't see the deprecation notice either.
-end
+  # A wrapper can exec this file directly, bypassing RubyGems' generated launcher.
+  # Activate this installed gem before optional requires select dependency versions.
+  # Source checkouts continue to use their calling bundle.
+  Gem::Specification.find_all_by_name('woods').find do |spec|
+    File.realpath(spec.full_gem_path) == File.realpath(File.expand_path('..', __dir__))
+  end&.activate
 
-require_relative '../lib/woods'
-require_relative '../lib/woods/dependency_graph'
-require_relative '../lib/woods/graph_analyzer'
-require_relative '../lib/woods/mcp/server'
-require_relative '../lib/woods/mcp/stdio_transport'
-require_relative '../lib/woods/mcp/bootstrapper'
-require_relative '../lib/woods/embedding/text_preparer'
-require_relative '../lib/woods/embedding/indexer'
+  # Suppress json-schema MultiJSON deprecation notice that would otherwise pollute
+  # stderr during MCP stdio transport. The deprecation fires the first time
+  # +json-schema+ is required — earlier revisions set the flag *after* the
+  # +require_relative '../lib/woods'+ chain, which lost the race. Any MCP client
+  # that parses stderr would trip on the banner. Require +json-schema+ explicitly,
+  # set the flag, *then* load Woods.
+  begin
+    require 'json-schema'
+    JSON::Validator.use_multi_json = false if defined?(JSON::Validator) && JSON::Validator.respond_to?(:use_multi_json=)
+  rescue LoadError
+    # json-schema isn't in every bundle — MCP clients without schema validation
+    # just don't see the deprecation notice either.
+  end
+
+  require_relative '../lib/woods'
+  require_relative '../lib/woods/dependency_graph'
+  require_relative '../lib/woods/graph_analyzer'
+  require_relative '../lib/woods/mcp/server'
+  require_relative '../lib/woods/mcp/stdio_transport'
+  require_relative '../lib/woods/mcp/bootstrapper'
+  require_relative '../lib/woods/embedding/text_preparer'
+  require_relative '../lib/woods/embedding/indexer'
+rescue LoadError => e
+  begin
+    require 'rbconfig'
+    require_relative '../lib/woods/version' unless defined?(Woods::VERSION)
+  rescue LoadError
+    nil
+  end
+  gem_root = File.expand_path('..', __dir__)
+  ruby_bin = defined?(RbConfig) ? RbConfig.ruby : 'ruby'
+  version = defined?(Woods::VERSION) ? Woods::VERSION : 'unloaded'
+  detail = e.message.to_s.tr("\r\n", ' ')
+  warn "[woods-mcp] LoadError: #{detail} " \
+       "(ruby=#{ruby_bin} #{RUBY_VERSION}, woods=#{version}, root=#{gem_root}). " \
+       'Run through the application bundle (bundle exec woods-mcp-start) or a Ruby with Woods dependencies.'
+  exit 2
+end
 
 # Accepted here too, so a wrapper that forwards it does not name it as the
 # index. Only woods-mcp-start refuses a root mismatch; this server reports it.

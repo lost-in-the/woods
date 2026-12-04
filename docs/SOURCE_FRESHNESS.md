@@ -286,10 +286,13 @@ tie** with the index:
 `config/application.rb` names the application's module. So an unrelated app that
 shares generated boilerplate elsewhere in `config/` does not tie, and the same
 repository at another commit keeps the tie and reports its changes as drift.
-`coverage.application_verified` shows the application-file check when it was
-captured. `false` means changed, missing or not read. A quick check that stops at
-its budget before reading `config/application.rb` cannot establish the tie. It
-reports `unknown` and recommends `deep_check`.
+`config/application.rb` is checked first so a quick check on a large tree can
+establish the tie before its budget runs out inside `app/`.
+`coverage.application_verified` shows whether it still has its captured bytes,
+and `coverage.application_checked` shows whether the scan reached it. If a quick
+check exhausts its budget before reading `config/application.rb`, it keeps the
+budget-incomplete `unknown` result and recommends `deep_check` instead of
+rejecting the root.
 
 Without the tie, the result is `unknown` with `source_root_unavailable` and
 `root_rejected: "no_identity_match"`, not drift.

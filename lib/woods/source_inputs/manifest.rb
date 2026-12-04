@@ -40,19 +40,33 @@ module Woods
       # Names the application's module, so its bytes tie a tree to an app.
       APPLICATION = 'config/application.rb'
 
+      # Priority paths to check first during bounded verification so the
+      # application identity tie is resolved before walking `app/`.
+      #
+      # @return [Array<String>]
+      def priority_paths
+        @data.fetch('scopes').each_value.any? { |paths| paths.key?(APPLICATION) } ? [APPLICATION] : []
+      end
+
       # How much of the recorded baseline a check read and found unchanged:
       # a bounded check that stops early can still say "no drift in N of M"
       # rather than only "unknown". `application_verified`, present when
-      # {APPLICATION} was captured, says whether it still has its bytes.
+      # {APPLICATION} was captured, says whether it still has its bytes;
+      # `application_checked` distinguishes a mismatch/absence from a scan
+      # that hit its budget before reading {APPLICATION}.
       #
       # @param previous [Hash{String => Hash{String => String}}] {#expanded}
       # @param files [Hash{String => String}] identities a scan read
+      # @param complete [Boolean] whether the scan finished without error
+      # @param checked_paths [Array<String>, nil] priority paths resolved during the scan
       # @return [Hash]
-      def self.coverage(previous, files)
+      def self.coverage(previous, files, complete: true, checked_paths: nil)
         recorded = previous.each_value.with_object({}) { |paths, all| all.merge!(paths) }
+        has_app = recorded.key?(APPLICATION)
+        app_checked = (files.key?(APPLICATION) || complete || Array(checked_paths).include?(APPLICATION) if has_app)
         { 'recorded_files' => recorded.size, 'verified_files' => recorded.count { |path, id| files[path] == id },
-          'application_verified' => (files[APPLICATION] == recorded[APPLICATION] if recorded.key?(APPLICATION)) }
-          .compact
+          'application_verified' => (files[APPLICATION] == recorded[APPLICATION] if has_app),
+          'application_checked' => app_checked }.compact
       end
 
       # What a check compares, as status reports it: the consumer scopes this

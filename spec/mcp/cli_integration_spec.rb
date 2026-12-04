@@ -421,6 +421,33 @@ RSpec.describe 'MCP CLI integration' do
           expect(err).not_to match(/from .+\.rb:\d+:in/) # backtrace frame
         end
       end
+
+      it 'exits 2 with one LoadError diagnostic line on stderr when a dependency is missing' do
+        preload = <<~RUBY
+          module Kernel
+            alias_method :woods_orig_require, :require
+            def require(name)
+              raise LoadError, "cannot load such file -- \#{name}" if name == 'mcp'
+              woods_orig_require(name)
+            end
+          end
+        RUBY
+
+        Dir.mktmpdir do |dir|
+          shim = File.join(dir, 'block_mcp.rb')
+          File.write(shim, preload)
+          env = { 'BUNDLE_GEMFILE' => File.join(gem_root, 'Gemfile') }
+
+          out, err, status = Open3.capture3(env, 'bundle', 'exec', 'ruby', '-r', shim, ruby_bin, fixture_dir)
+          err = utf8(err)
+
+          expect(status.exitstatus).to eq(2)
+          expect(out).to eq('')
+          expect(err).to match(/^\[woods-mcp\] LoadError: cannot load such file -- mcp/)
+          expect(err).to include("woods=#{Woods::VERSION}", "root=#{gem_root}", 'ruby=')
+          expect(err).not_to match(/from .+\.rb:\d+:in/)
+        end
+      end
     end
   end
 end

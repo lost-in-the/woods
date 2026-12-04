@@ -29,12 +29,13 @@ module Woods
       #   [stamp, identity] from an earlier scan in this process. A file whose
       #   device, inode, size, mtime and ctime all match keeps that identity
       #   without being re-read; any difference re-hashes it.
-      def initialize(root:, output_dir:, key:, scopes: Scopes.new, known: {}, **limits) # rubocop:disable Metrics/ParameterLists -- one keyword per binding
+      def initialize(root:, output_dir:, key:, scopes: Scopes.new, known: {}, priority_paths: [], **limits) # rubocop:disable Metrics/ParameterLists -- one keyword per binding
         @root = SourcePathEncoding.expand(root)
         @output_dir = SourcePathEncoding.expand(output_dir)
         @key = key
         @scopes = scopes
         @known = known
+        @priority_paths = Array(priority_paths)
         @limits = DEFAULT_LIMITS.merge(limits)
         return if @limits.values.all? { |value| value.is_a?(Numeric) && value.finite? && value.positive? }
 
@@ -70,6 +71,8 @@ module Woods
         @visited = 0
         @reused = 0
         @directory_links = {}
+        @priority_visited = {}
+        @priority_checked = {}
       end
 
       def walk
@@ -77,11 +80,75 @@ module Woods
 
         @resolved_root = SourcePathEncoding.utf8!(File.realpath(@root))
         @resolved_output = File.directory?(@output_dir) ? resolved_path(@output_dir) : nil
+        scan_priority_paths
         pending = children(@root).map { |path| [path, [@resolved_root]] }
         until pending.empty?
           path, ancestors = pending.pop
           scan_entry(path, pending, ancestors)
         end
+      end
+
+      def scan_priority_paths
+        @priority_paths.each { |relative| scan_priority_path(relative) }
+      end
+
+      def scan_priority_path(relative)
+        check_budget!
+        parts = priority_parts(relative)
+        return unless parts
+
+        ancestors = resolve_priority_ancestors(parts[0...-1])
+        return @priority_checked[relative] = true unless ancestors
+
+        visit_priority_leaf(File.join(@root, relative), relative, ancestors.last)
+      rescue SystemCallError, IOError
+        @priority_checked[relative] = true
+      end
+
+      def priority_parts(relative)
+        parts = relative.to_s.split('/')
+        parts unless parts.empty? || parts.any? { |part| part.empty? || part == '.' || part == '..' }
+      end
+
+      def resolve_priority_ancestors(directories)
+        ancestors = [@resolved_root]
+        current_rel = nil
+        directories.each do |segment|
+          current_rel = current_rel ? "#{current_rel}/#{segment}" : segment
+          real = resolve_priority_dir(File.join(@root, current_rel), current_rel, ancestors)
+          return nil unless real
+
+          ancestors << real
+        end
+        ancestors
+      end
+
+      def resolve_priority_dir(dir_path, current_rel, ancestors)
+        return nil if ignored_directory?(dir_path, current_rel)
+
+        stat = File.lstat(dir_path)
+        return nil unless directory_entry?(dir_path, stat)
+
+        real = resolved_path(dir_path)
+        return nil if inside_output_dir?(real) || ancestors.include?(real)
+
+        @directory_links[dir_path] = real if stat.symlink?
+        real
+      end
+
+      def inside_output_dir?(real)
+        @resolved_output && (real == @resolved_output || real.start_with?("#{@resolved_output}/"))
+      end
+
+      def visit_priority_leaf(path, relative, parent)
+        stat = File.lstat(path) unless ignored_directory?(path, relative)
+        return @priority_checked[relative] = true if !stat || directory_entry?(path, stat)
+
+        @visited += 1
+        check_budget!
+        visit(path, relative, stat, parent)
+        @priority_visited[relative] = true
+        @priority_checked[relative] = true
       end
 
       def scan_entry(path, pending, ancestors)
@@ -90,7 +157,7 @@ module Woods
         return unless path
 
         relative = path.delete_prefix("#{@root}/")
-        return if ignored_directory?(path, relative)
+        return if @priority_visited[relative] || ignored_directory?(path, relative)
 
         stat = File.lstat(path)
         if directory_entry?(path, stat)
@@ -117,7 +184,7 @@ module Woods
       # any consumed file outside the root before opening its contents.
       def descend(path, relative, pending, ancestors, symlink:)
         real = SourcePathEncoding.utf8!(File.realpath(path))
-        return if @resolved_output && (real == @resolved_output || real.start_with?("#{@resolved_output}/"))
+        return if inside_output_dir?(real)
 
         if ancestors.include?(real)
           error('source_directory_cycle', relative)
@@ -286,14 +353,16 @@ module Woods
       end
 
       def result
-        { 'root' => @root, 'key_id' => @key.identifier, 'rules' => @scopes.fingerprint,
-          'captured_at' => @captured_at,
-          'extra_roots' => @scopes.extra_roots, 'files' => @files.sort.to_h,
-          'scope_paths' => @scope_paths.transform_values(&:sort).sort.to_h,
-          'errors' => @errors, 'complete' => @errors.empty?,
-          'metrics' => { 'visited_files' => @visited, 'hashed_files' => @files.size - @reused,
-                         'reused_files' => @reused, 'bytes' => @bytes,
-                         'elapsed_ms' => ((monotonic - @started) * 1000).round(3) } }
+        data = { 'root' => @root, 'key_id' => @key.identifier, 'rules' => @scopes.fingerprint,
+                 'captured_at' => @captured_at,
+                 'extra_roots' => @scopes.extra_roots, 'files' => @files.sort.to_h,
+                 'scope_paths' => @scope_paths.transform_values(&:sort).sort.to_h,
+                 'errors' => @errors, 'complete' => @errors.empty?,
+                 'metrics' => { 'visited_files' => @visited, 'hashed_files' => @files.size - @reused,
+                                'reused_files' => @reused, 'bytes' => @bytes,
+                                'elapsed_ms' => ((monotonic - @started) * 1000).round(3) } }
+        data['checked_paths'] = @priority_checked.keys.sort unless @priority_paths.empty?
+        data
       end
 
       def monotonic
