@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-04
+
 ### Fixed
 
 - Report the combined result of all maintenance CI jobs through the required CI gate.
@@ -22,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Retain the immediately preceding credential set through one rotation window across live response and diagnostic scanners.
 - Bound Console responses with configurable whole-value and encoded-result budgets, and apply a default SQL row cap before fetching. Oversized results receive a content-free refusal; EXPLAIN remains subject to byte limits without a row wrapper. See the Console guide for compatibility and allocation limits.
 - Isolate Console database work in a rolled-back transaction or savepoint on the leased connection, preserving caller transaction state and adapter timeout settings.
+- Harden Console SQL policy checks for SQLite parameter tokens, primary-key aliases and ambiguous duplicate output names. Refuse unresolved positional ordering/grouping over wildcard projections, including mixed projections and alternate integer spellings. Reject unterminated comments before applying fetch limits, and bound sparse Markdown table expansion before rendering. Existing ordinary reads remain available; newly refused ambiguous SQL should use declared unaliased columns or structured Console tools.
+- Preserve SQL result column identity when applying Console row caps across supported adapters. Report row-cap truncation explicitly and refuse unsupported row-count clauses. Keep diagnostic credential refresh and native adapter regression checks aligned across maintenance lines. Refuse ambiguous protected SQLite result headers.
 
 ## [2.1.0] - 2026-09-28
 
