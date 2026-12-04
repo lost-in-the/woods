@@ -1029,16 +1029,20 @@ module Woods
       end
       private :search_in_degree_map
 
-      # The deep-field budget for one search: an explicit unit count
-      # (+max_scan+, then WOODS_SEARCH_MAX_SCAN) alone, or by default no unit
-      # count and the byte and wall-time caps.
+      # The deep-field budget for one search: a per-call +max_scan+ caps unit
+      # count while keeping the default byte and wall-time safety caps;
+      # WOODS_SEARCH_MAX_SCAN replaces the default byte and time caps with a
+      # unit count; otherwise the byte and wall-time caps govern.
       #
       # @param max_scan [Integer, nil] per-call unit count
       # @return [Hash{Symbol => Numeric, nil}] +units+, +bytes+, +seconds+; nil is unbounded
       def search_scan_budget(max_scan)
+        if max_scan
+          return { units: max_scan, bytes: DEFAULT_SEARCH_MAX_SCAN_BYTES, seconds: DEFAULT_SEARCH_MAX_SCAN_SECONDS }
+        end
+
         env = ENV.fetch('WOODS_SEARCH_MAX_SCAN', '').to_s.strip.to_i
-        units = max_scan || (env if env.positive?)
-        return { units: units, bytes: nil, seconds: nil } if units
+        return { units: env, bytes: nil, seconds: nil } if env.positive?
 
         { units: nil, bytes: DEFAULT_SEARCH_MAX_SCAN_BYTES, seconds: DEFAULT_SEARCH_MAX_SCAN_SECONDS }
       end

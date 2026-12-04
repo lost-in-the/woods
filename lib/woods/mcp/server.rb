@@ -1585,6 +1585,7 @@ module Woods
                   types: types,
                   exclude_types: exclude_types, **scope_options
                 )
+                bootstrap_state&.recover_provider!
               rescue Woods::MCP::Hydration::Warming
                 next warming_response.call(hydration, 'codebase_retrieve')
               rescue Retrieval::Scope::InvalidScopeError => e
@@ -2800,7 +2801,7 @@ module Woods
                          'every other tool answers a retryable building result. ' \
                          'Returns extraction metadata ' \
                          '(last run, unit counts, git SHA, staleness in seconds), retriever/embedding configuration, ' \
-                         'bootstrap state (hydrated / degraded / not_configured / failed + reason), cache hydration ' \
+                         'bootstrap state (hydrated / degraded / not_configured + reason), cache hydration ' \
                          '(hydration.state: warming / ready / failed + error), and feature flags. ' \
                          'Top-level `ready` describes structural index availability. ' \
                          'index.git_enrichment says whether Git facts are trustworthy: state (available, degraded, ' \

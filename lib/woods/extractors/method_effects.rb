@@ -228,7 +228,7 @@ module Woods
       def analyze(definition)
         read = @analyzer.method_effects(definition.node)
         scanned = read || {}
-        sends = method_sends(definition.node)
+        sends, same_receiver_sends = collect_sends(definition.node)
         {
           analysis_status: read ? CallbackAnalyzer::ANALYZED : CallbackAnalyzer::SOURCE_UNAVAILABLE,
           effects: {
@@ -239,7 +239,7 @@ module Woods
             events_published: events_published(sends),
             external_calls: external_calls(sends)
           },
-          calls: same_class_calls(method_sends(definition.node, same_receiver: true), definition)
+          calls: @definitions.size > 1 ? same_class_calls(same_receiver_sends, definition) : []
         }
       end
 
@@ -247,28 +247,55 @@ module Woods
       # keep self; eval/exec blocks on another receiver do not, although the
       # call that obtains that receiver still runs in this method. Lambda and
       # proc bodies and `defined?` operands do not run here at all.
-      def method_sends(node, same_receiver: false)
-        sends = []
-        pending = Array(node.children).dup
-        while (child = pending.pop)
+      def collect_sends(node)
+        all_sends = []
+        same_sends = []
+        pending = node.children ? node.children.map { |child| [child, true] } : []
+        while (pair = pending.pop)
+          child = pair[0]
+          same_receiver = pair[1]
           next unless child.is_a?(Ast::Node)
-          next if %i[def defs class module].include?(child.type)
-          next if same_receiver && child.type == :sclass
-          next if FlowAnalysis::OperationExtractor::UNEVALUATED_TYPES.include?(child.type)
 
-          sends << child if child.type == :send
-          children = Array(child.children)
-          children = children.first(1) if FlowAnalysis::OperationExtractor.deferred_block?(child)
-          if same_receiver && child.type == :block
-            call = children.first
-            if call&.type == :send && RECEIVER_CHANGING_METHODS.include?(call.method_name) &&
-               call.receiver && call.receiver != 'self'
-              children = [call]
-            end
+          type = child.type
+          next if %i[def defs class module].include?(type)
+          next if FlowAnalysis::OperationExtractor::UNEVALUATED_TYPES.include?(type)
+
+          if type == :send
+            all_sends << child
+            same_sends << child if same_receiver
           end
-          pending.concat(children)
+
+          enqueue_send_children(pending, child, type, same_receiver)
         end
-        sends
+        [all_sends, same_sends]
+      end
+
+      def enqueue_send_children(pending, child, type, same_receiver)
+        children = child.children
+        return unless children
+
+        if FlowAnalysis::OperationExtractor.deferred_block?(child)
+          first = children.first
+          pending << [first, same_receiver] if first.is_a?(Ast::Node)
+          return
+        end
+
+        next_same = same_receiver && type != :sclass
+        receiver_changed = next_same && receiver_changing_block?(type, children)
+        children.each_with_index do |grandchild, index|
+          next unless grandchild.is_a?(Ast::Node)
+
+          pending << [grandchild, receiver_changed ? index.zero? : next_same]
+        end
+      end
+
+      def receiver_changing_block?(type, children)
+        return false unless type == :block
+
+        call = children.first
+        call.is_a?(Ast::Node) && call.type == :send &&
+          RECEIVER_CHANGING_METHODS.include?(call.method_name) &&
+          call.receiver && call.receiver != 'self'
       end
 
       def empty?(effects)

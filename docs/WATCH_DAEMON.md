@@ -406,7 +406,7 @@ database/schema files, `config/settings.yml`, `config/settings/*.yml`, or
 boot-captured service config
 (`config/{cable,storage,sidekiq,puma,cache,queue}.yml`, including `.yaml`)
 make the daemon write a degraded status, stop, and exit `75` for a supervisor
-to restart it. Included in Woods `2.1.1`, so do the `Rakefile`, `config.ru`, root
+to restart it. Included in Woods `2.2.0`, so do the `Rakefile`, `config.ru`, root
 gemspecs, and any Ruby under `config/` the daemon's own process loaded at boot (a
 helper required from the Rakefile or `config/application.rb`); earlier releases
 captured those for freshness but kept serving the values they no longer set
@@ -415,7 +415,7 @@ The exact matchers live in `lib/woods/reload_policy.rb`.
 
 A Ruby file under a source root the published index declares (`woods-extract
 --source-root PATH`, the manifest's `extra_roots`) is reload input like a file
-under `app/`; included in Woods `2.1.1`, earlier releases ignored such an edit
+under `app/`; included in Woods `2.2.0`, earlier releases ignored such an edit
 unless an `app/` edit happened to share its debounce window.
 
 This is `rails/spring`'s contract, copied deliberately: Spring's staleness bugs
@@ -454,7 +454,7 @@ match their source would be worse than saying so.
 
 It also happens for a Ruby file the once loader owns (`config.autoload_once_paths`):
 Rails' reloader never replaces those constants, so a live edit there would be
-published around a class still shaped as it was at boot. Included in Woods `2.1.1`,
+published around a class still shaped as it was at boot. Included in Woods `2.2.0`,
 earlier releases re-extracted and published an internally inconsistent unit with a
 healthy status. The daemon decides through the once loader's `cpath_expected_at`
 where Zeitwerk provides it (2.6.2 and later), and through the configured paths
@@ -467,7 +467,7 @@ an escalated restart (`autoload_once_paths constant changed: …` or
 A once-owned subclass of a reloadable base is a shape Rails documents as
 unsupported: after any main-loader reload it keeps the old base object, leaves
 `descendants`, and reconciliation prunes its unit on the next cycle even when
-only an unrelated file changed. Included in Woods `2.1.1`: the extractor logs
+only an unrelated file changed. Included in Woods `2.2.0`: the extractor logs
 each pruned unit whose constant the process still resolves, with the reason, and
 the daemon reports `degraded` naming them (`reconciliation pruned 1 unit(s) whose
 class still resolves: LegacyController (…); restart to restore`) on that cycle and

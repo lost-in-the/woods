@@ -323,7 +323,7 @@ Prefer a real MCP client's connection flow over a hand-written JSON-RPC pipe. Mo
 
 ### Malformed stdio frames
 
-Included in Woods `2.1.1`: both stdio servers run the SDK transport through `Woods::MCP::StdioTransport`, which answers a frame that is not valid UTF-8, or whose JSON escapes decode to invalid UTF-8 (an unpaired surrogate), with the JSON-RPC parse error (`-32700`), logs one `rejected frame` line on stderr, and keeps serving. The frame is never rewritten. Earlier releases exited with status 1 on such a frame (the `mcp` gem strips and parses it unguarded), and `woods-mcp-start` has no restart loop, so the server stayed down until the client reconnected. A frame that is merely not JSON is still answered by the SDK's own parse error.
+Included in Woods `2.2.0`: both stdio servers run the SDK transport through `Woods::MCP::StdioTransport`, which answers a frame that is not valid UTF-8, or whose JSON escapes decode to invalid UTF-8 (an unpaired surrogate), with the JSON-RPC parse error (`-32700`), logs one `rejected frame` line on stderr, and keeps serving. The frame is never rewritten. Earlier releases exited with status 1 on such a frame (the `mcp` gem strips and parses it unguarded), and `woods-mcp-start` has no restart loop, so the server stayed down until the client reconnected. A frame that is merely not JSON is still answered by the SDK's own parse error.
 
 ### Served index identity
 
@@ -694,7 +694,7 @@ lists route units only, and `codebase://type/route_file` lists route files.
 alias. The returned unit keeps its concrete type, such as `graphql_mutation`;
 prefer that concrete type for follow-up identity checks.
 
-**Included in Woods 2.1.1:** `lookup` refuses a `type` it cannot resolve with
+**Included in Woods 2.2.0:** `lookup` refuses a `type` it cannot resolve with
 `invalid_params` and lists `accepted_types` in `_meta`, the same contract as
 `search`, instead of answering `not_found` with a hint to search. An untyped
 `lookup` of an identifier published under more than one type still returns one

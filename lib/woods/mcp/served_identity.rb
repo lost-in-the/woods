@@ -161,17 +161,19 @@ module Woods
         #   names, loose or packed, in the checkout's own or common git dir
         def checkout_head(checkout)
           dir = git_dir(checkout)
-          head = text(File.binread(File.join(dir, 'HEAD'), 4096))
+          head = text(read_regular_bytes(File.join(dir, 'HEAD'), 4096))
           return head if head.match?(/\A[0-9a-f]{40,64}\z/)
           return unless head.start_with?('ref: ')
 
           ref = head.delete_prefix('ref: ')
+          return unless valid_git_ref?(ref)
+
           [dir, common_dir(dir)].uniq.each do |base|
-            loose = File.join(base, ref)
-            return text(File.binread(loose, 128)) if File.file?(loose)
+            sha = loose_ref_sha(base, ref)
+            return sha if sha
 
             packed = File.join(base, 'packed-refs')
-            sha = packed_ref(packed, ref) if File.file?(packed)
+            sha = packed_ref(packed, ref)
             return sha if sha
           end
           nil
@@ -310,7 +312,7 @@ module Woods
         def checkout_branch(checkout)
           return unless checkout
 
-          head = text(File.binread(File.join(git_dir(checkout), 'HEAD'), 4096))
+          head = text(read_regular_bytes(File.join(git_dir(checkout), 'HEAD'), 4096))
           head.start_with?('ref: refs/heads/') ? head.delete_prefix('ref: refs/heads/') : nil
         rescue SystemCallError, IOError
           nil
@@ -341,29 +343,71 @@ module Woods
           bytes.to_s.dup.force_encoding(Encoding::UTF_8).scrub('').strip
         end
 
+        def valid_git_ref?(ref)
+          ref.start_with?('refs/') && !ref.include?("\0") && !ref.match?(/[\r\n]/) &&
+            !ref.split('/').include?('..')
+        end
+
+        def loose_ref_sha(base, ref)
+          expanded_base = File.expand_path(base)
+          loose = File.expand_path(File.join(expanded_base, ref))
+          prefix = expanded_base.end_with?('/') ? expanded_base : "#{expanded_base}/"
+          return nil unless loose.start_with?(prefix)
+
+          sha = text(read_regular_bytes(loose, 128))
+          sha if sha.match?(/\A[0-9a-f]{40,64}\z/)
+        rescue SystemCallError, IOError
+          nil
+        end
+
+        def read_regular_bytes(path, limit)
+          flags = File::RDONLY | File::NONBLOCK
+          flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
+          File.open(path, flags) do |file|
+            raise IOError, "Not a regular file: #{path}" unless file.stat.file?
+
+            file.binmode.read(limit) || ''.b
+          end
+        rescue Errno::ELOOP
+          raise IOError, "Symlink refused: #{path}"
+        end
+
         # The sha packed-refs records for +ref+, streamed as bytes like the
         # other git files here.
         def packed_ref(packed, ref)
           wanted = ref.b
-          File.open(packed, 'rb') do |file|
-            file.each_line do |entry|
+          flags = File::RDONLY | File::NONBLOCK
+          flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
+          File.open(packed, flags) do |file|
+            raise IOError, "Not a regular file: #{packed}" unless file.stat.file?
+
+            file.binmode.each_line do |entry|
               sha, name = entry.split(' ', 2)
-              return text(sha) if name&.strip == wanted
+              if name&.strip == wanted
+                parsed = text(sha)
+                return parsed if parsed.match?(/\A[0-9a-f]{40,64}\z/)
+              end
             end
           end
+          nil
+        rescue SystemCallError, IOError
           nil
         end
 
         def common_dir(dir)
           pointer = File.join(dir, 'commondir')
-          File.file?(pointer) ? File.expand_path(text(File.binread(pointer, 4096)), dir) : dir
+          File.expand_path(text(read_regular_bytes(pointer, 4096)), dir)
+        rescue SystemCallError, IOError
+          dir
         end
 
         def git_dir(checkout)
           dot_git = File.join(checkout, '.git')
-          return dot_git if File.directory?(dot_git)
+          return dot_git if !File.symlink?(dot_git) && File.directory?(dot_git)
 
-          pointer = text(File.binread(dot_git, 4096)).delete_prefix('gitdir:').strip
+          pointer = text(read_regular_bytes(dot_git, 4096)).delete_prefix('gitdir:').strip
+          raise IOError, 'Empty gitdir pointer' if pointer.empty?
+
           File.expand_path(pointer, checkout)
         end
 
@@ -564,12 +608,20 @@ module Woods
       #
       # @return [String]
       def summary
-        "Serving the index of #{served_name || 'an unrecorded checkout'}" \
-          "#{" (#{served_location})" if served_location}, " \
-          "branch #{branch || 'unknown or detached'}, " \
-          "generation #{generation || 'none'}#{", updated #{generation_updated_at}" if generation_updated_at}, " \
-          "written by #{writer_label}."
+        "Serving the index of #{sanitize_line(served_name) || 'an unrecorded checkout'}" \
+          "#{" (#{sanitize_line(served_location)})" if served_location}, " \
+          "branch #{sanitize_line(branch) || 'unknown or detached'}, " \
+          "generation #{generation || 'none'}" \
+          "#{", updated #{sanitize_line(generation_updated_at)}" if generation_updated_at}, " \
+          "written by #{sanitize_line(writer_label)}."
       end
+
+      def sanitize_line(value)
+        return nil if value.nil?
+
+        value.to_s.tr("\r\n\t", ' ')
+      end
+      private :sanitize_line
 
       # @return [Array<String>] mismatch, unknown-checkout and build warnings,
       #   most severe first

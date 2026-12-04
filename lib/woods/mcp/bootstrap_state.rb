@@ -9,9 +9,10 @@ module Woods
     #
     # Status transitions flow forward: +initializing+ → +hydrating+ →
     # +hydrated+ (success path), or +initializing+/+hydrating+ → +degraded+
-    # (provider unreachable), +not_configured+ (no embedding provider and no
-    # +woods.json+: the server serves pattern/structural tools only, by
-    # design) or +failed+ (config-invalid). Every path ends in a terminal
+    # (provider unreachable or store hydration failure), or +not_configured+
+    # (no embedding provider and no +woods.json+: the server serves
+    # pattern/structural tools only, by design). Config-invalid failures raise
+    # +BootstrapError+ before the server boots. Every path ends in a terminal
     # status; a boot that stays +hydrating+ is a bug, not a mode. States are
     # mutated via {#mark} so the +woods_status+ MCP tool always reads
     # consistent values.
@@ -115,6 +116,25 @@ module Woods
         end
         self
       end
+
+      # Clear a provider-unreachable boot degradation once a live query or
+      # probe succeeds. Store hydration failures remain sticky until a reload
+      # replaces those stores ({#clear_hydration_failures!}).
+      #
+      # @param now [Time] timestamp for recovery to +:hydrated+
+      # @return [self]
+      def recover_provider!(now: Time.now.utc)
+        return self unless @status == :degraded && !hydration_failed? && provider_degraded?
+
+        @degraded_since = nil
+        mark(:hydrated, now: now)
+        self
+      end
+
+      def provider_degraded?
+        defined?(Woods::MCP::ProviderUnreachable) && @reason.is_a?(Woods::MCP::ProviderUnreachable)
+      end
+      private :provider_degraded?
 
       # Record a failed reload attempt (M7). The reload transaction is
       # all-or-nothing: the failure means the previous generation is still

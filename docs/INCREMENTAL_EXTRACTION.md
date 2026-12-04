@@ -950,7 +950,7 @@ default roots.
 
 The watch daemon applies two escalations on top of this table: a `:reload`
 path becomes `:restart` when the app cannot reload (`config.enable_reloading =
-false`) and, included in Woods `2.1.1`, when the once loader owns the file
+false`) and, included in Woods `2.2.0`, when the once loader owns the file
 (`config.autoload_once_paths`), whose constants `reload!` never replaces. The
 classifier itself stays loader-blind so it can run in a fresh process without
 Rails; see [WATCH_DAEMON.md](WATCH_DAEMON.md#restart-triggers).

@@ -1830,16 +1830,39 @@ module Woods
     def seed_payload(marker, rewritten_dirs: [], strict: false)
       # An empty name joins to the output root itself, which holds payloads/.
       named = marker.payload && !marker.payload.empty?
-      if named && (source = @output_dir.join(marker.payload)).directory?
+      if named && (source = contained_payload_source(marker.payload))
         @payload_store.clone(source, @payload_dir, without_json: rewritten_dirs)
       elsif strict && marker.payload
         raise Woods::ExtractionError,
-              "Generation #{marker.number} names payload #{marker.payload}, which went missing before this run " \
-              'could seed from it. Run a full `woods:extract` to rebuild the index.'
+              "Generation #{marker.number} names payload #{marker.payload}, which is missing or outside " \
+              'the index root. Run a full `woods:extract` to rebuild the index.'
       else
         # A flat root is seeded once, on the first payload-publishing run.
         seed_payload_from_flat_root
       end
+    end
+
+    # Resolve a marker's payload directory only when it stays strictly inside
+    # `@output_dir` with no symlinked segments escaping the index root.
+    def contained_payload_source(name)
+      return nil if name.include?("\0") || Pathname.new(name).absolute?
+
+      segments = Pathname.new(name).each_filename.to_a
+      return nil if segments.empty? || segments.any? { |seg| seg == '..' }
+
+      cursor = @output_dir
+      segments.each do |segment|
+        cursor = cursor.join(segment)
+        return nil if File.symlink?(cursor.to_s)
+      end
+      return nil unless cursor.directory?
+
+      root_real = File.realpath(@output_dir.to_s)
+      target_real = File.realpath(cursor.to_s)
+      prefix = root_real.end_with?('/') ? root_real : "#{root_real}/"
+      target_real.start_with?(prefix) ? cursor : nil
+    rescue SystemCallError
+      nil
     end
 
     # The payload directories whose JSON a full run writes in full and then

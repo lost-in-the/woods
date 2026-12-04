@@ -179,9 +179,9 @@ module Woods
 
         def read(id)
           path = path_for(id)
-          return nil unless path && File.exist?(path)
+          return nil unless path
 
-          data = JSON.parse(Woods::AtomicFile.read(path))
+          data = JSON.parse(Woods::AtomicFile.read_contained(path, root: @dir))
           raise CorruptRecordError, "Invalid task record #{id}: schema mismatch" unless valid_record?(data, id)
 
           Task.new(
@@ -192,7 +192,9 @@ module Woods
             error: data['error'], pid: data['pid'],
             producer_identity: data['producer_identity'], input_requests: data['input_requests']
           )
-        rescue JSON::ParserError, SystemCallError, TypeError => e
+        rescue Errno::ENOENT
+          nil
+        rescue JSON::ParserError, SystemCallError, IOError, TypeError => e
           raise CorruptRecordError, "Invalid task record #{id}: #{e.class}"
         end
 

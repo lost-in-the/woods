@@ -1,6 +1,6 @@
 # Agent setup runbook
 
-Use this runbook when a coding agent installs or configures Woods 2.0 in an existing Rails repository.
+Use this runbook when a coding agent installs or configures Woods 2.2 in an existing Rails repository.
 The goal is a small, reviewable change and a working structural Index Server.
 Semantic retrieval is a separate opt-in.
 The Console MCP server was removed in Woods 2.2.0. See [CONSOLE_REMOVED.md](CONSOLE_REMOVED.md).
@@ -57,7 +57,7 @@ The Index Server reads generated code context only.
 Create or switch to the branch requested by the repository owner. Select the
 published version using the [installation guide](GETTING_STARTED.md#1-install-the-gem).
 Before stable 2.x is published, use the exact published prerelease constraint
-from RubyGems; `~> 2.0` will not select a beta or release candidate.
+from RubyGems; `~> 2.2` will not select a beta or release candidate.
 Use the selected version's tag documentation and verify its capabilities before
 configuring features described on `main`.
 
@@ -67,7 +67,7 @@ stable 2.x release is published**:
 ```ruby
 # Gemfile
 group :development do
-  gem "woods", "~> 2.0"
+  gem "woods", "~> 2.2"
 end
 ```
 
