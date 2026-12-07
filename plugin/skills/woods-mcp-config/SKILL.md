@@ -14,6 +14,8 @@ any version; if an existing client file still has a Console entry, offer `woods-
 
 ## Preflight
 
+Run these read-only checks directly without asking approval:
+
 ```bash
 bundle info woods
 bin/rails woods:validate
@@ -58,6 +60,8 @@ Read only the reference matching the user's setup:
   read [references/http-and-retrieval.md](references/http-and-retrieval.md).
 
 ## Verify
+
+Complete verification through the real client before concluding:
 
 1. Reconnect through the target MCP client so it performs normal protocol negotiation (leave
    `MCP_PROTOCOL_VERSION` unset by default; the server supports both modern discovery and legacy

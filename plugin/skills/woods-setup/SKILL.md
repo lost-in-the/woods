@@ -15,7 +15,9 @@ if upgrading an app that enabled Console, run `woods-console-disable` first.
 
 ## Preflight
 
-Read repository instructions and preserve unrelated changes. Run:
+Read repository instructions and preserve unrelated changes. Run read-only preflight checks
+directly without asking approval; reserve approval for optional backends, HTTP transport,
+migrations, or overwriting existing config:
 
 ```bash
 git status --short --branch
@@ -90,6 +92,7 @@ Load a reference file only when that path applies:
 
 ## Handoff
 
+Complete all requested setup steps and verify with real command and MCP output before concluding.
 Report the installed Woods version/revision, branch, files changed, commands and results, index
 path, verified MCP calls, retrieval status, automatic-maintenance owner (if configured), and any
 remaining risks.

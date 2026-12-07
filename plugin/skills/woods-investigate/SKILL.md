@@ -14,6 +14,9 @@ reading or grep, then verify load-bearing claims in source files.
 
 ## Preflight
 
+Run read-only MCP queries and source-file reads directly without asking approval. Handle routine
+index lookups and single-unit traversals directly in this session rather than spawning subagents.
+
 1. Call `woods_status` before relying on index results.
 2. Require `ready` status, a current generation, and non-zero counts for the unit types you need.
    - On Woods 2.2+, confirm `identity.client_matches` is not `false` (otherwise the server is
@@ -77,7 +80,8 @@ encounter:
 
 ## Handoff evidence
 
-Include:
+Verify load-bearing claims in source before concluding, and write a self-contained summary for a
+low-context reader that includes:
 - tools called and exact identifiers inspected,
 - source file paths verified vs. inferred downstream impact,
 - generation number, freshness/staleness notes, and `metadata.dynamic_dispatch` /

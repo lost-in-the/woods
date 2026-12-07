@@ -8,8 +8,10 @@ description: >-
 
 # Woods diagnosis
 
-Change nothing until the first failing layer is isolated. Diagnose strictly against the recorded
-installed version — installing this plugin does not upgrade Woods.
+Change nothing until the first failing layer is isolated. Run all read-only preflight and layer
+checks below directly without asking approval, and handle single-layer checks in this session
+rather than spawning subagents; ask before modifying files or state. Diagnose strictly against
+the recorded installed version — installing this plugin does not upgrade Woods.
 
 ## Preflight
 
@@ -80,7 +82,8 @@ policy satisfies fail-closed checks (`403` beyond loopback is intentional withou
 
 ## Report
 
-Return:
+Finish isolating the failing layer and verify every claim with observed command output before
+concluding. Write a self-contained report for a low-context reader with:
 1. the first failing layer and exact commands/evidence observed,
 2. root-cause hypothesis,
 3. whether any file was modified (must be none during diagnosis),

@@ -15,7 +15,8 @@ existing repo conventions, and preserve unrelated content.
 
 ## Preflight
 
-Confirm Woods works before advertising it to every session:
+Run these read-only checks directly without asking approval to confirm Woods works before
+advertising it to every session:
 
 ```bash
 bundle info woods
@@ -72,7 +73,8 @@ output when the team wants stronger domain triggering.
 
 ## Handoff
 
-Report the files changed, the MCP entries added, which client instruction files were updated, and
+Complete every approved change and verify end-to-end before concluding. Report the files changed,
+the MCP entries added, which client instruction files were updated, and
 one verified end-to-end `woods_status` call through a configured client (not a raw JSON-RPC probe).
 Remind the owner that sessions pick up config changes on next start and that index accuracy
 depends on keeping extraction current.

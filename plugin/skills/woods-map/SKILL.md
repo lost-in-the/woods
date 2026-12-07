@@ -14,7 +14,7 @@ embedding provider.
 
 ## Preflight
 
-Record installed gems before proposing edits:
+Run these read-only checks directly without asking approval before proposing edits:
 
 ```bash
 git status --short --branch
