@@ -52,7 +52,7 @@ bundle exec woods-mcp-start --checkout --await-index
 
 Read only the reference matching the user's setup:
 - **Client-specific config shapes** (Claude Code `.mcp.json` & `woods-agent-config`, Codex
-  `.codex/config.toml`, Antigravity `mcp_config.json`, Grok Build `.grok/config.toml` /
+  `.codex/config.toml`, Antigravity `.agents/mcp_config.json`, Grok Build `.grok/config.toml` /
   `grok mcp add` + xAI API note): read [references/clients.md](references/clients.md).
 - **Docker Compose containers, linked worktrees, reload locks, `:local` restart, and cross-host
   watcher heartbeats:** read [references/docker-and-worktrees.md](references/docker-and-worktrees.md).

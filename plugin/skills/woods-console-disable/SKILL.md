@@ -44,7 +44,7 @@ Decide by what a file is, before you run anything on it.
 Remove an entry from plain JSON by key with `woods_mcp_remove`; every other edit here is a manual step.
 
 - MCP client JSON: `.mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json`, `~/.claude.json`,
-  `~/.gemini/config/mcp_config.json`, and other client files.
+  `.agents/mcp_config.json`, `~/.gemini/config/mcp_config.json`, and other client files.
   An entry can hold a token under its env or headers key.
 - Client files in other formats (TOML such as `.codex/config.toml` or `.grok/config.toml`, YAML, JSON with comments).
 - Compose files, Procfiles and scripts that start the Console.

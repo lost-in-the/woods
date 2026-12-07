@@ -9,7 +9,7 @@ coding agents.
 |---|---|---|---|
 | **Claude Code** | `.mcp.json` (managed via `woods-agent-config` or generator) | `CLAUDE.md` (or `.claude/rules/*.md`) | `.claude/skills/<name>/SKILL.md` |
 | **Codex** | `.codex/config.toml` (`[mcp_servers.woods]`) | `AGENTS.md` (32 KiB default budget) | `.agents/skills/<name>/SKILL.md` |
-| **Antigravity** | `mcp_config.json` (or plugin `mcp_config.json`) | `AGENTS.md` or `GEMINI.md` (24 KB/file cap) | `.agents/skills/<name>/SKILL.md` |
+| **Antigravity** | `.agents/mcp_config.json` (global `~/.gemini/config/mcp_config.json`, or plugin `mcp_config.json`) | `AGENTS.md` or `GEMINI.md` (24 KB/file cap) | `.agents/skills/<name>/SKILL.md` |
 | **Grok Build** | `.grok/config.toml` (`[mcp_servers.woods]`) or `.mcp.json` | `AGENTS.md`, `GROK.md`, or `CLAUDE.md` | `.grok/skills/`, `.agents/skills/`, or `.claude/skills/` |
 
 ## Avoiding instruction duplication across clients

@@ -24,7 +24,7 @@ path-free container wrapper:
 }
 ```
 
-Adapt the same `sh -c ...` command for Codex/Grok TOML or Antigravity `mcp_config.json` (dropping
+Adapt the same `sh -c ...` command for Codex/Grok TOML or Antigravity `.agents/mcp_config.json` (dropping
 the `$CLAUDE_PROJECT_DIR` guard if the client already sets `cwd` to the checkout).
 
 - `--client-root "$PWD"` lets the server refuse another checkout's index. When the host path does

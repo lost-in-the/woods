@@ -36,4 +36,15 @@ RSpec.describe 'Woods multi-harness plugin manifests and progressive-loading ski
       end
     end
   end
+
+  it 'documents the actual project MCP discovery path for each supported client' do
+    expected_paths = %w[.mcp.json .codex/config.toml .agents/mcp_config.json .grok/config.toml]
+    %w[skills/woods-mcp-config/references/clients.md
+       skills/woods-agent-enable/references/client-wiring.md].each do |relative|
+      body = File.read(File.join(plugin_root, relative), encoding: Encoding::UTF_8)
+      expected_paths.each do |path|
+        expect(body).to include(path), "#{relative} must document #{path}"
+      end
+    end
+  end
 end

@@ -48,9 +48,10 @@ args = ["exec", "woods-mcp-start", "--checkout", "--await-index"]
 
 Add `env = { WOODS_RETRIEVAL_MODE = "lexical" }` if enabling provider-free lexical retrieval.
 
-## 3. Antigravity (`mcp_config.json`)
+## 3. Antigravity (`.agents/mcp_config.json` or `~/.gemini/config/mcp_config.json`)
 
-Register in `~/.gemini/config/mcp_config.json` (or a workspace/plugin `mcp_config.json`):
+Register in project `.agents/mcp_config.json`, global `~/.gemini/config/mcp_config.json`, or a
+plugin's `mcp_config.json`:
 
 ```json
 {
