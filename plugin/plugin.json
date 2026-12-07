@@ -1,0 +1,38 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "woods-plugin",
+  "version": "2.4.0",
+  "description": "Woods and Woods Map user guides for coding agents: progressive-loading skills to set up, upgrade, configure MCP servers for, mount and navigate Woods Map, investigate codebases with, enable a repository's agents on, diagnose, and clean up or turn off the removed Console of the Woods Rails code-intelligence gem.",
+  "author": {
+    "name": "lost-in-the"
+  },
+  "homepage": "https://github.com/lost-in-the/woods",
+  "repository": "https://github.com/lost-in-the/woods",
+  "license": "MIT",
+  "keywords": [
+    "rails",
+    "woods",
+    "woods-map",
+    "mcp",
+    "code-intelligence",
+    "agent"
+  ],
+  "skills": "./skills/",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Woods",
+        "shortDescription": "Rails code-intelligence guides",
+        "longDescription": "Progressive-loading guides for installing, configuring, investigating with, and diagnosing Woods and Woods Map across Rails codebases.",
+        "developerName": "lost-in-the",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Interactive"
+        ],
+        "defaultPrompt": [
+          "Use Woods to inspect this Rails codebase."
+        ]
+      }
+    }
+  }
+}
