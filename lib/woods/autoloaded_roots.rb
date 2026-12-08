@@ -25,7 +25,8 @@ module Woods
       prefixes = root_prefixes(expanded)
       gem_roots = gem_install_prefixes(prefixes)
       collapse(raw_dirs.filter_map { |dir| normalize_dir(dir, expanded, prefixes, gem_roots) })
-    rescue StandardError
+    rescue StandardError => e
+      log_warning('Autoloaded root discovery failed', e)
       []
     end
 
@@ -58,7 +59,8 @@ module Woods
 
     def zeitwerk_dirs
       active_autoloaders.flat_map { |loader| loader.respond_to?(:dirs) ? Array(loader.dirs).map(&:to_s) : [] }
-    rescue StandardError
+    rescue StandardError => e
+      log_warning('Zeitwerk autoloaded root lookup failed', e)
       []
     end
 
@@ -72,21 +74,15 @@ module Woods
     end
 
     def config_autoload_dirs
-      config = rails_config
-      return [] unless config
-
-      CONFIG_PATH_KEYS.flat_map { |key| config_paths_for(config, key) }
-    rescue StandardError
-      []
-    end
-
-    def rails_config
       app = Rails.application if Rails.respond_to?(:application)
-      app.config if app.respond_to?(:config)
-    end
+      return [] unless app.respond_to?(:config)
 
-    def config_paths_for(config, key)
-      config.respond_to?(key) ? Array(config.public_send(key)).map(&:to_s) : []
+      config = app.config
+      CONFIG_PATH_KEYS.select { |key| config.respond_to?(key) }
+                      .flat_map { |key| Array(config.public_send(key)).map(&:to_s) }
+    rescue StandardError => e
+      log_warning('Rails config autoloaded root lookup failed', e)
+      []
     end
 
     def normalize_dir(dir, expanded_root, prefixes, gem_roots)
@@ -112,13 +108,9 @@ module Woods
 
     def valid_relative?(relative)
       return false if relative.to_s.empty? || relative.start_with?('/')
-      return false if standard_root?(relative)
+      return false if STANDARD_ROOTS.any? { |std| relative == std || relative.start_with?("#{std}/") }
 
       relative.split('/', -1).none? { |part| REJECTED_SEGMENTS.include?(part) }
-    end
-
-    def standard_root?(relative)
-      STANDARD_ROOTS.any? { |std| relative == std || relative.start_with?("#{std}/") }
     end
 
     def real_directory(path)
@@ -133,9 +125,16 @@ module Woods
       end
     end
 
+    def log_warning(context, error)
+      logger = Rails.logger if defined?(Rails) && Rails.respond_to?(:logger)
+      logger&.warn("[Woods] #{context}: #{error.class}: #{error.message}")
+    rescue StandardError
+      nil
+    end
+
     private_class_method :resolve_app_root, :root_prefixes, :raw_dirs, :zeitwerk_dirs, :active_autoloaders,
-                         :config_autoload_dirs, :rails_config, :config_paths_for, :normalize_dir, :existing_app_dir,
-                         :strip_root_prefix, :valid_relative?, :standard_root?, :real_directory,
-                         :gem_install_prefixes
+                         :config_autoload_dirs, :normalize_dir, :existing_app_dir,
+                         :strip_root_prefix, :valid_relative?, :real_directory,
+                         :gem_install_prefixes, :log_warning
   end
 end

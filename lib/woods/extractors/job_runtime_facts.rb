@@ -88,8 +88,6 @@ module Woods
 
       def model_names
         ModelNameCache.model_names.map(&:to_s).sort
-      rescue StandardError
-        []
       end
 
       def normalize_path(path, app_root)

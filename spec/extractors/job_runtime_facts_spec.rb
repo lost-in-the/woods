@@ -94,6 +94,14 @@ RSpec.describe Woods::Extractors::JobRuntimeFacts do
     expect(after_digest).not_to eq(before_digest)
   end
 
+  it 'propagates ModelNameCache failures so the caller fails closed' do
+    allow(extractor).to receive(:discoverable_classes).and_return([])
+    allow(Woods::ModelNameCache).to receive(:model_names).and_raise(RuntimeError, 'cache unavailable')
+
+    expect { described_class.digest(extractor: extractor, app_root: root.to_s) }
+      .to raise_error(RuntimeError, 'cache unavailable')
+  end
+
   it 'includes live classes from extra_identifiers outside discoverable_classes' do
     extra_job = build_job_class(name: 'CustomRescuableJob', rescue_handlers: [['StandardError', :recover]])
     allow(extractor).to receive(:discoverable_classes).and_return([])

@@ -1200,9 +1200,6 @@ module Woods
       @package_resolver = nil
       @persisted_index_stats = nil
       @graph_sha = nil
-      @baseline_jobs_runtime_digest = nil
-      @jobs_runtime_digest = nil
-      @jobs_digest_stale = false
       @symlinked_root = nil
       @symlinked_dirs = nil
     end
@@ -3826,7 +3823,9 @@ module Woods
     end
 
     def changed_lexical_units(touched, live_by_key)
-      touched.each_with_object({}) do |id, acc|
+      ids = touched.to_set
+      ids.merge(@incremental_written.keys) if @incremental_written
+      ids.each_with_object({}) do |id, acc|
         @dependency_graph.node_types(id).each do |type|
           key = StorageIdentity.key(id, type)
           location = live_by_key[key]
@@ -4300,7 +4299,7 @@ module Woods
       paths = change_set.absolute_paths
       keys = if paths.any? { |path| path.end_with?('.rb') }
                hybrid = HYBRID_DISCOVERY_EXTRACTORS.to_set
-               hybrid.delete(:jobs) if jobs_runtime_unchanged?
+               hybrid.delete(:jobs) if !jobs_affected?(change_set, affected_ids) && jobs_runtime_unchanged?
                hybrid.merge(scope.components? ? RUNTIME_RESOLVED_EXTRACTORS : [])
              else
                affected_ids.flat_map { |id| @dependency_graph.node_types(id) }
@@ -4309,6 +4308,15 @@ module Woods
              end
       keys.add(:view_components) if paths.any? { |path| sidecar_template?(path) }
       keys
+    end
+
+    def jobs_affected?(change_set, affected_ids)
+      return true if affected_ids.any? { |id| @dependency_graph.node_types(id).include?(:job) }
+
+      dispatcher = PathDispatcher.new
+      change_set.relative_paths.any? do |relative|
+        dispatcher.file_rules_for(relative).any? { |rule| rule.extractor_key == :jobs }
+      end
     end
 
     # Whether the live runtime job facts match the published generation's

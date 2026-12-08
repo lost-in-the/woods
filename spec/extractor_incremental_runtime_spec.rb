@@ -77,6 +77,20 @@ RSpec.describe 'incremental runtime inputs' do
       expect(extractor.send(:hybrid_discovery_keys, changes, [])).to eq(Set[:jobs, :serializers])
     end
 
+    it 'keeps wholesale :jobs when a job file or job unit is affected even if runtime facts match (WDS-9)' do
+      allow(extractor).to receive(:jobs_runtime_unchanged?).and_return(true)
+
+      job_path_changes = Woods::ChangeSet.new(paths: ['app/jobs/report_digest_job.rb'], root: @root)
+      expect(extractor.send(:hybrid_discovery_keys, job_path_changes, [])).to eq(Set[:jobs, :serializers])
+
+      other_changes = Woods::ChangeSet.new(paths: ['app/models/order.rb'], root: @root)
+      job = Woods::ExtractedUnit.new(
+        type: :job, identifier: 'OrderSyncJob', file_path: 'packs/orders/app/jobs/order_sync_job.rb'
+      )
+      extractor.dependency_graph.register(job)
+      expect(extractor.send(:hybrid_discovery_keys, other_changes, ['OrderSyncJob'])).to eq(Set[:jobs, :serializers])
+    end
+
     %w[
       app/components/shelf_component.html.erb
       app/components/shelf_component/shelf_component.html.haml

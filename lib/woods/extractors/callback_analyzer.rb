@@ -747,7 +747,7 @@ module Woods
         return operations unless @segments
 
         FlowAnalysis::OperationExtractor.relocate(operations) { |line| segment_location(line) }
-      rescue StandardError
+      rescue StandardError, SystemStackError
         []
       end
 
