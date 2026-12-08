@@ -2081,4 +2081,22 @@ RSpec.describe Woods::Watch::Daemon do
       expect(rails_reloader.once_owned?(owned)).to be(false)
     end
   end
+
+  describe 'heartbeat shutdown wakeup' do
+    it 'wakes a sleeping heartbeat immediately on stop instead of waiting out the tick or timeout' do
+      daemon = build
+      allow(daemon).to receive(:heartbeat_tick).and_return(60.0)
+      heartbeat = daemon.send(:start_heartbeat)
+      # Wait until the heartbeat thread is parked in ConditionVariable#wait.
+      Timeout.timeout(2) { Thread.pass until heartbeat.status == 'sleep' }
+
+      expect(heartbeat).not_to receive(:kill)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      daemon.send(:stop_heartbeat, heartbeat)
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(heartbeat).not_to be_alive
+      expect(elapsed).to be < 0.5
+    end
+  end
 end
