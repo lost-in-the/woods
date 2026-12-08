@@ -1,0 +1,1 @@
+- Accelerate `SourceInputs::Scanner` in Git repositories by deriving keyed HMAC-SHA256 identities directly from checksum-verified `.git/index` blob OIDs for unmodified, non-racy regular files while preserving symlink containment, TOCTOU verification, and dirty/untracked file hashing; set `WOODS_GIT_INDEX_SCAN=0` to disable (WDS-156).
