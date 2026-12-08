@@ -38,14 +38,14 @@ RSpec.describe Woods::Release::Preflight do
       end
     end
 
-    it 'passes when the live release environment has a protection rule and no admin bypass' do
+    it 'passes when the live release environment has required reviewers and no admin bypass' do
       result = result_for(environment: { 'protection_rules' => [{ 'type' => 'required_reviewers' }],
                                          'can_admins_bypass' => false })
 
       expect(result.status).to eq(:ok)
     end
 
-    it 'warns when the live release environment has no protection rules' do
+    it 'warns when the live release environment has no required reviewers' do
       result = result_for(environment: { 'protection_rules' => [], 'can_admins_bypass' => false })
 
       expect(result.status).to eq(:warning)

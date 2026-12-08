@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# The maintainer owns the private review; this gate only binds the sign-off to a candidate.
+set -eu
+export LC_ALL=C
+
+reviewed_sha=${RELEASE_REVIEWED_SHA:-}
+release_sha=${RELEASE_SHA:-}
+
+if [[ ! $release_sha =~ ^[0-9a-f]{40}$ ]]; then
+  echo 'Release review requires a full candidate SHA in RELEASE_SHA.' >&2
+  exit 1
+fi
+
+if [[ ! $reviewed_sha =~ ^[0-9a-f]{40}$ ]]; then
+  echo 'Release review requires a full maintainer-reviewed SHA in RELEASE_REVIEWED_SHA.' >&2
+  exit 1
+fi
+
+if [[ $reviewed_sha != "$release_sha" ]]; then
+  echo 'Maintainer-reviewed SHA does not match the release candidate. Reconfirm the private review.' >&2
+  exit 1
+fi
+
+echo 'Maintainer review matches the release candidate SHA.'

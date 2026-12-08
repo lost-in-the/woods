@@ -108,7 +108,7 @@ RSpec.describe 'release environment protection' do
     end
   end
 
-  it 'passes when the live release environment has a protection rule and no admin bypass' do
+  it 'passes when the live release environment has required reviewers and no admin bypass' do
     _stdout, stderr, status, calls = validate_ci_run(
       environment: { 'protection_rules' => [{ 'type' => 'required_reviewers' }], 'can_admins_bypass' => false }
     )
@@ -133,8 +133,17 @@ RSpec.describe 'release environment protection' do
     )
 
     expect(status).not_to be_success
-    expect(stderr).to include("live 'release' environment has no protection rules configured")
+    expect(stderr).to include("live 'release' environment has no required reviewers configured")
     expect(stderr).to include('request approval before publishing')
+  end
+
+  it 'does not accept a wait timer as a substitute for required reviewers' do
+    _stdout, stderr, status, = validate_ci_run(
+      environment: { 'protection_rules' => [{ 'type' => 'wait_timer' }], 'can_admins_bypass' => false }
+    )
+
+    expect(status).not_to be_success
+    expect(stderr).to include('no required reviewers configured')
   end
 
   it 'fails closed when the live release environment permits administrator bypass' do
