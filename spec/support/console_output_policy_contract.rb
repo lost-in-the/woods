@@ -244,7 +244,8 @@ module WoodsConsoleOutputPolicyContract # rubocop:disable Metrics/ModuleLength
     raise 'Guarded-comment fixture did not read its table' unless connection.select_all(sql).to_json.include?(BLOCKED)
 
     assert_request!(server, 'console_sql', { sql: sql }, refused: true)
-    assert_request!(server, 'console_sql', { sql: 'SELECT /*! 1 + */ 1 AS total' })
+    assert_request!(server, 'console_sql', { sql: 'SELECT /*! 1 + */ 1 AS total' }, refused: true)
+    assert_request!(server, 'console_sql', { sql: "SELECT '/*!99999 quoted */' AS note" })
     mode = connection.select_value('SELECT @@SESSION.sql_mode')
     literal = mode.include?('NO_BACKSLASH_ESCAPES') ? %q('a\') : %q('a\'b')
     alias_sql = "SELECT #{literal} AS note, secret AS visible FROM #{TABLES[0]} WHERE name = 'ordinary'"

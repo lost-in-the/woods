@@ -3,7 +3,6 @@
 # Run only against a disposable database. By default use a fresh SQLite file;
 # WOODS_CONSOLE_TRANSACTION_DB_URL selects a disposable PostgreSQL/MySQL database.
 require 'json'
-require 'stringio'
 require 'logger'
 require 'tmpdir'
 require 'rails'
@@ -95,7 +94,7 @@ end
 # Exercise the same packaged dispatch through direct and guarded HTTP entry points.
 module ConsoleTransactionTransport
   TOKEN = 'fictional-console-transaction-token-00000000'
-  PROTOCOL = '2025-06-18'
+  PROTOCOL = '2026-07-28'
 
   def request(tool, args)
     { jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
@@ -116,41 +115,13 @@ module ConsoleTransactionTransport
                                                     'HTTP_MCP_PROTOCOL_VERSION' => PROTOCOL,
                                                     'HTTP_MCP_METHOD' => 'tools/call',
                                                     'HTTP_MCP_NAME' => "console_#{tool}",
-                                                    'HTTP_AUTHORIZATION' => "Bearer #{TOKEN}",
-                                                    'HTTP_MCP_SESSION_ID' => @session_id)
-    status, _headers, body = @rack.call(env)
-    assert(status == 200, "HTTP #{status}")
-    text = read_rack_body(body)
-    event = text.lines.find { |line| line.start_with?('data: ') }
-    JSON.parse(event ? event.delete_prefix('data: ') : text)
-  end
-
-  def read_rack_body(body)
-    if body.respond_to?(:call)
-      stream = StringIO.new
-      body.call(stream)
-      stream.string
-    else
-      body.each_with_object(+'') { |chunk, text| text << chunk }
-    end
-  ensure
-    body.close if body.respond_to?(:close)
-  end
-
-  def initialize_rack_session
-    payload = JSON.generate(jsonrpc: '2.0', id: 0, method: 'initialize', params: {
-                              protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'transaction-probe',
-                                                                                         version: '1' }
-                            })
-    env = Rack::MockRequest.env_for('/mcp/console', method: 'POST', input: payload,
-                                                    'CONTENT_TYPE' => 'application/json',
-                                                    'HTTP_ACCEPT' => 'application/json, text/event-stream',
                                                     'HTTP_AUTHORIZATION' => "Bearer #{TOKEN}")
-    status, headers, body = @rack.call(env)
+    status, _headers, body = @rack.call(env)
+    text = +''
+    body.each { |chunk| text << chunk }
     body.close if body.respond_to?(:close)
-    assert(status == 200, "initialize HTTP #{status}")
-    @session_id = headers['mcp-session-id'] || headers['Mcp-Session-Id']
-    assert(@session_id, 'session ID missing')
+    assert(status == 200, "HTTP #{status}")
+    JSON.parse(text)
   end
 end
 
@@ -165,7 +136,6 @@ class ConsoleTransactionProbe
     prepare_database
     build_server
     @rack = Woods::Console::RackMiddleware.new(->(_env) { [404, {}, []] })
-    initialize_rack_session
     @checks = []
     @failures = []
   end

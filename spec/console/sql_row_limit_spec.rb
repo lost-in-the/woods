@@ -48,8 +48,14 @@ RSpec.describe Woods::Console::SqlRowLimit do
   end
 
   it 'refuses executable comments whose grammar can depend on the server version' do
-    expect { cap('SELECT id FROM records /*! LIMIT 20 */', dialect: :mysql) }
-      .to raise_error(Woods::Console::SqlValidationError, /cannot safely cap/)
+    ['SELECT id FROM records /*! LIMIT 20 */',
+     'SELECT /*! 1 + */ 1 AS total',
+     'SELECT /*M! 1 + */ 1 AS total'].each do |sql|
+      expect { cap(sql, dialect: :mysql) }
+        .to raise_error(Woods::Console::SqlValidationError, /cannot safely cap/)
+    end
+    expect(cap("SELECT '/*!99999 quoted */' AS note", dialect: :mysql))
+      .to eq("SELECT '/*!99999 quoted */' AS note\nLIMIT 4")
   end
 
   it 'refuses suffixed protected headers without renaming ordinary or literal colon headers' do
