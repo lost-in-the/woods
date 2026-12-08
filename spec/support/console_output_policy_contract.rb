@@ -244,7 +244,12 @@ module WoodsConsoleOutputPolicyContract # rubocop:disable Metrics/ModuleLength
     raise 'Guarded-comment fixture did not read its table' unless connection.select_all(sql).to_json.include?(BLOCKED)
 
     assert_request!(server, 'console_sql', { sql: sql }, refused: true)
-    assert_request!(server, 'console_sql', { sql: 'SELECT /*! 1 + */ 1 AS total' })
+    # 2.1.1 row capping refuses executable comments while preserving comment
+    # markers inside string literals (mirrors sql_policy_boundaries_spec.rb).
+    executable = assert_request!(server, 'console_sql', { sql: 'SELECT /*! 1 + */ 1 AS total' }, refused: true)
+    raise 'Executable comment was not refused by row capping' unless executable.to_json.include?('cannot safely cap')
+
+    assert_request!(server, 'console_sql', { sql: "SELECT '/*!99999 quoted */' AS note" })
     mode = connection.select_value('SELECT @@SESSION.sql_mode')
     literal = mode.include?('NO_BACKSLASH_ESCAPES') ? %q('a\') : %q('a\'b')
     alias_sql = "SELECT #{literal} AS note, secret AS visible FROM #{TABLES[0]} WHERE name = 'ordinary'"
