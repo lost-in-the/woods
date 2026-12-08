@@ -790,15 +790,6 @@ module Woods
         end
       end
 
-      # The route helper map, like {#routes_map}, is built when a controller is
-      # first scanned for helpers rather than when the extractor is built.
-      #
-      # @see RouteHelperResolver#resolve_route_helper
-      def resolve_route_helper(helper_name)
-        build_route_helper_map unless @route_helper_map
-        super
-      end
-
       # Controller name => routed actions, built on first use. Reconciling
       # controllers in an incremental run asks only for discoverable classes,
       # and building the map walks every route in the application.

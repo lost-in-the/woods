@@ -181,5 +181,16 @@ RSpec.describe Woods::Extractors::RouteHelperResolver do
       resolver.build_route_helper_map
       expect(resolver.resolve_route_helper('posts_path')).to be_nil
     end
+
+    it 'builds the route helper map lazily on first resolve_route_helper call' do
+      routes = Rails.application.routes
+      expect(routes).to receive(:named_routes).once.and_return(named_routes)
+
+      resolver = Class.new { include Woods::Extractors::RouteHelperResolver }.new
+      expect(resolver.instance_variable_get(:@route_helper_map)).to be_nil
+
+      expect(resolver.resolve_route_helper('posts_path')).to include(controller: 'PostsController', action: 'index')
+      expect(resolver.resolve_route_helper('new_post_url')).to include(controller: 'PostsController', action: 'new')
+    end
   end
 end
