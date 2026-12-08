@@ -144,7 +144,9 @@ module Woods
 
       def self.values_text(value)
         case value
-        when Hash then value.values.map { |child| values_text(child) }.join(' ')
+        when Hash
+          keys = value.size > 1 ? value.keys.sort_by(&:to_s) : value.keys
+          keys.map { |key| values_text(value[key]) }.join(' ')
         when Array then value.map { |child| values_text(child) }.join(' ')
         when String, Symbol, Numeric then value.to_s
         else ''

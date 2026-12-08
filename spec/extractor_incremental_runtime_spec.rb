@@ -126,6 +126,21 @@ RSpec.describe 'incremental runtime inputs' do
     expect(Array(result).map(&:identifier)).to eq(['BehavioralProfile'])
   end
 
+  it 're-extracts a pack job outside app/jobs via extract_job_class to match extract_all' do
+    pack_job_path = @root.join('packs/billing/app/jobs/billing/charge_job.rb')
+    pack_job_path.dirname.mkpath
+    pack_job_path.write("module Billing\n  class ChargeJob\n    def perform; end\n  end\nend\n")
+    job_class = Class.new
+    stub_const('Billing::ChargeJob', job_class)
+    class_unit = Woods::ExtractedUnit.new(type: :job, identifier: 'Billing::ChargeJob', file_path: pack_job_path.to_s)
+    consumer = instance_double(Woods::Extractors::JobExtractor, discoverable_classes: [job_class])
+    expect(consumer).not_to receive(:extract_job_file)
+    expect(consumer).to receive(:extract_job_class).with(job_class).and_return(class_unit)
+
+    result = extractor.send(:re_extracted_units, consumer, :job, 'Billing::ChargeJob', pack_job_path.to_s, :jobs)
+    expect(result).to eq(class_unit)
+  end
+
   %i[jobs serializers].each do |key|
     it "refuses ownership transfer for #{key} after incomplete eager loading" do
       type = key == :jobs ? :job : :serializer

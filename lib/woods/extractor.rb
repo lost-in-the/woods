@@ -5856,6 +5856,10 @@ module Woods
       elsif runtime_model_mixin_file?(extractor, type, file_path)
         extractor.extract_model_mixin_file(file_path)
       elsif (method = FILE_BASED[type])
+        if CLASS_DISCOVERED_FALLBACK.key?(type) && !file_based_path_for?(extractor_key, file_path)
+          return re_extract_by_class(extractor, type, unit_id)
+        end
+
         units = Array(extract_file_based_unit(extractor, method, file_path, extractor_key)).compact
         return units unless CLASS_DISCOVERED_FALLBACK.key?(type)
         return units if units.any? { |unit| unit.identifier == unit_id }
@@ -5864,6 +5868,17 @@ module Woods
       elsif GRAPHQL_TYPES.include?(type)
         extractor.extract_graphql_file(file_path)
       end
+    end
+
+    # Whether +file_path+ sits inside a directory that +extractor_key+'s
+    # file-based pass in `extract_all` scans. Hybrid extractors (`:jobs`,
+    # `:serializers`) discover classes outside those directories (such as
+    # `packs/*/app/jobs/` or nested classes under `app/models/`) via
+    # `extract_*_class`, so incremental re-extraction takes the same class path
+    # instead of the source-only file path.
+    def file_based_path_for?(extractor_key, file_path)
+      relative = normalize_file_path(file_path.to_s)
+      PathDispatcher.new.file_rules_for(relative).any? { |rule| rule.extractor_key == extractor_key }
     end
 
     # Re-extract a unit the full path discovered by class, not by file.

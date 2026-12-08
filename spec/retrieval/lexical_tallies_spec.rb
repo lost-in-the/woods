@@ -150,6 +150,34 @@ RSpec.describe Woods::Retrieval::LexicalTallies do
     expect(JSON.generate(from_object)).to eq(JSON.generate(from_json))
   end
 
+  it 'matches JSON-parsed UTF-8 digests when ExtractedUnit strings are US-ASCII (like Class#name on Ruby 3.3)' do
+    unit = Woods::ExtractedUnit.new(
+      type: :model,
+      identifier: 'Invoice'.encode(Encoding::US_ASCII),
+      file_path: 'app/models/invoice.rb'.encode(Encoding::US_ASCII)
+    )
+    unit.source_code = "class Invoice\nend\n".encode(Encoding::US_ASCII)
+    unit.metadata = { table_name: 'invoices'.encode(Encoding::US_ASCII) }
+    unit.dependencies = []
+
+    from_object = described_class.build_from_units({ 'model:Invoice' => unit })
+    from_json = described_class.build_from_units({ 'model:Invoice' => JSON.parse(JSON.generate(unit.to_h)) })
+
+    expect(from_object).to eq(from_json)
+  end
+
+  it 'produces identical digests and tallies when nested Hash keys appear in a different order' do
+    first = raw_units['model:Order'].merge(
+      'dependencies' => [{ 'type' => 'model', 'target' => 'Account', 'via' => 'belongs_to' }]
+    )
+    reordered = raw_units['model:Order'].merge(
+      'dependencies' => [{ 'via' => 'belongs_to', 'target' => 'Account', 'type' => 'model' }]
+    )
+
+    expect(described_class.build_from_units({ 'model:Order' => first }))
+      .to eq(described_class.build_from_units({ 'model:Order' => reordered }))
+  end
+
   it 'is loaded automatically by PublishedLexicalRetriever on cold launch without live tokenization' do
     Dir.mktmpdir('woods_lexical_tallies_mcp') do |dir|
       root = Pathname.new(dir)

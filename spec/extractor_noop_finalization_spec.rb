@@ -423,8 +423,8 @@ RSpec.describe Woods::Extractor, 'payload-only no-op finalization' do
 
     finalize(Set['Anchor'])
 
-    expect(phases.take(6)).to eq(['graph write', 'skipped files', 'commit table',
-                                  'graph analysis', 'flows', 'manifest and summary'])
+    expect(phases.take(7)).to eq(['graph write', 'skipped files', 'commit table',
+                                  'graph analysis', 'flows', 'lexical tallies', 'manifest and summary'])
   end
 
   it 'profiles only eager coverage and publication decisions for a staged no-op', :noop_optimization do

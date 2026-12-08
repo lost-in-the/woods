@@ -100,6 +100,7 @@ module IndexComparison # rubocop:disable Metrics/ModuleLength
     graph_analysis: 'graph_analysis.json',
     flow: 'flows/*.json',
     summary: 'SUMMARY.md',
+    lexical_tallies: 'lexical_tallies.json',
     source_inputs: 'source_inputs.json',
     source_references: 'source_references.json',
     outside_payload: '<output dir>/ outside the payload',
@@ -285,6 +286,7 @@ module IndexComparison # rubocop:disable Metrics/ModuleLength
       graph_differences(incremental_dir, full_dir, active) +
       manifest_differences(incremental_dir, full_dir, active) +
       skipped_files_differences(incremental_dir, full_dir) +
+      lexical_tallies_differences(incremental_dir, full_dir) +
       source_reference_differences(incremental_dir, full_dir, active) +
       commit_table_differences(incremental_dir, full_dir, active) +
       source_input_differences(incremental_dir, full_dir, active, known) +
@@ -395,6 +397,20 @@ module IndexComparison # rubocop:disable Metrics/ModuleLength
     return [] if incremental == full
 
     ["skipped_files.json: #{brief(hash_delta(incremental, full))}"]
+  end
+
+  # Precomputed lexical tallies are a pure function of the published units, so
+  # an incremental update must match a cold full extraction exactly.
+  def lexical_tallies_differences(incremental_dir, full_dir)
+    incremental = read_json(incremental_dir, 'lexical_tallies.json')
+    full = read_json(full_dir, 'lexical_tallies.json')
+    return [] if incremental == full
+    return ["lexical_tallies.json: #{brief(hash_delta(incremental, full))}"] unless incremental && full
+
+    rest = hash_delta(incremental.except('documents'), full.except('documents'))
+    docs = hash_delta(incremental.fetch('documents', {}), full.fetch('documents', {}))
+    (rest.empty? ? [] : ["lexical_tallies.json: #{brief(rest)}"]) +
+      (docs.empty? ? [] : ["lexical_tallies.json: documents #{brief(docs)}"])
   end
 
   # The source-reference cache carries the per-file analysis an incremental

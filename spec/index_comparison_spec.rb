@@ -58,6 +58,27 @@ RSpec.describe IndexComparison do
     end
   end
 
+  it 'compares lexical_tallies.json exactly' do
+    Dir.mktmpdir('woods-index-comparison') do |root|
+      left = File.join(root, 'incremental')
+      right = File.join(root, 'full')
+      write_index(left, note: 'same')
+      write_index(right, note: 'same')
+      tallies = { 'version' => 1, 'configuration_key' => 'k', 'vocab' => %w[widget],
+                  'documents' => { 'model:Widget' => ['abc', [0, 1], [], [], []] } }
+      File.write(File.join(left, 'lexical_tallies.json'), JSON.generate(tallies))
+
+      expect(described_class.compare(left, right)).to include(a_string_starting_with('lexical_tallies.json'))
+
+      File.write(File.join(right, 'lexical_tallies.json'), JSON.generate(tallies))
+      expect(described_class.differences(left, right)).to eq([])
+
+      changed = tallies.merge('documents' => { 'model:Widget' => ['def', [0, 1], [], [], []] })
+      File.write(File.join(right, 'lexical_tallies.json'), JSON.generate(changed))
+      expect(described_class.compare(left, right)).to include(a_string_starting_with('lexical_tallies.json: documents'))
+    end
+  end
+
   describe 'the mask table' do
     it 'declares each mask once, with a known artifact and width and a reason' do
       names = described_class::MASKS.map(&:name)

@@ -246,13 +246,23 @@ module Woods
           end
         end
         {
-          'type' => unit.type.to_s,
-          'identifier' => unit.identifier.to_s,
-          'file_path' => unit.file_path,
-          'source_code' => unit.source_code,
+          'type' => utf8_string(unit.type.to_s),
+          'identifier' => utf8_string(unit.identifier.to_s),
+          'file_path' => utf8_string(unit.file_path),
+          'source_code' => utf8_string(unit.source_code),
           'metadata' => runtime_meta.empty? ? {} : JSON.parse(JSON.generate(runtime_meta)),
           'dependencies' => unit.dependencies.nil? ? nil : JSON.parse(JSON.generate(unit.dependencies))
         }
+      end
+
+      def utf8_string(value)
+        return nil if value.nil?
+
+        str = value.to_s
+        return str if str.encoding == Encoding::UTF_8
+        return str.encode(Encoding::UTF_8) if str.encoding == Encoding::US_ASCII
+
+        JSON.parse(JSON.generate(str))
       end
 
       def encode_payload(entries, configuration_key)

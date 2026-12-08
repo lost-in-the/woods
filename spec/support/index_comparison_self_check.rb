@@ -55,6 +55,7 @@ module IndexComparison
       graph_analysis: /\Agraph_analysis\.json: /,
       flow: %r{\Aflow artifact flows/},
       summary: /\ASUMMARY\.md /,
+      lexical_tallies: /\Alexical_tallies\.json: /,
       source_references: /\Asource_references\.json: /,
       source_inputs: /\Asource_inputs\.json[: ]/
     }.freeze
@@ -63,6 +64,7 @@ module IndexComparison
       'dependency_graph.json' => :dependency_graph, 'manifest.json' => :manifest,
       'skipped_files.json' => :skipped_files, 'git_commits.json' => :commit_table,
       'graph_analysis.json' => :graph_analysis, 'SUMMARY.md' => :summary,
+      'lexical_tallies.json' => :lexical_tallies,
       'source_inputs.json' => :source_inputs, 'source_references.json' => :source_references
     }.freeze
 
