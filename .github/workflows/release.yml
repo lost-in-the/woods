@@ -51,8 +51,7 @@ jobs:
       - name: Require maintainer review for the exact candidate
         env:
           RELEASE_SHA: ${{ steps.run.outputs.release-sha }}
-          RELEASE_REVIEWED_SHA: ${{ github.event.client_payload.reviewed_sha }}
-        run: script/validate-release-review
+        run: script/validate-release-review --dispatch
       - name: Validate release tag, history, changelog, and publication state
         id: release
         env:

@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'json'
 require 'open3'
+require 'tempfile'
 
 RSpec.describe 'release review guard' do
   let(:script) { File.expand_path('../../script/validate-release-review', __dir__) }
@@ -23,7 +25,28 @@ RSpec.describe 'release review guard' do
       stdout, stderr, status = validate(reviewed: input)
       expect(status).not_to be_success
       expect(stdout).to be_empty
-      expect(stderr).to eq("Release review requires a full maintainer-reviewed SHA in RELEASE_REVIEWED_SHA.\n")
+      expect(stderr).to eq("Release review requires a full maintainer-reviewed SHA.\n")
+    end
+  end
+
+  def validate_dispatch(event)
+    Tempfile.create('woods-review-event') do |file|
+      file.write(JSON.generate(event))
+      file.flush
+      env = { 'GITHUB_EVENT_PATH' => file.path, 'RELEASE_SHA' => sha, 'RELEASE_REVIEWED_SHA' => sha }
+      Open3.capture3(env, script, '--dispatch')
+    end
+  end
+
+  it 'uses only the dispatch field in workflow mode' do
+    _stdout, stderr, status = validate_dispatch('client_payload' => { 'reviewed_sha' => sha })
+    expect(status).to be_success, stderr
+
+    [{}, { 'reviewed_sha' => 123 }, { 'reviewed_sha' => "private-detail\n#{sha}" }].each do |payload|
+      stdout, stderr, status = validate_dispatch('client_payload' => payload)
+      expect(status).not_to be_success
+      expect(stdout).to be_empty
+      expect(stderr).to eq("Release review requires a full maintainer-reviewed SHA.\n")
     end
   end
 

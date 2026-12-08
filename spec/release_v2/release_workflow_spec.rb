@@ -95,15 +95,12 @@ RSpec.describe 'release workflow contract' do
     jobs = release.fetch('jobs')
     context_steps = steps(jobs.fetch('release-context'))
     validation = context_steps.find { |step| step['id'] == 'run' }
-    review = context_steps.find { |step| step['run'] == 'script/validate-release-review' }
+    review = context_steps.find { |step| step['run'] == 'script/validate-release-review --dispatch' }
 
     expect(review).not_to have_key('if')
     expect(review).not_to have_key('continue-on-error')
     expect(context_steps.index(validation)).to be < context_steps.index(review)
-    expect(review.fetch('env')).to eq(
-      'RELEASE_SHA' => '${{ steps.run.outputs.release-sha }}',
-      'RELEASE_REVIEWED_SHA' => '${{ github.event.client_payload.reviewed_sha }}'
-    )
+    expect(review.fetch('env')).to eq('RELEASE_SHA' => '${{ steps.run.outputs.release-sha }}')
     expect(jobs.fetch('package-test').fetch('needs')).to eq('release-context')
     expect(jobs.fetch('publish').fetch('needs')).to include('release-context', 'package-test')
   end

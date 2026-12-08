@@ -1,24 +1,38 @@
-#!/usr/bin/env bash
-# The maintainer owns the private review; this gate only binds the sign-off to a candidate.
-set -eu
-export LC_ALL=C
+#!/usr/bin/env ruby
+# frozen_string_literal: true
 
-reviewed_sha=${RELEASE_REVIEWED_SHA:-}
-release_sha=${RELEASE_SHA:-}
+require 'json'
 
-if [[ ! $release_sha =~ ^[0-9a-f]{40}$ ]]; then
-  echo 'Release review requires a full candidate SHA in RELEASE_SHA.' >&2
-  exit 1
-fi
+# The workflow reads the event file so unvalidated input is not rendered as a
+# step environment variable in public logs. The local check takes both SHAs
+# from the maintainer's environment instead.
+def reviewed_sha
+  case ARGV
+  when []
+    ENV['RELEASE_REVIEWED_SHA']
+  when ['--dispatch']
+    event = JSON.parse(File.read(ENV.fetch('GITHUB_EVENT_PATH')))
+    payload = event['client_payload'] if event.is_a?(Hash)
+    payload['reviewed_sha'] if payload.is_a?(Hash)
+  else
+    abort 'Usage: script/validate-release-review [--dispatch]'
+  end
+rescue KeyError, SystemCallError, JSON::ParserError
+  abort 'Release review could not read the dispatch event.'
+end
 
-if [[ ! $reviewed_sha =~ ^[0-9a-f]{40}$ ]]; then
-  echo 'Release review requires a full maintainer-reviewed SHA in RELEASE_REVIEWED_SHA.' >&2
-  exit 1
-fi
+def full_sha?(value)
+  value.is_a?(String) && value.match?(/\A[0-9a-f]{40}\z/)
+end
 
-if [[ $reviewed_sha != "$release_sha" ]]; then
-  echo 'Maintainer-reviewed SHA does not match the release candidate. Reconfirm the private review.' >&2
-  exit 1
-fi
+release_sha = ENV['RELEASE_SHA']
+abort 'Release review requires a full candidate SHA in RELEASE_SHA.' unless full_sha?(release_sha)
 
-echo 'Maintainer review matches the release candidate SHA.'
+sign_off = reviewed_sha
+abort 'Release review requires a full maintainer-reviewed SHA.' unless full_sha?(sign_off)
+
+unless sign_off == release_sha
+  abort 'Maintainer-reviewed SHA does not match the release candidate. Reconfirm the private review.'
+end
+
+puts 'Maintainer review matches the release candidate SHA.'
