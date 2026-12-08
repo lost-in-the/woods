@@ -601,6 +601,7 @@ module Woods
       @graph_sha = nil
       @symlinked_root = nil
       @symlinked_dirs = nil
+      @model_unit_memo = nil
       # A full run rewrites every unit file of every family it extracts and
       # sweeps the rest, so seeding those is work the run undoes.
       profile_phase('payload seed') { begin_payload!(rewritten_dirs: replaced_payload_dirs) }
@@ -610,6 +611,7 @@ module Woods
         profile_phase('eager load') { safe_eager_load! }
         profile_phase('component load') { load_runtime_discovery_files }
         @schema_readability = profile_phase('schema readability') { read_schema_readability }
+        @model_unit_memo = load_model_unit_memo
 
         # Phase 1: Extract all units
         profile_phase('extraction') do
@@ -620,6 +622,7 @@ module Woods
           end
         end
         raise_on_schema_read_failure!(served.method(:served?))
+        @model_unit_memo&.save
       end
 
       # Phase 1.2: Owned files whose owners emitted nothing go to the PORO path.
@@ -1181,6 +1184,7 @@ module Woods
       @graph_sha = nil
       @symlinked_root = nil
       @symlinked_dirs = nil
+      @model_unit_memo = nil
     end
 
     # Write the graph and the derived artifacts after an incremental run.
@@ -2124,6 +2128,21 @@ module Woods
       key == :rails_source && !Woods.configuration.include_framework_sources
     end
 
+    def load_model_unit_memo
+      return nil if ENV['WOODS_MODEL_MEMO'] == '0'
+
+      Extractors::ModelUnitMemo.load(@output_dir)
+    end
+
+    def build_full_extractor(type, extractor_class)
+      instance = if type == :models && @model_unit_memo && extractor_class == Extractors::ModelExtractor
+                   extractor_class.new(memo: @model_unit_memo)
+                 else
+                   extractor_class.new
+                 end
+      share_source_collector(instance)
+    end
+
     def extract_all_sequential
       EXTRACTORS.each do |type, extractor_class|
         next if skip_by_configuration?(type)
@@ -2131,7 +2150,7 @@ module Woods
         Rails.logger.info "[Woods] Extracting #{type}..."
         start_time = Time.current
 
-        extractor = share_source_collector(extractor_class.new)
+        extractor = build_full_extractor(type, extractor_class)
         @extractors[type] = extractor
         units = timing_collector.time(type) { extractor.extract_all }
 
@@ -2188,7 +2207,7 @@ module Woods
             Rails.logger.info "[Woods] [Thread] Extracting #{type}..."
             start_time = Time.current
 
-            extractor = share_source_collector(extractor_class.new)
+            extractor = build_full_extractor(type, extractor_class)
             results_mutex.synchronize { @extractors[type] = extractor }
 
             units = with_worker_connection { timing_collector.time(type) { extractor.extract_all } }

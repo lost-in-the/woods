@@ -1,0 +1,1 @@
+- Reuse unchanged ActiveRecord model units across full extractions via a content-addressed, symlink-contained memo (`<output_dir>/.cache/model_unit_memo.json`), keyed on source, concern, schema, live reflection, and environment digests; set `WOODS_MODEL_MEMO=0` to disable (WDS-269).
