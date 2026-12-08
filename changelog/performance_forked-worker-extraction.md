@@ -1,0 +1,1 @@
+- Run concurrent full extractions across forked worker processes when single-threaded and backed by a reconnectable database (bypassing the GVL while sharing the booted heap copy-on-write), with transparent fallback to threads when ineligible; set `WOODS_FORK_EXTRACTION=0` to disable or `WOODS_FORK_WORKERS=N` to cap worker count (WDS-236).
