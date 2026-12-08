@@ -49,7 +49,7 @@ RSpec.describe Woods::Release::Preflight do
       result = result_for(environment: { 'protection_rules' => [], 'can_admins_bypass' => false })
 
       expect(result.status).to eq(:warning)
-      expect(result.message).to include('no protection rules configured')
+      expect(result.message).to include('no required reviewers configured')
     end
 
     it 'warns when the live release environment allows administrator bypass' do
