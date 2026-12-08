@@ -102,6 +102,11 @@ module Woods
       # yields its generation pins to that lock instead of making it wait.
       NON_WAITING_TOOL_NAMES = %w[woods_status reload].freeze
 
+      # Tools that depend on the retriever's warm-up (such as the lexical
+      # corpus) in addition to the index reader. Every other tool and resource
+      # read uses only the reader and proceeds as soon as {#reader_ready!} runs.
+      RETRIEVER_TOOL_NAMES = %w[codebase_retrieve].freeze
+
       # @return [Symbol] one of {MODES}
       attr_reader :mode
 
@@ -124,6 +129,7 @@ module Woods
         @mutex = Mutex.new
         @done = ConditionVariable.new
         @state = mode == :none ? :ready : :pending
+        @reader_ready = mode == :none
         @armed = false
         @deferred = false
         @thread = nil
@@ -226,6 +232,20 @@ module Woods
         raise @error if @error
       end
 
+      # Record that the reader's caches are warm. Reader-backed tools waiting
+      # on {#wait_for_reader} wake immediately while any slower retriever
+      # warm-up (such as the lexical corpus build) finishes in the background.
+      #
+      # @return [void]
+      def reader_ready!
+        @mutex.synchronize do
+          return if @reader_ready
+
+          @reader_ready = true
+          @done.broadcast
+        end
+      end
+
       # Wait for an in-flight warm-up, starting it when nothing has yet.
       #
       # @param timeout [Float] seconds; defaults to {#wait_cap}
@@ -242,6 +262,26 @@ module Woods
             @done.wait(@mutex, remaining)
           end
           @state
+        end
+      end
+
+      # Wait until the reader stage is warm (or the whole warm-up finishes),
+      # starting the warm-up when nothing has yet.
+      #
+      # @param timeout [Float] seconds; defaults to {#wait_cap}
+      # @return [Symbol] `ready` once the reader is warm, `failed` if warm-up
+      #   failed before reaching it, or `warming` when the timeout elapsed first
+      def wait_for_reader(timeout: wait_cap)
+        start!
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+        @mutex.synchronize do
+          until @reader_ready || finished?
+            remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            break if remaining <= 0
+
+            @done.wait(@mutex, remaining)
+          end
+          @reader_ready && @state == :warming ? :ready : @state
         end
       end
 
@@ -281,19 +321,21 @@ module Woods
         def call_tool(request, **)
           hydration = @woods_hydration
           if hydration
-            if Hydration::NON_WAITING_TOOL_NAMES.include?(request[:name])
+            name = request[:name]
+            if Hydration::NON_WAITING_TOOL_NAMES.include?(name)
               # The status tool is "call this first on cold connect"; a client
               # that never sent `initialize` still gets its warm-up started.
               hydration.start!
-            elsif hydration.wait == :warming
-              return Hydration.answering_past_cap { super }
+            else
+              outcome = Hydration::RETRIEVER_TOOL_NAMES.include?(name) ? hydration.wait : hydration.wait_for_reader
+              return Hydration.answering_past_cap { super } if outcome == :warming
             end
           end
           super
         end
 
         def read_resource_contents(request, **)
-          return Hydration.answering_past_cap { super } if @woods_hydration&.wait == :warming
+          return Hydration.answering_past_cap { super } if @woods_hydration&.wait_for_reader == :warming
 
           super
         end
@@ -307,7 +349,9 @@ module Woods
       end
 
       def run_work
-        @work&.call
+        if @work
+          @work.arity.zero? ? @work.call : @work.call(self)
+        end
         finish(:ready, nil)
       rescue StandardError, ScriptError => e
         finish(:failed, e)

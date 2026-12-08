@@ -286,6 +286,45 @@ RSpec.describe Woods::MCP::Hydration do
       wait_until { server.woods_hydration.done? }
       expect(order.size.times.map { order.pop }).to eq(%i[reader retriever])
     end
+
+    it 'lets reader-backed tools answer before the lexical warm-up finishes while codebase_retrieve waits' do
+      in_retriever = Queue.new
+      retriever = instance_double(Woods::MCP::PublishedLexicalRetriever, mode: :lexical)
+      allow(retriever).to receive(:bind_reader)
+      allow(retriever).to receive(:warmup!) do
+        in_retriever << true
+        latch.pop
+      end
+      allow(retriever).to receive(:retrieve) do
+        double('RetrievalResult', sources: [], context: 'ok', tokens_used: 1, budget: 8000, strategy: :lexical)
+      end
+
+      server = build(retriever: retriever)
+      hydration = server.woods_hydration
+      initialize_request(server)
+      Timeout.timeout(5) { in_retriever.pop }
+
+      expect(hydration.state).to eq(:warming)
+
+      # Reader warm-up is done, so lookup answers immediately without waiting on the 30s cap or the retriever.
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      lookup = tool_call(server, 'lookup', { 'identifier' => 'Post' })
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(elapsed).to be < 1.0
+      expect(hydration.state).to eq(:warming)
+      expect(tool_json(lookup)['identifier']).to eq('Post')
+
+      # codebase_retrieve still waits for the lexical warm-up to finish.
+      retrieve = Thread.new { tool_call(server, 'codebase_retrieve', { 'query' => 'Post' }, id: 3) }
+      sleep 0.1
+      expect(retrieve.alive?).to be(true)
+
+      latch << :go
+      response = retrieve.value
+      expect(hydration.state).to eq(:ready)
+      expect(response).not_to have_key('error')
+    end
   end
 
   # The stubs above hold IndexReader#warmup! before it takes any lock, so they

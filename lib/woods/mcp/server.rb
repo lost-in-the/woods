@@ -159,9 +159,10 @@ module Woods
           # survives a bind.
           # Restarted from the top whenever a reload or a refresh drain waits
           # for its generation pins (IndexReader#yielding_to_drains).
-          hydration = Hydration.new(mode: hydration_mode(warmup)) do
+          hydration = Hydration.new(mode: hydration_mode(warmup)) do |phase|
             launch_reader.yielding_to_drains do
               launch_reader.warmup!
+              phase.reader_ready!
               retriever.warmup! if retriever.respond_to?(:warmup!)
             end
           end
