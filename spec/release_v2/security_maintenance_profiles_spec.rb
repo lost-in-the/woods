@@ -3,18 +3,27 @@
 require 'spec_helper'
 require_relative '../../script/release_profile'
 
-RSpec.describe 'Pending security maintenance profiles' do
+RSpec.describe 'Approved 1.6.5 and 2.1.1 security maintenance profiles' do
   {
-    'v1.6.5' => ['v1.6.4', '11672856b09d30b9fb3ac40c17aa336e795b91e7'],
-    'v2.1.1' => ['v2.1.0', 'cdd330f709cca9f47302390799641b986f08e213']
-  }.each do |tag, (base_tag, base_sha)|
-    it "keeps #{tag} disabled with its own immutable base and maintenance branch" do
+    'v1.6.5' => [
+      'v1.6.4',
+      '11672856b09d30b9fb3ac40c17aa336e795b91e7',
+      '72df35f87ec41f1706d564acacebbf1b8ed65118'
+    ],
+    'v2.1.1' => [
+      'v2.1.0',
+      'cdd330f709cca9f47302390799641b986f08e213',
+      '8b576a70f463da18d441b8c09db3728cb06a535f'
+    ]
+  }.each do |tag, (base_tag, base_sha, approved_sha)|
+    it "pins #{tag} to its reviewed candidate SHA with its own immutable base and maintenance branch" do
       profile = ReleaseProfile.maintenance_profile(tag)
-      expect(profile).to include(base_tag: base_tag, base: base_sha, approved_sha: nil,
+      expect(profile).to include(base_tag: base_tag, base: base_sha, approved_sha: approved_sha,
                                  branch: "release/#{tag.delete_prefix('v')}")
+      expect { ReleaseProfile.validate_candidate!(tag, approved_sha) }.not_to raise_error
       [base_sha, 'a' * 40, ReleaseProfile::MAINTENANCE_APPROVED_SHA].each do |candidate|
         expect { ReleaseProfile.validate_candidate!(tag, candidate) }
-          .to raise_error(ReleaseProfile::Error, /disabled until/)
+          .to raise_error(ReleaseProfile::Error, /differs from the approved maintenance SHA/)
       end
     end
   end
