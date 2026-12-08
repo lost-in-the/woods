@@ -323,7 +323,12 @@ Prefer a real MCP client's connection flow over a hand-written JSON-RPC pipe. Mo
 
 ### Malformed stdio frames
 
-Included in Woods `2.1.1`: both stdio servers run the SDK transport through `Woods::MCP::StdioTransport`, which answers a frame that is not valid UTF-8, or whose JSON escapes decode to invalid UTF-8 (an unpaired surrogate), with the JSON-RPC parse error (`-32700`), logs one `rejected frame` line on stderr, and keeps serving. The frame is never rewritten. Earlier releases exited with status 1 on such a frame (the `mcp` gem strips and parses it unguarded), and `woods-mcp-start` has no restart loop, so the server stayed down until the client reconnected. A frame that is merely not JSON is still answered by the SDK's own parse error.
+Included in Woods `2.2.0`: both stdio servers run the SDK transport through `Woods::MCP::StdioTransport`, which answers
+a frame that is not valid UTF-8, or whose JSON escapes decode to invalid UTF-8 (an unpaired surrogate), with the
+JSON-RPC parse error (`-32700`), logs one `rejected frame` line on stderr, and keeps serving. The frame is never
+rewritten. Earlier releases exited with status 1 on such a frame (the `mcp` gem strips and parses it unguarded), and
+`woods-mcp-start` has no restart loop, so the server stayed down until the client reconnected. A frame that is merely
+not JSON is still answered by the SDK's own parse error.
 
 ### Served index identity
 
@@ -528,7 +533,7 @@ The remaining schemas require the specialized wiring described afterward.
 | Tool | Use it for |
 |---|---|
 | `woods_status` | Index health, generation, counts, and retrieval readiness |
-| `search` | Discover identifiers by regex, prefix, suffix, source, or metadata |
+| `search` | Discover units by tokenized multi-word query, regex, prefix, suffix, path, source, or metadata (`limit`, `offset`) |
 | `lookup` | Fetch one exact unit with source, metadata, and relationships, or one method of a unit (`Owner#method`) |
 | `dependencies` | Traverse what a unit depends on (`depth`, `types`, `via` narrow; `max_nodes`, `max_edges` budget work; `limit`, `offset` page) |
 | `dependents` | Traverse what depends on a unit (`depth`, `types`, `via` narrow; `max_nodes`, `max_edges` budget work; `limit`, `offset` page) |
@@ -620,11 +625,16 @@ they do not establish complete source-reference coverage.
 
 ### Domain cluster pages
 
-`domain_clusters` returns clusters largest first, ties broken by name, so the
-order is stable for a given generation. `limit` (default 20) and `offset` page
-the clusters. `member_limit` (default 50) caps the members, entry points and boundary edges listed per cluster;
-a list cut by it carries `members_omitted`, `entry_points_omitted` or `boundary_edges_omitted`, and `member_count` stays the true
-size. Raise `member_limit` to read the rest of a large cluster.
+`domain_clusters` seeds clusters from `::` namespace prefixes, Packwerk
+packages, and top-level resource families/central models (Woods 2.2);
+models connect only via associations and other models so peripheral tooling
+namespaces do not swallow core Rails models. It returns clusters largest first,
+ties broken by name, so the order is stable for a given generation. `limit`
+(default 20) and `offset` page the clusters. `member_limit` (default 50) caps
+the members, entry points and boundary edges listed per cluster; a list cut by
+it carries `members_omitted`, `entry_points_omitted` or `boundary_edges_omitted`,
+and `member_count` stays the true size. Raise `member_limit` to read the rest
+of a large cluster.
 
 `total` is the number of clusters after `types` and `min_size`. The shared
 `completeness` object reports `total_matches` and `has_more`; the last page
@@ -643,16 +653,29 @@ generation. This contract is included in Woods `2.0.0`.
 | `reason` | `status` | `has_more` | `total_matches` |
 |---|---|---|---|
 | `exhausted` | `complete` | `false` | Exact count |
-| `result_limit` | `partial` | `true` | `null` (unknown) |
+| `result_limit` | `partial` | `true` | Exact count for typed identifier-only search (Woods 2.2); `null` for deep fields or untyped legacy summaries |
 | `scan_budget` or `regex_timeout` | `partial` | `null` (unknown) | `null` (unknown) |
 | `unreadable_or_corrupt_source` (included in Woods 2.1) | `partial` | `null` (unknown) | `null` (unknown) |
 
 `matched_lower_bound` counts distinct observed `(type, identifier)` matches,
-including at most one lookahead match beyond `limit`. A result-limit response
+including at most one lookahead match beyond `limit` (or the full exact total on
+an exact identifier-only page). A result-limit response
 therefore establishes another match; an exactly full page can instead be
 complete if the requested domain is exhausted. Deep lookahead shares the
 deep-field scan budget with the initial scan and retains round-robin scanning
-across types. Search does not count the entire omitted tail or offer pagination.
+across types.
+
+**Included in Woods 2.2:** identifier-only `search` tokenizes whitespace-separated
+plain queries with AND semantics across camelCase, `::`, `_`, and relative file
+path (`/`) segments while preserving full Ruby regex queries when regex syntax
+is present. Identifier results rank deterministically (exact > exact short name
+> prefix > all-token identifier > substring > file path) with graph `in_degree`
+as a centrality tie-breaker, accept `offset` and `limit` pagination, and report
+an exact `total_matches` even when truncated by `limit` (unless an unscoped scan
+hits a legacy summary missing `type` in a shared directory such as
+`rails_source`, where `total_matches` stays `null`). Deep `source_code` and
+`metadata` searches keep `total_matches: null` when bounded by `limit` or
+`scan_budget`.
 **Included in Woods 2.1 (#593):** `search.types` accepts concrete unit types
 such as `graphql_mutation` and `gem_source`, plus the directory-family aliases
 `graphql` (all four GraphQL types) and `rails_source` (Rails and gem sources).
@@ -676,7 +699,7 @@ lists route units only, and `codebase://type/route_file` lists route files.
 alias. The returned unit keeps its concrete type, such as `graphql_mutation`;
 prefer that concrete type for follow-up identity checks.
 
-**Included in Woods 2.1.1:** `lookup` refuses a `type` it cannot resolve with
+**Included in Woods 2.2.0:** `lookup` refuses a `type` it cannot resolve with
 `invalid_params` and lists `accepted_types` in `_meta`, the same contract as
 `search`, instead of answering `not_found` with a hint to search. An untyped
 `lookup` of an identifier published under more than one type still returns one
@@ -1190,7 +1213,7 @@ the same way.
 |---|---|
 | `reflected` | Rails, or the runtime it booted, reported the relationship: an association from reflection, a route in the route table, a loaded class's `superclass`, a foreign key from the schema. No source text was read to find the target. |
 | `verified` | Woods read source text and resolved what it names against live runtime tables: a constant the reference pass resolved, a `_path` helper found in `named_routes`, a rendered component constant, a table name found in the live schema. |
-| `static` | A source-text match nothing checked against the runtime: a naming pattern such as `FooJob.perform_later`, a name inferred from a class or file name, a declaration parsed from a file, a name resolved only against files on disk. |
+| `static` | A relationship inferred from source, such as a job enqueue, a file naming convention, a declaration or a literal registry's possible dispatch to an indexed implementation. |
 | `unknown` | This build has no classification for the pair. An unlisted pair, an unlabelled edge and an unknown unit type are `unknown`, never a default class. |
 
 None of the classes means the code path executes.
@@ -1241,36 +1264,36 @@ the booted extraction spec fails on an extracted pair the catalog does not list)
 <!-- edge-evidence-catalog:start -->
 | Source type | `reflected` | `verified` | `static` |
 |---|---|---|---|
-| `action_cable_channel` | `inheritance` | `extend`, `include` | `code_reference`*, `job_enqueue`, `reads_config`, `service_call` |
+| `action_cable_channel` | `inheritance` | `extend`, `include` | `code_reference`*, `constant_registry`, `job_enqueue`, `reads_config`, `service_call` |
 | `caching` |  |  | `code_reference`, `job_enqueue`, `reads_config`, `service_call` |
-| `component` | `inheritance` | `code_reference`, `extend`, `form_action`, `helper_method`, `link_to`, `render`, `slot` | `alpine_data`, `call`, `custom_element`, `data_dependency`, `helper_call`*, `include`*, `reads_config`, `stimulus_controller` |
-| `concern` |  |  | `code_reference`*, `extend`*, `include`*, `job_enqueue`, `reads_config`, `service_call` |
+| `component` | `inheritance` | `code_reference`, `extend`, `form_action`, `helper_method`, `link_to`, `render`, `slot` | `alpine_data`, `call`, `constant_registry`, `custom_element`, `data_dependency`, `helper_call`*, `include`*, `reads_config`, `stimulus_controller` |
+| `concern` |  |  | `code_reference`*, `constant_registry`, `extend`*, `include`*, `job_enqueue`, `reads_config`, `service_call` |
 | `configuration` | `behavioral_profile` |  | `code_reference`, `configuration`, `job_enqueue`, `reads_config`, `service_call` |
-| `controller` | `action_source`, `inheritance` | `extend`, `helper_method`, `include`*, `redirect_to`, `render` | `code_reference`*, `helper_call`*, `job_enqueue`, `reads_config`, `service_call` |
+| `controller` | `action_source`, `inheritance` | `extend`, `helper_method`, `include`*, `redirect_to`, `render` | `code_reference`*, `constant_registry`, `helper_call`*, `job_enqueue`, `reads_config`, `service_call` |
 | `database_table` | `foreign_key` |  |  |
 | `database_view` |  | `table_name`, `view_source` |  |
-| `decorator` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `decoration`, `job_enqueue`, `reads_config`, `service_call` |
+| `decorator` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `decoration`, `job_enqueue`, `reads_config`, `service_call` |
 | `doc` |  |  | `doc_link`, `documents` |
 | `engine` | `engine_route` |  |  |
 | `event` |  |  | `published_by`, `subscribed_by` |
 | `external_consumer` |  |  | `reads_table`, `writes_table` |
 | `factory` |  |  | `factory_association`, `factory_for`, `factory_parent` |
-| `graphql_mutation` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
+| `graphql_mutation` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
 | `graphql_operation` |  | `root_field`, `type_reference` | `fragment_spread` |
-| `graphql_query` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
-| `graphql_resolver` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
-| `graphql_type` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
-| `job` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `external_call`, `job_enqueue`, `reads_config`, `service_call` |
+| `graphql_query` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
+| `graphql_resolver` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
+| `graphql_type` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `field_resolver`*, `job_enqueue`, `reads_config`, `service_call`, `type_reference`* |
+| `job` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `external_call`, `job_enqueue`, `reads_config`, `service_call` |
 | `js_module` |  |  | `import` |
-| `lib` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `job_enqueue`, `reads_config`, `service_call` |
-| `mailer` | `inheritance` | `extend`, `form_action`, `helper_method`, `include`, `link_to` | `code_reference`*, `helper_call`*, `reads_config`, `service_call` |
-| `manager` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `delegation`, `job_enqueue`, `reads_config`, `service_call` |
+| `lib` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `job_enqueue`, `reads_config`, `service_call` |
+| `mailer` | `inheritance` | `extend`, `form_action`, `helper_method`, `include`, `link_to` | `code_reference`*, `constant_registry`, `helper_call`*, `reads_config`, `service_call` |
+| `manager` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `delegation`, `job_enqueue`, `reads_config`, `service_call` |
 | `migration` |  | `migrates`, `reference`, `table_name` | `code_reference`, `job_enqueue`, `reads_config`, `service_call` |
-| `model` | `belongs_to`, `has_and_belongs_to_many`, `has_many`, `has_one`, `inheritance`, `table`, `through_chain` | `extend`*, `include`* | `code_reference`*, `job_enqueue`, `polymorphic_interface`, `reads_config`, `service_call` |
+| `model` | `belongs_to`, `has_and_belongs_to_many`, `has_many`, `has_one`, `inheritance`, `table`, `through_chain` | `extend`*, `include`* | `code_reference`*, `constant_registry`, `job_enqueue`, `polymorphic_interface`, `reads_config`, `service_call` |
 | `package` |  |  | `package_dependency` |
-| `policy` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `job_enqueue`, `policy_evaluation`, `reads_config`, `service_call` |
-| `poro` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `job_enqueue`, `reads_config`, `service_call` |
-| `pundit_policy` |  | `extend`, `include`, `inheritance`* | `authorization`, `code_reference`*, `reads_config`, `service_call` |
+| `policy` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `job_enqueue`, `policy_evaluation`, `reads_config`, `service_call` |
+| `poro` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `job_enqueue`, `reads_config`, `service_call` |
+| `pundit_policy` |  | `extend`, `include`, `inheritance`* | `authorization`, `code_reference`*, `constant_registry`, `reads_config`, `service_call` |
 | `rake_task` |  |  | `code_reference`, `job_enqueue`, `method_call`, `reads_config`, `service_call`, `task_dependency`*, `task_invoke` |
 | `route` | `drawn_in`, `mount`, `route_dispatch` |  |  |
 | `route_file` |  |  | `draw` |
@@ -1279,13 +1302,13 @@ the booted extraction spec fails on an extracted pair the catalog does not list)
 | `ruby_method` |  |  | `method_call` |
 | `ruby_module` |  |  | `definition_of`, `extend`, `include`, `inheritance` |
 | `scheduled_job` |  |  | `scheduled` |
-| `serializer` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `reads_config`, `serialization`, `service_call` |
-| `service` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `external_call`, `job_enqueue`, `reads_config`, `service_call` |
+| `serializer` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `reads_config`, `serialization`, `service_call` |
+| `service` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `external_call`, `job_enqueue`, `reads_config`, `service_call` |
 | `state_machine` |  |  | `job_enqueue`, `service_call`, `state_machine`, `state_machine_callback` |
 | `test_mapping` |  | `exercises_route` | `behaves_like`, `includes_context`, `includes_helper`, `test_coverage`, `uses_matcher` |
 | `test_support` |  |  | `behaves_like`, `includes_context`, `includes_helper`, `uses_matcher` |
-| `validator` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `reads_config`, `service_call`, `validation` |
-| `view_component` | `inheritance` | `code_reference`, `extend`, `form_action`, `helper_method`, `link_to`, `render`, `slot` | `alpine_data`, `custom_element`, `data_dependency`, `helper_call`*, `include`*, `reads_config`, `stimulus_controller` |
+| `validator` |  | `extend`, `include`, `inheritance`* | `code_reference`*, `constant_registry`, `reads_config`, `service_call`, `validation` |
+| `view_component` | `inheritance` | `code_reference`, `extend`, `form_action`, `helper_method`, `link_to`, `render`, `slot` | `alpine_data`, `constant_registry`, `custom_element`, `data_dependency`, `helper_call`*, `include`*, `reads_config`, `stimulus_controller` |
 | `view_template` |  | `form_action`, `helper_method`, `link_to`, `view_render` | `alpine_data`, `custom_element`, `helper_call`*, `render`*, `stimulus_controller` |
 <!-- edge-evidence-catalog:end -->
 

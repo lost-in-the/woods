@@ -39,6 +39,12 @@ An agent can then ask:
 
 Models are one part of the index: Woods also extracts controllers, routes, jobs, mailers, views, components, GraphQL types, service objects, tests, and more. See the [extractor reference](docs/EXTRACTOR_REFERENCE.md) for coverage and the [agent guide](docs/AGENT_GUIDE.md) for query examples.
 
+Want a visual in-app browser over the same published index? Mount the companion
+[Woods Map](https://github.com/lost-in-the/woods-map) Rails Engine
+(`woods-map`) to explore unit code with marginalia, request flows, lifecycles,
+schema/ERD diagrams, blast-radius impact reports, and cross-process trails in
+your browser.
+
 ## Five-minute setup
 
 For agent-led setup, use the [agent installation option](#let-an-agent-install-it) and its runbook. For a new manual installation, follow the steps below.
@@ -52,21 +58,10 @@ Run installation and extraction commands from your Rails application root in its
 These steps are for **Woods 2.x**. Choose a published 2.x version from [RubyGems](https://rubygems.org/gems/woods/versions). If only prereleases are available, use an exact prerelease pin; `~> 2.0` will not select one. Follow the chosen version's tag documentation rather than assuming every feature on `main` is published. If you choose 1.x, use its tag documentation instead of this quickstart.
 
 <!-- release-state:version-banner -->
-> **This tree documents version 2.2.0.** The full history is in the [CHANGELOG](CHANGELOG.md).
->
-> `main` is the development branch and can run ahead of the latest published gem. The gem badge above shows the latest published version; documentation for a published version lives on its tag.
->
-> ### Version: `main` documents 2.2.0, which is not released yet
->
-> | Line | Version | Documentation |
-> |---|---|---|
-> | Documented here | **2.2.0**, unreleased | this README and the [documentation index](docs/README.md) |
-> | Latest published gem | **2.1.0** | [the v2.1.0 tag](https://github.com/lost-in-the/woods/tree/v2.1.0) |
->
-> Everything below describes unreleased 2.2.0. It is not available from RubyGems yet. The released constraint stays `gem "woods", "~> 2.1"`.
 <!-- release-state:end -->
 
-Add `gem "woods", "~> 2.1"` to your Gemfile's `:development` group for the 2.1 line. For an older release or a prerelease, use its published version and matching tag documentation. Then run:
+Add `gem "woods", "~> 2.2"` to your Gemfile's `:development` group for the 2.2 line. For an older release or a
+prerelease, use its published version and matching tag documentation. Then run:
 
 ```bash
 bundle install
@@ -218,7 +213,9 @@ Claude Code users can optionally install the companion workflows:
 /plugin install woods-plugin@lost-in-the-plugins
 ```
 
-The plugin guides installation, MCP configuration, investigation, repository agent setup, and diagnosis. It is distributed separately from the gem.
+The plugin guides installation, MCP configuration, Woods Map mounting and deep links,
+investigation, repository agent setup, diagnosis, and removed-Console cleanup.
+It is distributed separately from the gem.
 
 ## Documentation
 

@@ -2,6 +2,7 @@
 
 require 'digest'
 require 'set'
+require 'active_support/inflector'
 require_relative 'container_attribution'
 
 module Woods
@@ -42,6 +43,25 @@ module Woods
     # Edge labels that come from an Active Record association reflection.
     # Only these can cross a database boundary through Rails itself.
     ASSOCIATION_VIAS = %w[belongs_to has_many has_one has_and_belongs_to_many].freeze
+
+    # {ASSOCIATION_VIAS} in both spellings: a registered edge keeps the
+    # symbol its extractor wrote, and a reverse-via lookup matches exactly.
+    ASSOCIATION_VIA_KEYS = (ASSOCIATION_VIAS + ASSOCIATION_VIAS.map(&:to_sym)).freeze
+
+    # Class name suffixes of the units Rails names after a resource
+    # (`LedgersController`, `LedgerPolicy`). {#domain_clusters} strips one to
+    # find the model a top-level unit belongs to.
+    RESOURCE_SUFFIX = /(?<=[a-z0-9])(?:Controller|Policy|Serializer|Decorator|Presenter|Helper|Mailer|Job|Form|
+                       Query|Component|Channel|Resource|Blueprint|Validator|Finder|Builder|Service)\z/x
+
+    # How many other top-level models a top-level model must be connected to,
+    # through {#domain_neighbors}, to seed a domain cluster with no resource
+    # named after it.
+    DOMAIN_ANCHOR_MIN_MODEL_NEIGHBORS = 3
+
+    # The package Packwerk gives the application root. Every unit outside a
+    # declared package carries it, so it is no domain boundary.
+    ROOT_PACKAGE = '.'
 
     # A dependency must change at least this many times more often than
     # its dependent to be reported by {#volatile_dependencies}.
@@ -327,14 +347,25 @@ module Woods
       @undeclared_package_edges ||= compute_undeclared_package_edges
     end
 
-    # Group units into semantic domains using namespace prefixes and graph connectivity.
+    # Group units into semantic domains using namespace prefixes, packages and graph connectivity.
     #
     # Strategy:
     # 1. Seed clusters from top-level namespace prefixes (e.g., ShippingProfile::*, Order::*)
-    # 2. Assign unnamespaced units to their most-connected cluster
-    # 3. Merge small clusters (< min_size) into their most-connected neighbor
-    # 4. For each cluster, identify the hub (highest PageRank) and entry points
-    # 5. Compute boundary edges between clusters
+    # 2. Seed a cluster per Packwerk package from its unnamespaced units
+    # 3. Seed top-level domains: an unnamespaced unit whose resource stem names a
+    #    namespace joins it (`OrdersController` joins `Order::*`); a top-level model
+    #    seeds a cluster with the resources named after it (`Ledger`,
+    #    `LedgersController`, `LedgerPolicy`), or alone when it is central
+    #    ({DOMAIN_ANCHOR_MIN_MODEL_NEIGHBORS})
+    # 4. Assign the remaining unnamespaced units to their most-connected cluster
+    # 5. Merge small clusters (< min_size) into their most-connected neighbor;
+    #    package and top-level domain seeds are never merged away
+    # 6. For each cluster, identify the hub (highest PageRank) and entry points
+    # 7. Compute boundary edges between clusters
+    #
+    # A model connects to a cluster only through {#domain_neighbors}: its
+    # associations and other models. A tooling namespace that references
+    # every model, or a utility every model calls, does not absorb them.
     #
     # @param min_size [Integer] Minimum units per cluster before merging (default: 3)
     # @param types [Array<String>, nil] Filter to these unit types (default: all)
@@ -356,16 +387,16 @@ module Woods
 
       return [] if filtered_ids.empty?
 
-      # Step 1: Seed clusters from namespace prefixes
       clusters = seed_namespace_clusters(filtered_ids, nodes)
+      # Owner of every unnamespaced unit a seed claims. Namespaced owners are
+      # resolved lazily by {#cluster_owner}.
+      membership = {}
+      pending = filtered_ids.select { |id| cluster_prefix(id).nil? }.sort
+      pending = seed_package_clusters(clusters, pending, nodes, membership)
+      pending = seed_top_level_domains(clusters, pending, nodes, membership)
+      assign_orphaned_units(clusters, pending, nodes, membership)
+      merge_small_clusters(clusters, min_size, nodes)
 
-      # Step 2: Assign unnamespaced/root units to most-connected cluster
-      assign_orphaned_units(clusters, filtered_ids, nodes)
-
-      # Step 3: Merge small clusters
-      merge_small_clusters(clusters, min_size)
-
-      # Step 4: Enrich each cluster with hub, entry points, boundary edges
       pagerank_scores = self.pagerank_scores
       enrich_clusters(clusters, nodes, pagerank_scores)
 
@@ -631,6 +662,126 @@ module Woods
       clusters
     end
 
+    # Seed one cluster per declared Packwerk package, named after it, from
+    # the unnamespaced units inside it. Namespaced units keep their
+    # namespace cluster.
+    #
+    # @param clusters [Hash] cluster name => cluster, extended in place
+    # @param pending [Array<String>] sorted unnamespaced identifiers
+    # @param nodes [Hash] graph nodes
+    # @param membership [Hash] identifier => owning cluster name, extended in place
+    # @return [Array<String>] the identifiers no package claimed
+    def seed_package_clusters(clusters, pending, nodes, membership)
+      pending.reject do |id|
+        package = nodes.dig(id, :package)&.to_s
+        next false if package.nil? || package.empty? || package == ROOT_PACKAGE
+
+        claim(clusters, package, id, membership)
+      end
+    end
+
+    # Seed clusters for top-level domains, which idiomatic Rails apps leave
+    # unnamespaced. Every unit is grouped under its {#resource_stem}; then,
+    # stem by stem:
+    #
+    # - a stem naming an existing cluster joins the group to it;
+    # - a stem naming a top-level model seeds a cluster named after the model
+    #   when the group holds a resource besides the model, or when the model
+    #   is central ({DOMAIN_ANCHOR_MIN_MODEL_NEIGHBORS});
+    # - any other group stays pending for {#assign_orphaned_units}.
+    #
+    # @param clusters [Hash] cluster name => cluster, extended in place
+    # @param pending [Array<String>] sorted unnamespaced identifiers
+    # @param nodes [Hash] graph nodes
+    # @param membership [Hash] identifier => owning cluster name, extended in place
+    # @return [Array<String>] the identifiers no seed claimed
+    def seed_top_level_domains(clusters, pending, nodes, membership)
+      models = pending.select { |id| model_node?(id, nodes) }.to_set
+      families = pending.group_by { |id| resource_stem(id, models, clusters) }
+
+      claimed = families.keys.compact.sort.flat_map do |stem|
+        family = families[stem]
+        unless clusters.key?(stem)
+          next [] unless models.include?(stem)
+          next [] unless family.size > 1 || central_model?(stem, models, nodes)
+        end
+        family.each { |id| claim(clusters, stem, id, membership) }
+      end
+      pending - claimed
+    end
+
+    # The name of the domain an unnamespaced unit belongs to: the identifier
+    # of a model or cluster in `anchors` or `clusters`, read from the unit's own
+    # name (`Ledger`) or its name with one {RESOURCE_SUFFIX} removed, as written
+    # or singularized (`LedgerPolicy`, `LedgersController`).
+    #
+    # @param identifier [String]
+    # @param anchors [Set<String>] top-level model identifiers
+    # @param clusters [Hash] cluster name => cluster
+    # @return [String, nil]
+    def resource_stem(identifier, anchors, clusters)
+      base = identifier.sub(RESOURCE_SUFFIX, '')
+      candidates = [identifier]
+      candidates.push(base, ActiveSupport::Inflector.singularize(base)) unless base == identifier
+      candidates.find { |candidate| anchors.include?(candidate) || clusters.key?(candidate) }
+    end
+
+    # Whether a top-level model is connected, through {#domain_neighbors},
+    # to enough other top-level models to anchor a domain on its own.
+    def central_model?(identifier, models, nodes)
+      neighbors = domain_neighbors(identifier, nodes).uniq
+      neighbors.count { |neighbor| neighbor != identifier && models.include?(neighbor) } >=
+        DOMAIN_ANCHOR_MIN_MODEL_NEIGHBORS
+    end
+
+    # Add a unit to a cluster. A cluster this creates is a declared seed,
+    # which {#merge_small_clusters} never merges away; an existing namespace
+    # cluster it joins stays mergeable.
+    #
+    # @return [String] the identifier
+    def claim(clusters, name, identifier, membership)
+      cluster = clusters[name] ||= { name: name, members: [], member_set: Set.new, seeded: true }
+      cluster[:members] << identifier
+      cluster[:member_set].add(identifier)
+      membership[identifier] = name
+      identifier
+    end
+
+    # @return [Boolean] whether the graph node is an Active Record model
+    def model_node?(identifier, nodes)
+      nodes.dig(identifier, :type).to_s == 'model'
+    end
+
+    # The neighbors that pull a unit toward a cluster, with forward targets
+    # repeated per edge and reverse neighbors once each.
+    #
+    # Every neighbor counts for most units. A model counts only its
+    # associations, in either direction, and other models: the services that
+    # read it and the utilities it calls say nothing about its domain, and
+    # counting them lets a peripheral namespace absorb every model it touches.
+    #
+    # @param identifier [String]
+    # @param nodes [Hash] graph nodes
+    # @return [Array<String>]
+    def domain_neighbors(identifier, nodes)
+      return @graph.dependencies_of(identifier) + @graph.dependents_of(identifier) unless model_node?(identifier, nodes)
+
+      forward = @graph.edge_records(identifier).filter_map do |edge|
+        next if edge[:via].to_s == 'inheritance'
+
+        target = edge[:target]
+        target if ASSOCIATION_VIAS.include?(edge[:via].to_s) || model_node?(target, nodes)
+      end
+      associated = @graph.dependents_of(identifier, via: ASSOCIATION_VIA_KEYS).to_set
+      reverse = @graph.dependents_of(identifier).select do |dep|
+        next true if associated.include?(dep)
+        next false unless model_node?(dep, nodes)
+
+        @graph.edge_records(dep).any? { |edge| edge[:target] == identifier && edge[:via].to_s != 'inheritance' }
+      end
+      forward + reverse
+    end
+
     # Assign units with no namespace prefix to their most-connected cluster.
     #
     # Order-free (EXTB-7). Each round scores *every* still-unassigned unit
@@ -645,19 +796,17 @@ module Woods
     # loop, and {ORPHAN_ASSIGNMENT_ROUNDS} caps how far a chain of unnamespaced
     # units can pull its successors in. Units past that depth stay unassigned —
     # deterministically, which is the property that matters here.
-    def assign_orphaned_units(clusters, filtered_ids, _nodes)
+    #
+    # @param pending [Array<String>] sorted unnamespaced identifiers no seed claimed
+    # @param membership [Hash] owners of seeded unnamespaced units, extended in place
+    def assign_orphaned_units(clusters, pending, nodes, membership)
       return if clusters.empty?
-
-      pending = filtered_ids.select { |id| cluster_prefix(id).nil? }.sort
-      # Seed lookups may be cached while scoring. Root owners enter only
-      # after the whole round, overwriting any earlier nil misses.
-      membership = {}
 
       ORPHAN_ASSIGNMENT_ROUNDS.times do
         break if pending.empty?
 
         assignments = pending.filter_map do |id|
-          best_cluster = find_most_connected_cluster(id, clusters, membership)
+          best_cluster = find_most_connected_cluster(id, clusters, membership, nodes)
           [id, best_cluster] if best_cluster
         end
         break if assignments.empty?
@@ -674,20 +823,17 @@ module Woods
     # Find which cluster a unit has the most connections to.
     #
     # @param identifier [String]
-    # @param clusters [Hash] namespace clusters, unchanged while scoring a round
+    # @param clusters [Hash] clusters, unchanged while scoring a round
     # @param membership [Hash] cached neighbor owners, including nil misses;
     #   new root owners are applied only after scoring the complete round
+    # @param nodes [Hash] graph nodes
     # @return [String, nil]
-    def find_most_connected_cluster(identifier, clusters, membership)
+    def find_most_connected_cluster(identifier, clusters, membership, nodes)
       connections = Hash.new(0)
 
       # Preserve repeated forward targets and the graph's unique reverse
       # neighbors: each contribution counts, including reciprocal edges.
-      @graph.dependencies_of(identifier).each do |dep|
-        name = cluster_owner(dep, clusters, membership)
-        connections[name] += 1 if name
-      end
-      @graph.dependents_of(identifier).each do |dep|
+      domain_neighbors(identifier, nodes).each do |dep|
         name = cluster_owner(dep, clusters, membership)
         connections[name] += 1 if name
       end
@@ -712,8 +858,10 @@ module Woods
     end
 
     # Merge clusters smaller than min_size into their most-connected neighbor.
-    def merge_small_clusters(clusters, min_size)
-      unmergeable = Set.new
+    # Package and top-level domain seeds stay: their boundary is declared, and
+    # merging one would hand its models to whichever namespace references them most.
+    def merge_small_clusters(clusters, min_size, nodes)
+      unmergeable = clusters.select { |_, cluster| cluster[:seeded] }.keys.to_set
 
       loop do
         small = clusters.select { |n, c| c[:members].size < min_size && !unmergeable.include?(n) }
@@ -723,7 +871,7 @@ module Woods
         name, cluster = small.min_by { |cluster_name, c| [c[:members].size, cluster_name] }
 
         # Find which other cluster this one connects to most
-        target = find_merge_target(cluster, clusters, name)
+        target = find_merge_target(cluster, clusters, name, nodes)
 
         unless target
           unmergeable << name
@@ -737,11 +885,11 @@ module Woods
     end
 
     # Find the best cluster to merge into (most cross-cluster edges).
-    def find_merge_target(cluster, all_clusters, exclude_name)
+    def find_merge_target(cluster, all_clusters, exclude_name, nodes)
       connections = Hash.new(0)
 
       cluster[:members].each do |id|
-        (@graph.dependencies_of(id) + @graph.dependents_of(id)).each do |connected|
+        domain_neighbors(id, nodes).each do |connected|
           all_clusters.each do |name, other|
             next if name == exclude_name
 
@@ -820,6 +968,7 @@ module Woods
         # Final shape
         cluster[:member_count] = members.size
         cluster.delete(:member_set) # Internal tracking, not part of output
+        cluster.delete(:seeded)
       end
     end
 

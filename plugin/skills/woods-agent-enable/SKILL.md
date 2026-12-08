@@ -1,34 +1,22 @@
 ---
 name: woods-agent-enable
-description: Make a repository's coding agents use the Woods index by default — wire the MCP server into project configuration, add index-first guidance to CLAUDE.md/AGENTS.md, and optionally create a project skill. Use when a user wants agents to "know" their Rails codebase, asks to add Woods to a team's agent setup or repository instructions, or wants codebase intelligence available in every session without per-user installs.
+description: >-
+  Wire a repository's shared coding-agent setup to use Woods by default — project MCP config,
+  index-first instructions in CLAUDE.md/AGENTS.md/GEMINI.md/GROK.md, and optional project skills.
+  Use when onboarding a team or repo to Woods; skip if Woods is already wired into the repo.
 ---
 
 # Enable Woods for a repository's agents
 
-Installing the gem gives one operator an index; this skill gives every future agent session one. Wiring is three small, reviewable changes to the host repository. Each edits shared, checked-in files, so propose the diff and get approval before writing, match the repository's existing conventions, and leave unrelated content untouched.
-
-## Managed configuration availability
-
-`woods-agent-config` (#407) is available in Woods `2.0.0.beta3`. First record the
-installed version and test `bundle exec woods-agent-config --help` in the
-selected application bundle. When supported, use its saved setup/update/remove
-plan and explicit client/scope/root selection; apply the reviewed plan within
-the user's existing authorization. Do not infer ownership from a server name
-or repair edited managed sections by overwriting them. Plans and recovery
-journals contain private configuration bytes. See the canonical
-[managed configuration runbook](https://github.com/lost-in-the/woods/blob/v2.1.0/docs/AGENT_SETUP.md#managed-claude-code-configuration)
-for host/Compose preflight, actual Claude file locations, conflict recovery,
-and removal. Preserve manual setup for older installed versions.
-
-For concurrent configuration operations, wait for the active operation to
-finish and generate a fresh plan if the saved snapshots changed. Do not remove
-its lock or overwrite the other application's entry. Coordination across
-applications sharing user configuration is included in Woods `2.0.0`;
-check the installed revision before relying on it.
+Installing the gem gives one developer an index; wiring the repository gives every future agent
+session across Claude Code, Codex, Antigravity, and Grok Build index-first access. Because these
+edits touch shared checked-in files, propose the diff and obtain approval before writing, match
+existing repo conventions, and preserve unrelated content.
 
 ## Preflight
 
-Confirm Woods actually works before advertising it to every future session:
+Run these read-only checks directly without asking approval to confirm Woods works before
+advertising it to every session:
 
 ```bash
 bundle info woods
@@ -36,38 +24,60 @@ bin/rails woods:validate
 bin/rails woods:stats
 ```
 
-A missing gem or index means setup comes first (woods-setup). Record the index path and whether the app runs on the host or in Docker — the MCP entry must use the command shape that matches (woods-mcp-config has the shapes).
+If the gem or index is missing, complete `woods-setup` first. Record:
+- installed Woods version,
+- host vs. Docker Compose execution and index path,
+- which coding-agent clients the team uses (Claude Code, Codex, Antigravity, Grok Build, or
+  multiple).
 
 ## 1. Project MCP configuration
 
-Add the Index Server to the repository's checked-in MCP configuration
-(`.mcp.json` for Claude Code; adapt to the team's client) using the Index-only shape from woods-mcp-config,
-so every clone gets the server without per-user setup.
-Do not wire a Console entry: the Console MCP server was removed in Woods 2.2.0.
+Wire the **Index Server only** using the shape that matches the team's clients and host/Docker
+runtime (see `woods-mcp-config` and [references/client-wiring.md](references/client-wiring.md)).
 
-## 2. Index-first guidance in the agent instructions
+- Never configure a Console entry: the Console MCP server was removed in Woods 2.2.0.
+- For Claude Code on Woods `>= 2.0.0.beta3`, check `bundle exec woods-agent-config --help` and
+  prefer its reviewed plan/apply workflow (`woods-agent-config setup --client claude --scope project`)
+  over hand-editing; keep `.woods-agent-config.json` out of Git and never overwrite edited managed
+  sections or remove active locks.
 
-Add a short section to the repository's agent instructions (CLAUDE.md, AGENTS.md, or the team's equivalent). Keep it to the contract, not a tool manual — the connected server's own tool list is the manual:
+## 2. Index-first repo instructions
+
+Add or extend a concise section in the repository's standing instruction file (`AGENTS.md` is read
+by Codex, Antigravity, and Grok Build; `CLAUDE.md` is read by Claude Code and Grok Build; keep
+one canonical source or link them to avoid drift). Keep it to the contract — the connected
+server's `tools/list` is the tool manual:
 
 ```markdown
 ## Codebase index (Woods)
 
-A Woods MCP server ("woods") serves a runtime-accurate index of this app.
-Call `woods_status` first; for structural questions prefer `search` →
-`lookup` → `dependencies`/`dependents`/`trace_flow` over broad file reading
-or grep. "Not found" is evidence about the index, not the code — check
-generation freshness before concluding. After changing files, refresh with
-`bin/rails woods:incremental` (or run the `woods:watch` daemon).
+A Woods MCP server ("woods") serves a runtime-accurate index of this Rails app.
+Call `woods_status` first; for structural questions prefer `search` → `lookup` →
+`dependencies`/`dependents`/`trace_flow` (plus `path` when in `tools/list`) over broad file
+reading or grep. "Not found" or zero static dependents is evidence about the index, not runtime
+absence — check generation freshness and `metadata.dynamic_dispatch` before concluding. Refresh
+after edits with `bin/rails woods:incremental` (or run `woods:watch`). If Woods Map is mounted
+(e.g. `/woods`), include clickable `/woods/units/...`, `/woods/impact?focus=...`, or
+`/woods/trail?entry=...&gen=N` links alongside the served generation number when handing findings
+to humans.
 ```
 
-Adjust names and commands to the app (Docker prefix, custom index path, task aliases). If the repository already documents agent tooling, extend that section rather than adding a competing one.
+Adapt commands for Docker prefixes, custom index paths, or repo task aliases.
 
-## 3. Optional: a project skill
+## 3. Optional project skill
 
-When the team wants stronger triggering than standing instructions provide, create a repository-level skill (for Claude Code: `.claude/skills/<app>-codebase/SKILL.md`) whose description names the application and its domains, and whose body applies the woods-investigate workflow to this codebase specifically: the entry-point identifiers worth knowing, domain cluster names, and local conventions. Seed that content from real `domain_clusters` and `pagerank` output rather than inventing it, and note in the skill that the index — not the skill text — is the source of truth as the app evolves.
+Read [references/client-wiring.md](references/client-wiring.md) for per-client MCP/instruction
+paths and how to add a lightweight repository skill (`.agents/skills/<app>-codebase/SKILL.md`
+or `.claude/skills/<app>-codebase/SKILL.md`) seeded from real `domain_clusters` and `pagerank`
+output when the team wants stronger domain triggering.
 
 ## Handoff
 
-Report the files changed, the MCP entry added, and one verified end-to-end call (`woods_status` through the configured client, not a raw JSON-RPC probe). Remind the owner that agent sessions pick up the changes on their next start, and that the index only stays useful if extraction stays current.
+Complete every approved change and verify end-to-end before concluding. Report the files changed,
+the MCP entries added, which client instruction files were updated, and
+one verified end-to-end `woods_status` call through a configured client (not a raw JSON-RPC probe).
+Remind the owner that sessions pick up config changes on next start and that index accuracy
+depends on keeping extraction current.
 
-Canonical guides: [AGENT_SETUP.md](https://github.com/lost-in-the/woods/blob/v2.1.0/docs/AGENT_SETUP.md), [AGENT_GUIDE.md](https://github.com/lost-in-the/woods/blob/v2.1.0/docs/AGENT_GUIDE.md).
+Canonical guides: [AGENT_SETUP.md](https://github.com/lost-in-the/woods/blob/v2.2.0/docs/AGENT_SETUP.md),
+[AGENT_GUIDE.md](https://github.com/lost-in-the/woods/blob/v2.2.0/docs/AGENT_GUIDE.md).

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'registry'
+require_relative '../extractors/constant_registry_scanner'
 require_relative '../source_inputs/stable_reader'
 
 module Woods
@@ -104,10 +105,16 @@ module Woods
         @bytes += source.fetch('source').bytesize
         raise Woods::ExtractionError, 'Source-reference parse byte budget exceeded' if @bytes > MAX_SOURCE_BYTES
 
-        result = @collector.call(source.fetch('source'))
+        result = analyze_source(path, source.fetch('source'))
+        { 'identity' => source.fetch('identity'), 'analysis' => result }
+      end
+
+      def analyze_source(path, source)
+        result = @collector.call(source)
         raise Woods::ExtractionError, "Could not parse source references in #{path}" if result['parse_error']
 
-        { 'identity' => source.fetch('identity'), 'analysis' => result }
+        dispatch = Extractors::ConstantRegistryScanner.call(source)
+        dispatch.empty? ? result : result.merge('dispatch' => dispatch)
       end
 
       def stable_source(path)

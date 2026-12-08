@@ -1,7 +1,7 @@
 {
   "name": "woods-plugin",
-  "description": "Woods user guides for Claude Code: set up, upgrade, configure MCP servers for, investigate codebases with, enable a repository's agents on, diagnose, and clean up or turn off the Console of the Woods Rails code-intelligence gem.",
-  "version": "2.3.95",
+  "description": "Woods and Woods Map user guides for coding agents: set up, upgrade, configure MCP servers for, mount and navigate Woods Map, investigate codebases with, enable a repository's agents on, diagnose, and clean up or turn off the removed Console of the Woods Rails code-intelligence gem.",
+  "version": "2.4.0",
   "author": {
     "name": "lost-in-the"
   },
@@ -11,6 +11,7 @@
   "keywords": [
     "rails",
     "woods",
+    "woods-map",
     "mcp",
     "code-intelligence",
     "agent"

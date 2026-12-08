@@ -225,7 +225,7 @@ module Woods
 
         def recorded_root
           path = @default_reader.payload_dir.join('source_inputs.json')
-          data = JSON.parse(AtomicFile.read(path))
+          data = JSON.parse(AtomicFile.read_contained(path, root: @default_reader.payload_dir))
           root = data.is_a?(Hash) ? data['root'] : nil
           root.is_a?(String) && root.start_with?('/') ? root : nil
         rescue StandardError

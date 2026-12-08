@@ -118,6 +118,11 @@ module Woods
         @rake_file_data ||= {}
         return @rake_file_data[file] if @rake_file_data.key?(file)
 
+        if defined?(Rails) && Rails.respond_to?(:root) && Rails.root &&
+           !ConfigSourceGuard.inside_root?(file.to_s, Rails.root.to_s)
+          return @rake_file_data[file] = nil
+        end
+
         @rake_file_data[file] = begin
           source = SourceFile.read(file)
           { source: source, parsed: parse_tasks(source) }

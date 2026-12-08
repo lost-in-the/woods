@@ -28,7 +28,8 @@ RSpec.describe Woods::ExtractedForm do
     end
 
     it 'ignores pass-derived reference metadata when deciding whether fresh extraction is retainable' do
-      published = unit('metadata' => { 'queue' => 'default', 'references' => [{ 'target' => 'Ledger' }] })
+      published = unit('metadata' => { 'queue' => 'default', 'references' => [{ 'target' => 'Ledger' }],
+                                       'dynamic_dispatch' => { 'roles' => ['registry'] } })
       expect(described_class.of(published)).to eq(described_class.of(unit))
     end
 

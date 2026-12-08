@@ -830,12 +830,13 @@ module Woods
     #   targets the precompute marked ambiguous
     def published_top_level_constants
       path = File.join(@extracted_dir, TOP_LEVEL_CONSTANTS_PATH)
-      return Set.new unless File.file?(path)
-
-      names = self.class.published_names(JSON.parse(AtomicFile.read(path)))
+      raw = AtomicFile.read_contained(path, root: @extracted_dir)
+      names = self.class.published_names(JSON.parse(raw))
       raise JSON::ParserError, "#{TOP_LEVEL_CONSTANTS_PATH} does not list constant names" unless names
 
       names.to_set
+    rescue Errno::ENOENT
+      Set.new
     end
 
     # @param identifier [String] a resolved unit identifier
@@ -886,11 +887,18 @@ module Woods
 
       filenames.each do |filename|
         Dir.children(@extracted_dir).sort.each do |directory|
-          path = File.join(@extracted_dir, directory, filename)
-          next unless File.file?(path)
+          dir_path = File.join(@extracted_dir, directory)
+          next unless File.lstat(dir_path).directory?
 
-          return JSON.parse(AtomicFile.read(path), symbolize_names: true)
-        rescue JSON::ParserError
+          path = File.join(dir_path, filename)
+          begin
+            File.lstat(path)
+          rescue Errno::ENOENT
+            next
+          end
+
+          return JSON.parse(AtomicFile.read_contained(path, root: @extracted_dir), symbolize_names: true)
+        rescue Errno::ENOENT, JSON::ParserError
           next
         end
       end

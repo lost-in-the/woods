@@ -88,7 +88,7 @@ RSpec.describe 'MCP executable contract with the official Ruby client' do
     search = client.call_tool(name: 'search', arguments: { query: '.', limit: 1 })
     expect(search.dig('result', 'isError')).to be(false)
     expect(search.dig('result', 'structuredContent', 'text'))
-      .to include('1 result returned', 'partial (result_limit)', 'More matches: yes', 'total matches: unknown')
+      .to include('1 result returned', 'partial (result_limit)', 'More matches: yes', 'total matches: 9')
   end
 
   # A read timeout surfaces as RequestHandlerError with no child context: the

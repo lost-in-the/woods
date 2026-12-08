@@ -950,7 +950,7 @@ default roots.
 
 The watch daemon applies two escalations on top of this table: a `:reload`
 path becomes `:restart` when the app cannot reload (`config.enable_reloading =
-false`) and, included in Woods `2.1.1`, when the once loader owns the file
+false`) and, included in Woods `2.2.0`, when the once loader owns the file
 (`config.autoload_once_paths`), whose constants `reload!` never replaces. The
 classifier itself stays loader-blind so it can run in a fresh process without
 Rails; see [WATCH_DAEMON.md](WATCH_DAEMON.md#restart-triggers).
@@ -1231,7 +1231,7 @@ memoizes the result per served generation (dropped on reload), so the cache is
 parsed once per generation. Restoring cache bytes inside one generation shows up
 after the next reload or generation change.
 
-The development constant-span writer uses cache format 9. It requires validated
+The development constant-span writer uses cache format 10. It requires validated
 line, byte column and byte length for every candidate, and records the
 [caller policy](CONFIGURATION_REFERENCE.md#source-reference-callers) that
 produced its edges. It also retains optional syntactic method selectors on
@@ -1240,15 +1240,16 @@ class-body declaration macros (associations, callbacks, scopes) with the
 position of each literal symbol argument. Format 8 adds the `mixin` tag on
 constants passed to a receiverless `include`, `extend` or `prepend`.
 Format 9 publishes those mixins as `include` and `extend` edges instead of `code_reference` edges.
-A format 8 or earlier cache, or one written under a different
+Format 10 retains literal registry candidates and handler hints so unchanged owners can gain or lose registry edges.
+A format 9 or earlier cache, or one written under a different
 `source_reference_callers` value, is an incompatible baseline: run one full
 extraction after upgrading and after changing that option.
 The run refuses an older format only when the index holds a model, controller, service or other class-based unit
 whose Ruby file is under `app/` or `lib/`.
 An index without such a unit runs on with an empty cache baseline.
 Unchanged source identities otherwise reuse cached analysis; accepting an older format
-would leave those callers without mixin tags or edges. Missing optional fields in
-a format 9 record are valid but do not prove semantic completeness: bare reads
+would leave registry evidence missing from unchanged callers. Missing optional fields in
+a format 10 record are valid but do not prove semantic completeness: bare reads
 have no selector, and contract tests establish expected presence on receivers.
 Updating only a reader does not enrich an existing generation.
 

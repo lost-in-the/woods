@@ -69,7 +69,7 @@ RSpec.describe 'Index search completeness' do
 
   %w[identifier source_code metadata].each do |field|
     [0, 1, 2, 3].each do |count|
-      it "reports #{count} #{field} matches at limit 2 without inventing a total" do
+      it "reports #{count} #{field} matches at limit 2 with exact totals for identifier and unknown for deep cutoffs" do
         rows = Array.new(count) do |i|
           [field == 'identifier' ? "Needle#{i}" : "Record#{i}",
            field == 'source_code' ? 'needle' : nil,
@@ -78,11 +78,12 @@ RSpec.describe 'Index search completeness' do
         publish_units('model', rows)
 
         result = reader.search('needle', fields: [field], limit: 2)
+        expected_total = field == 'identifier' || count <= 2 ? count : nil
 
         expect(result[:results].size).to eq([count, 2].min)
         expect(result.fetch(:completeness)).to eq(
           status: count > 2 ? 'partial' : 'complete', reason: count > 2 ? 'result_limit' : 'exhausted',
-          has_more: count > 2, total_matches: count > 2 ? nil : count, matched_lower_bound: count
+          has_more: count > 2, total_matches: expected_total, matched_lower_bound: count
         )
         expect(result[:partial]).to eq(count > 2 ? true : nil)
       end

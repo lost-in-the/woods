@@ -352,6 +352,48 @@ RSpec.describe 'Source freshness for an index served from a relocated root' do
       expect(result['verification_reasons']).to include('scan_file_budget', 'source_root_unavailable')
       expect(result['recommendations']).to eq(%w[inspect_source_scan map_source_root])
     end
+
+    it 'checks config/application.rb first so a tight budget inside app/ keeps the tie instead of rejecting the root' do
+      extract_and_relocate { |root| 10.times { |i| write(root, "app/models/item_#{i}.rb", "class Item#{i}; end") } }
+      stub_const('Woods::SourceInputs::Scanner::DEFAULT_LIMITS',
+                 Woods::SourceInputs::Scanner::DEFAULT_LIMITS.merge(max_files: 3))
+
+      result = freshness(mode: 'quick')
+      expect(result['coverage']).to include('application_verified' => true, 'application_checked' => true)
+      expect(result).to include('state' => 'unknown', 'root_source' => 're_resolved')
+      expect(result).not_to have_key('root_rejected')
+      expect(result['reasons']).to include('scan_file_budget')
+      expect(result['reasons']).not_to include('source_root_unavailable')
+    end
+
+    it 'keeps budget-incomplete unknown and recommends deep_check when quick budget expires before reading the tie' do
+      extract_and_relocate
+      allow(Process).to receive(:clock_gettime).and_call_original
+      allow_any_instance_of(Woods::SourceInputs::Status).to receive(:budget_deadline) do
+        Process.clock_gettime(Process::CLOCK_MONOTONIC) - 1.0
+      end
+
+      result = freshness(mode: 'quick')
+      expect(result['coverage']).to include('application_verified' => false, 'application_checked' => false)
+      expect(result).to include('state' => 'unknown', 'root_source' => 're_resolved',
+                                'recommendations' => ['deep_check'])
+      expect(result).not_to have_key('root_rejected')
+      expect(result['reasons']).to include('scan_time_budget')
+      expect(result['reasons']).not_to include('source_root_unavailable')
+    end
+
+    it 'still rejects fail-closed when config/application.rb is absent on disk under a tight file budget' do
+      extract_and_relocate
+      FileUtils.rm(File.join(@moved, 'config/application.rb'))
+      write(@moved, 'config.ru', 'run Other::Application')
+      stub_const('Woods::SourceInputs::Scanner::DEFAULT_LIMITS',
+                 Woods::SourceInputs::Scanner::DEFAULT_LIMITS.merge(max_files: 1))
+
+      result = freshness
+      expect(result['coverage']).to include('application_verified' => false, 'application_checked' => true)
+      expect(result).to include('state' => 'unknown', 'root_rejected' => 'no_identity_match',
+                                'reasons' => ['source_root_unavailable'])
+    end
   end
 
   describe 'what the relocated check leaves alone' do

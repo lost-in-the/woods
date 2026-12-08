@@ -1,7 +1,7 @@
 # Contributing to Woods
 
 <!-- release-state:contributing-intro -->
-Woods welcomes bug fixes, extractor coverage, storage and retrieval improvements, MCP compatibility work, documentation, and focused performance changes. This guide covers the shared contribution contract. Coding agents working from a source checkout should also read the repository's [AGENTS.md](https://github.com/lost-in-the/woods/blob/main/AGENTS.md).
+Woods welcomes bug fixes, extractor coverage, storage and retrieval improvements, MCP compatibility work, documentation, and focused performance changes. This guide covers the shared contribution contract. Coding agents working from a source checkout should also read the repository's [AGENTS.md](https://github.com/lost-in-the/woods/blob/v2.2.0/AGENTS.md).
 <!-- release-state:end -->
 
 ## Choose the right channel
@@ -58,10 +58,10 @@ Create a branch from current `main`. Keep each pull request to one logical chang
 | `spec/` | Unit, contract, and opt-in integration specs |
 | `spec/dummy/` | Booted Rails fixture application |
 | `docs/` | User, agent, operational, and reference documentation |
-| `plugin/skills/` | Distributed Woods skills (setup/upgrade, MCP configuration, investigation, agent enablement, diagnosis) |
+| `plugin/skills/` | Seven distributed Woods skills (setup/upgrade, MCP config, Woods Map, investigation, agent enablement, diagnosis, Console cleanup) |
 
 <!-- release-state:contributing-architecture -->
-Read [CLAUDE.md](https://github.com/lost-in-the/woods/blob/main/CLAUDE.md) for architecture and implementation gotchas before changing runtime behavior.
+Read [CLAUDE.md](https://github.com/lost-in-the/woods/blob/v2.2.0/CLAUDE.md) for architecture and implementation gotchas before changing runtime behavior.
 <!-- release-state:end -->
 
 ### Agent orientation and static self-map
@@ -363,7 +363,9 @@ Update the canonical owner for any changed contract:
 | Compatibility or deprecation policy | `docs/COMPATIBILITY.md` |
 | Failure diagnosis | `docs/TROUBLESHOOTING.md` |
 
-If a rake task, executable, MCP tool/argument, config key, setup step, or diagnosis path changes, inspect all five distributed skills under `plugin/skills/`. Update affected skills in the same Woods PR and bump `plugin/.claude-plugin/plugin.json` when skill content changes.
+If a rake task, executable, MCP tool/argument, config key, setup step, or diagnosis path changes, inspect all seven
+distributed skills under `plugin/skills/`. Update affected skills in the same Woods PR and bump
+`plugin/.claude-plugin/plugin.json` when skill content changes.
 
 The plugin is published through the [`lost-in-the/plugins`](https://github.com/lost-in-the/plugins) marketplace as a git-subdir reference. Open and cross-link a paired marketplace PR when compatibility metadata, the entry, or its ref must change. Skills must check the installed Woods version and must not document unreleased capabilities as available.
 
@@ -722,8 +724,9 @@ substitute for those checks.
 Do not publish details merely to obtain CI early.
 
 `1.6.5` retains the 19-job legacy matrix, real security backends, installed
-maintenance-package spec, and MCP `0.23.0` activation floor for the oldest Ruby
-package row.
+maintenance-package spec, and MCP `1.2.0` activation floor for the oldest Ruby
+package row (matching its `mcp >= 1.2, < 2.0` security dependency upgrade; published
+`1.6.3` and `1.6.4` profiles retain `0.23.0`).
 `2.1.1` uses the normal v2 CI and installed-package contract.
 Every profile still requires fresh tag-push CI, the same immutable gem
 artifact, protected-environment approval, and post-approval history and

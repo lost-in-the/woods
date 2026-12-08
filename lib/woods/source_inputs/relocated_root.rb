@@ -18,6 +18,7 @@ module Woods
     # whose application file differs, not every unrelated tree.
     class RelocatedRoot
       REJECTED = 'no_identity_match'
+      BUDGET_REASONS = %w[scan_time_budget scan_file_budget scan_byte_budget].freeze
 
       # @param candidate [String, nil]
       # @param manifest [Manifest]
@@ -35,13 +36,16 @@ module Woods
       end
 
       # A scan cut short keeps its reason, so a quick check that ran out of
-      # time still recommends a deep one.
+      # time still recommends a deep one. When a scan stops on a budget before
+      # checking the identity tie at all, keep the budget-incomplete `unknown`
+      # rather than rejecting the root as `no_identity_match`.
       #
       # @param result [Hash] the verifier result
       # @return [Hash]
       def checked(result)
         coverage = result['coverage']
         return result unless @path && coverage && !tied?(coverage)
+        return result if tie_indeterminate?(result, coverage)
 
         reasons = (result.fetch('verification_reasons') + ['source_root_unavailable']).uniq
         result.slice('mode', 'generation', 'checked_at', 'recorded_root', 'checked_root', 'root_source', 'coverage')
@@ -55,6 +59,14 @@ module Woods
         return coverage['application_verified'] if coverage.key?('application_verified')
 
         coverage.fetch('verified_files').positive?
+      end
+
+      def tie_indeterminate?(result, coverage)
+        return false unless result['state'] == 'unknown'
+        return false if (result.fetch('verification_reasons', []) & BUDGET_REASONS).empty?
+        return coverage['application_checked'] == false if coverage.key?('application_checked')
+
+        result.dig('metrics', 'visited_files').to_i.zero?
       end
     end
   end

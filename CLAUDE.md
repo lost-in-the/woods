@@ -179,7 +179,8 @@ lib/
 │   ├── dependency_graph.rb              # Directed graph + PageRank scoring
 │   ├── shortest_path.rb                 # Shortest chain of edges between two units (DependencyGraph#shortest_path, MCP `path`)
 │   ├── edge_evidence.rb                 # (source type, via) => reflected/verified/static/unknown, read at query time
-│   ├── graph_analyzer.rb               # Structural analysis (orphans, hubs, cycles, bridges)
+│   ├── graph_analyzer.rb               # Structural analysis (orphans, hubs, cycles, bridges, package/family-seeded domain_clusters)
+│   ├── namespace_files.rb              # Active namespace-holder .rb files (Foo::* -> app/.../foo.rb) published in dependency_graph.json
 │   ├── published_index.rb              # Read-only reader over one published generation (RuboCop cops, gate scripts)
 │   ├── model_name_cache.rb             # Precomputed regex for dependency scanning
 │   ├── declaration_name.rb             # Qualified name of each class/module declaration, by Ruby's lexical lookup

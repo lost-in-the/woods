@@ -106,9 +106,7 @@ module Woods
     #
     # @return [Marker]
     def current
-      return UNPUBLISHED unless File.exist?(@path)
-
-      data = JSON.parse(AtomicFile.read(@path))
+      data = JSON.parse(AtomicFile.read_contained(@path, root: root))
       Marker.new(
         number: data['number'].to_i,
         token: data['token'],
@@ -116,7 +114,7 @@ module Woods
         reason: data['reason'],
         payload: data['payload']
       )
-    rescue JSON::ParserError, SystemCallError
+    rescue JSON::ParserError, EncodingError, SystemCallError, IOError
       UNPUBLISHED
     end
 
@@ -125,7 +123,7 @@ module Woods
     # @return [Marker]
     # @raise [InvalidMarker] if the existing marker cannot identify a generation
     def current!
-      data = JSON.parse(AtomicFile.read(@path))
+      data = JSON.parse(AtomicFile.read_contained(@path, root: root))
       raise InvalidMarker, 'Published generation marker has an invalid shape' unless valid_marker_data?(data)
       raise InvalidMarker, 'Published generation payload path is malformed' if data['payload']&.include?("\0")
 
@@ -133,7 +131,7 @@ module Woods
                  reason: data['reason'], payload: data['payload'])
     rescue Errno::ENOENT
       UNPUBLISHED
-    rescue JSON::ParserError, EncodingError, SystemCallError
+    rescue JSON::ParserError, EncodingError, SystemCallError, IOError
       raise InvalidMarker, 'Published generation marker is unreadable or malformed'
     end
 

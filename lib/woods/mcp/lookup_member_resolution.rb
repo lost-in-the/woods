@@ -331,7 +331,27 @@ module Woods
           # One concern that defines the member has no include order to know.
           return [ordered_group(found.first)] if found.one?
 
-          [Group.new(found.map(&:first), false, found.flat_map { |candidates| candidates.drop(1) })]
+          live, shadowed = partition_unordered_concerns(found)
+          [Group.new(live, false, shadowed)]
+        end
+
+        def partition_unordered_concerns(found)
+          live = []
+          shadowed = []
+          found.each do |candidates|
+            chosen = live_in_concern(candidates)
+            live.concat(chosen)
+            shadowed.concat(candidates.drop(chosen.size))
+          end
+          [live, shadowed]
+        end
+
+        def live_in_concern(candidates)
+          alternatives = Alternatives.of(candidates)
+          return [candidates.first] if alternatives.empty?
+
+          run = alternatives.take_while { |candidate| candidate.entry.key?(MethodTable::CANDIDATE) }
+          run.size > 1 && Exhaustive.call(run, @reference) ? run : alternatives
         end
 
         # The unit's own definitions of the member, latest first: its `def`s

@@ -19,7 +19,7 @@ before its gem is published; if the version is absent, choose an available
 version or wait for publication.
 
 If the published 2.x line has only beta or release-candidate versions, use an
-exact pin to the published prerelease; `~> 2.0` does not select prereleases.
+exact pin to the published prerelease; `~> 2.2` does not select prereleases.
 Follow the selected version's
 tag documentation. The `main` guides may describe features absent from the
 published gem.
@@ -29,7 +29,7 @@ Once a stable 2.x release is published, add Woods to the development group with:
 ```ruby
 # Gemfile
 group :development do
-  gem "woods", "~> 2.0"
+  gem "woods", "~> 2.2"
 end
 ```
 

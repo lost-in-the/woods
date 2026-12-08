@@ -5,6 +5,7 @@ require 'mcp'
 require 'fileutils'
 require 'json'
 require 'open3'
+require 'rbconfig'
 require 'tmpdir'
 require 'woods/version'
 
@@ -419,6 +420,23 @@ RSpec.describe 'MCP CLI integration' do
           expect(err).to include('details: {')
           expect(err).not_to include('fakesecretmarker')
           expect(err).not_to match(/from .+\.rb:\d+:in/) # backtrace frame
+        end
+      end
+
+      it 'exits 2 with one LoadError diagnostic line on stderr when a dependency is missing' do
+        Dir.mktmpdir do |empty_gems|
+          env = { 'GEM_HOME' => empty_gems, 'GEM_PATH' => empty_gems, 'RUBYLIB' => nil }
+
+          out, err, status = Bundler.with_unbundled_env do
+            Open3.capture3(env, RbConfig.ruby, ruby_bin, fixture_dir)
+          end
+          err = utf8(err)
+
+          expect(status.exitstatus).to eq(2)
+          expect(out).to eq('')
+          expect(err).to match(/^\[woods-mcp\] LoadError: cannot load such file -- /)
+          expect(err).to include("woods=#{Woods::VERSION}", "root=#{gem_root}", "ruby=#{RbConfig.ruby}")
+          expect(err).not_to match(/from .+\.rb:\d+:in/)
         end
       end
     end

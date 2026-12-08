@@ -210,10 +210,11 @@ RSpec.describe Woods::EdgeEvidence do
       expect(classes).not_to include('reflected')
     end
 
-    it 'gives every type the reference pass writes for its three labels' do
+    it 'classifies ordinary reference labels and static registry edges for every reference caller' do
       registry = Woods::SourceReferences::Registry::TYPES.map(&:to_s)
       expect(described_class::REFERENCE_PASS_TYPES).to match_array(registry)
       registry.each do |type|
+        expect(described_class.for(type, :constant_registry)).to eq('static')
         %w[code_reference include extend].each do |via|
           expect(%w[static verified]).to include(described_class.for(type, via)), "#{type} #{via}"
         end

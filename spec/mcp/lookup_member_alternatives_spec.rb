@@ -280,6 +280,22 @@ RSpec.describe Woods::MCP::LookupMember, 'over alternative definitions of one me
       expect(data['member']).to include('file_unit' => 'Choosing', 'file_line' => 8)
       expect(data).not_to have_key('candidates')
     end
+
+    it 'retains every live alternative across unordered controller concerns' do
+      other = "module Fallback\n  extend ActiveSupport::Concern\n  def pick = :fallback\nend\n"
+      framed_other = other.lines.map { |line| "  # #{line.rstrip}" }.join("\n")
+      source = "#{includer_of(concern)}# ┌#{'─' * 69}┐\n" \
+               "# │ Included from: #{'Fallback'.ljust(54)}│\n" \
+               "# └#{'─' * 69}┘\n#{framed_other}\n" \
+               "# #{'─' * 27} End Fallback #{'─' * 27}\n"
+
+      data = answer(unit_for(source, type: :controller, identity_lines: 2))
+
+      expect(data).not_to have_key('member')
+      expect(data['candidates'].map { |candidate| candidate['member'].values_at('file_unit', 'file_line') })
+        .to contain_exactly(['Choosing', 4], ['Choosing', 6], ['Fallback', 3])
+      expect(data).not_to have_key('other_definitions')
+    end
   end
 
   # Ruby runs the later of two definitions on one line last; a sort by line

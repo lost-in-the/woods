@@ -90,17 +90,25 @@ module Woods
           has_more: has_more, total_matches: has_more ? nil : returned, matched_lower_bound: returned }
       end
 
-      def initialize(limit:)
+      def initialize(limit:, offset: 0)
         @limit = limit
+        @offset = offset
         @matches = []
         @seen = Set.new
+        @matched_count = 0
+        @exact_total = nil
         @reason = nil
         @overflowed = false
       end
 
-      # Admit at most one lookahead match beyond the returned page. Matches are
-      # still admitted after {#stop}: a caller that skips an unreadable unit
-      # keeps searching the rest of the domain.
+      # Record the exact total match count when the entire search domain was
+      # scanned exhaustively in memory (e.g. identifier/path search).
+      attr_writer :exact_total
+
+      # Admit matches starting at +@offset+ up to +@limit+, plus at most one
+      # lookahead match beyond the returned page. Matches are still admitted
+      # after {#stop}: a caller that skips an unreadable unit keeps searching
+      # the rest of the domain.
       #
       # @param identifier [String]
       # @param type [String]
@@ -110,8 +118,10 @@ module Woods
         return self if result_limit_reached?
         return self unless @seen.add?([type, identifier])
 
-        @matches << { identifier: identifier, type: type, match_field: match_field }
-        if @matches.size > @limit
+        @matched_count += 1
+        if @matched_count > @offset && @matches.size < @limit
+          @matches << { identifier: identifier, type: type, match_field: match_field }
+        elsif @matched_count > @offset + @limit
           @overflowed = true
           # A reason {#stop} recorded (part of the domain was never examined)
           # is stronger than a full page and must not be replaced by it; the
@@ -141,19 +151,18 @@ module Woods
       end
 
       # @param note [String, nil] existing advisory/timeout guidance
-      # @return [Hash] returned rows plus additive completeness metadata
+      # @return [Hash] returned rows plus pagination and additive completeness metadata
       def response(note: nil)
         raise ArgumentError, 'Search has not finished' unless @reason
 
-        complete = @reason == 'exhausted'
+        completeness = build_completeness
+        complete = completeness[:status] == 'complete'
         result = {
           results: @matches.first(@limit),
-          completeness: {
-            status: complete ? 'complete' : 'partial', reason: @reason,
-            has_more: complete ? false : (true if result_limit_reached?),
-            total_matches: complete ? @matches.size : nil,
-            matched_lower_bound: @matches.size
-          }
+          offset: @offset,
+          limit: @limit,
+          total_matches: completeness[:total_matches],
+          completeness: completeness
         }
         result[:partial] = true unless complete
         unless complete
@@ -165,6 +174,22 @@ module Woods
         end
         result[:note] = note unless note.nil? || note.empty?
         result
+      end
+
+      private
+
+      def build_completeness
+        if @exact_total && %w[exhausted result_limit].include?(@reason)
+          return self.class.page(total: @exact_total, offset: @offset, returned: @matches.size)
+        end
+
+        complete = @reason == 'exhausted'
+        {
+          status: complete ? 'complete' : 'partial', reason: @reason,
+          has_more: complete ? false : (true if result_limit_reached?),
+          total_matches: complete ? @matched_count : nil,
+          matched_lower_bound: @matched_count
+        }
       end
     end
   end

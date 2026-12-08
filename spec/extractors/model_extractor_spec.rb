@@ -2552,7 +2552,7 @@ RSpec.describe Woods::Extractors::ModelExtractor do
       expect(deps).to include(type: :model, target: 'InheritanceFixture::User', via: :inheritance)
     end
 
-    it 'adds no edge to an abstract base, which the model extractor never publishes' do
+    it 'links a subclass to its application-owned abstract ActiveRecord base' do
       declare('app/models/inheritance_fixture/application_record.rb', <<~SOURCE)
         class InheritanceFixture::ApplicationRecord < ActiveRecord::Base
           self.abstract_class = true
@@ -2563,7 +2563,7 @@ RSpec.describe Woods::Extractors::ModelExtractor do
 
       deps = extractor.send(:extract_dependencies, InheritanceFixture::Post, '')
 
-      expect(deps.map { |dep| dep[:via] }).not_to include(:inheritance)
+      expect(deps).to include(type: :model, target: 'InheritanceFixture::ApplicationRecord', via: :inheritance)
     end
   end
 end

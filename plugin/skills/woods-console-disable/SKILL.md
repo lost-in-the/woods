@@ -1,6 +1,9 @@
 ---
 name: woods-console-disable
-description: Turn off the Woods Console MCP server on 1.6.x/2.1.x or clean up removed Console configuration on 2.2+.
+description: >-
+  Turn off the Woods Console MCP server on 1.6.x/2.1.x or clean up removed Console settings,
+  mounts, and client entries on 2.2+. Use only when Console errors or legacy Console config exist;
+  skip for healthy Index-only setups.
 ---
 
 # Turn the Woods Console off
@@ -40,9 +43,10 @@ Decide by what a file is, before you run anything on it.
 **Key only.** Never open or display these; list key names with the commands below.
 Remove an entry from plain JSON by key with `woods_mcp_remove`; every other edit here is a manual step.
 
-- MCP client JSON: `.mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json`, `~/.claude.json` and other client files.
+- MCP client JSON: `.mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json`, `~/.claude.json`,
+  `.agents/mcp_config.json`, `~/.gemini/config/mcp_config.json`, and other client files.
   An entry can hold a token under its env or headers key.
-- Client files in other formats (TOML, YAML, JSON with comments).
+- Client files in other formats (TOML such as `.codex/config.toml` or `.grok/config.toml`, YAML, JSON with comments).
 - Compose files, Procfiles and scripts that start the Console.
 - Env-file templates: `.env.example`, `.env.sample`, `.env.template`.
 - Shell profiles, and `~/.woods/console.yml`.
