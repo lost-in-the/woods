@@ -1097,5 +1097,97 @@ RSpec.describe Woods::Extractors::CallbackAnalyzer do
       expect(analysis(analyzer_for('Bare', [['bare.rb', code]], composite: ['bare.rb']))[:analysis_status])
         .to eq('unsupported')
     end
+
+    describe 'per-segment lazy parsing with Woods::ParseCache' do
+      def per_segment_analyzer_for(model, files, composite:)
+        paths = files.to_h do |name, code|
+          path = File.join(dir, name)
+          File.write(path, code)
+          load(path)
+          [name, path]
+        end
+        segments = composite.map do |name|
+          code = File.read(paths[name])
+          length = code.count("\n") + (code.end_with?("\n") ? 0 : 1)
+          { source: code, length: length, file: name, path: paths[name] }
+        end
+        described_class.new(column_names: columns, segments: segments, model: DispatchForms.const_get(model))
+      end
+
+      it 'matches composite analysis for prepended super chains and skips parsing unused concerns' do
+        used = "module DispatchForms\n  module SegChained\n    #{stamping('stamp', 'b', "      super\n")}  end\nend\n"
+        unused = "module DispatchForms\n  module SegUnused\n    def never_called; self.c = 'c'; end\n  end\nend\n"
+        model = <<~RUBY
+          module DispatchForms
+            class SegModel < Record
+              prepend SegChained
+              include SegUnused
+
+              #{stamping('stamp', 'a')}  end
+          end
+        RUBY
+        files = [['seg_chained.rb', used], ['seg_unused.rb', unused], ['seg_model.rb', model]]
+        order = ['seg_model.rb', 'seg_chained.rb', 'seg_unused.rb']
+
+        expected = analysis(analyzer_for('SegModel', files, composite: order))
+        parsed_sources = []
+        allow(Woods::ParseCache).to receive(:parse).and_wrap_original do |original, src|
+          parsed_sources << src
+          original.call(src)
+        end
+
+        actual = analysis(per_segment_analyzer_for('SegModel', files, composite: order))
+
+        expect(actual).to eq(expected)
+        expect(parsed_sources).not_to include(unused)
+      end
+
+      it 'reuses a shared concern parse across models via Woods::ParseCache' do
+        concern = "module DispatchForms\n  module SharedConcern\n    #{stamping('stamp', 'a')}  end\nend\n"
+        first = "module DispatchForms\n  class FirstOwner < Record\n    include SharedConcern\n  end\nend\n"
+        second = "module DispatchForms\n  class SecondOwner < Record\n    include SharedConcern\n  end\nend\n"
+
+        Woods::ParseCache.with do
+          a1 = per_segment_analyzer_for('FirstOwner', [['shared.rb', concern], ['first_owner.rb', first]],
+                                        composite: ['first_owner.rb', 'shared.rb'])
+          a2 = per_segment_analyzer_for('SecondOwner', [['second_owner.rb', second]],
+                                        composite: ['second_owner.rb'])
+          # Include the same shared concern segment on the second analyzer.
+          shared_seg = a1.instance_variable_get(:@segments).last
+          a2 = described_class.new(column_names: columns,
+                                   segments: [a2.instance_variable_get(:@segments).first, shared_seg],
+                                   model: DispatchForms::SecondOwner)
+
+          expect(analysis(a1)[:side_effects][:columns_written]).to eq(['a'])
+          parses_after_first = Woods::ParseCache.active.parses
+          expect(analysis(a2)[:side_effects][:columns_written]).to eq(['a'])
+          expect(Woods::ParseCache.active.parses).to eq(parses_after_first)
+          expect(Woods::ParseCache.active.hits).to be >= 1
+        end
+      end
+
+      it 'walks Prism directly during #analyze without converting the whole file via Ast::Parser (WDS-98)' do
+        source = <<~RUBY
+          class DirectPrismModel
+            def unrelated_one; foo; end
+            def unrelated_two; bar; end
+
+            def normalize_email
+              self.a = 'ok'
+              AuditJob.perform_later(id)
+            end
+          end
+        RUBY
+
+        expect_any_instance_of(Woods::Ast::Parser).not_to receive(:parse)
+        analyzer = described_class.new(source_code: source, column_names: columns)
+        result = analyzer.analyze(type: :before_save, filter: :normalize_email, origin: :model)
+
+        expect(result[:analysis_status]).to eq(described_class::ANALYZED)
+        expect(result[:side_effects][:columns_written]).to eq(['a'])
+        expect(result[:side_effects][:jobs_enqueued]).to eq(['AuditJob'])
+        expect(result[:side_effects][:operations].map { |op| op[:type] }).to include(:async)
+      end
+    end
   end
 end

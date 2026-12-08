@@ -86,7 +86,11 @@ module Woods
       #   segments, {#analyze} reads the body Ruby dispatches (see
       #   {#dispatched_nodes}); without, the first definition of the name.
       # @return [Ast::Node, nil] the parsed source, nil when it does not parse
-      attr_reader :parsed_root
+      def parsed_root
+        return @parsed_root if defined?(@parsed_root)
+
+        @parsed_root = @per_segment ? nil : safe_parse(@source_code)
+      end
 
       # Node types of a call to the same method in the next ancestor:
       # +super(...)+ and bare +super+ (Prism), +zsuper+ (the parser gem).
@@ -95,14 +99,19 @@ module Woods
       # Node types whose children are statements run one after another.
       STATEMENT_LISTS = %i[program begin class module].freeze
 
-      def initialize(source_code:, column_names: [], segments: nil, model: nil)
+      def initialize(source_code: nil, column_names: [], segments: nil, model: nil)
         @source_code = source_code
         @segments = segments
         @model = model
         @column_names = column_names.map(&:to_s)
         @parser = Ast::Parser.new
+        @use_prism = @parser.prism_available?
         @operation_extractor = FlowAnalysis::OperationExtractor.new
-        @parsed_root = safe_parse
+        @per_segment = @source_code.nil? && @model && @segments&.all? { |part| part[:source].is_a?(String) }
+        @segment_roots = {}.compare_by_identity
+        @def_indexes = {}.compare_by_identity
+        @lexical_scopes_cache = {}.compare_by_identity
+        @line_starts_cache = {}.compare_by_identity
       end
 
       # Analyze a single callback and enrich it with side-effect data.
@@ -125,15 +134,23 @@ module Woods
       #   :analysis_status keys
       def analyze(callback_hash)
         filter = callback_hash[:filter].to_s
-        method_nodes = @model && @segments ? dispatched_nodes(filter) : [find_method_node(filter)].compact
+        entries = if @model && @segments
+                    dispatched_entries(filter)
+                  else
+                    node = find_method_node(filter)
+                    node ? [[node, nil]] : []
+                  end
 
-        return unanalyzed(callback_hash, UNSUPPORTED) if method_nodes.empty?
+        return unanalyzed(callback_hash, UNSUPPORTED) if entries.empty?
 
-        method_sources = method_nodes.map { |node| scannable_source(method_source_from_node(node)) }
-        return unanalyzed(callback_hash, SOURCE_UNAVAILABLE) if method_sources.any?(&:nil?)
+        bodies = entries.map do |node, segment|
+          source = segment ? segment[:source] : @source_code
+          raw = source.equal?(@source_code) ? method_source_from_node(node) : method_source_from_node(node, source)
+          [node, scannable_source(raw), segment]
+        end
+        return unanalyzed(callback_hash, SOURCE_UNAVAILABLE) if bodies.any? { |_, scanned, _| scanned.nil? }
 
-        callback_hash.merge(analysis_status: ANALYZED,
-                            side_effects: merged_side_effects(method_nodes.zip(method_sources)))
+        callback_hash.merge(analysis_status: ANALYZED, side_effects: merged_side_effects(bodies))
       end
 
       # Side effects of one method definition, for a caller that already
@@ -169,76 +186,175 @@ module Woods
       # deeper than the stack can follow (a constant path thousands of
       # segments long) counts as a failure, not a crash.
       #
+      # @param source [String, nil]
       # @return [Ast::Node, nil]
-      def safe_parse
-        @parser.parse(@source_code)
+      def safe_parse(source = @source_code)
+        return nil unless source.is_a?(String)
+
+        @parser.parse(source)
       rescue StandardError, SystemStackError
         nil
+      end
+
+      # @param segment [Hash]
+      # @return [Prism::Node, Ast::Node, nil]
+      def segment_root(segment)
+        return @segment_roots[segment] if @segment_roots.key?(segment)
+
+        @segment_roots[segment] = parse_analysis_root(segment[:source])
+      end
+
+      def analysis_root
+        return @analysis_root if defined?(@analysis_root)
+
+        @analysis_root = @per_segment ? nil : parse_analysis_root(@source_code)
+      end
+
+      # Parse directly with Prism when available (WDS-98), avoiding whole-file
+      # Ast::Node wrapper allocation. Falls back to Ast::Parser otherwise.
+      def parse_analysis_root(source)
+        return nil unless source.is_a?(String)
+        return safe_parse(source) unless @use_prism
+
+        result = Woods::ParseCache.parse(source)
+        result.success? ? result.value : nil
+      rescue StandardError, SystemStackError
+        nil
+      end
+
+      # Index every instance-method `def` in +root+ once per distinct source,
+      # shared across models via {Woods::ParseCache} and memoized per analyzer.
+      #
+      # @param source [String]
+      # @param root [Prism::Node, Ast::Node, nil]
+      # @return [Hash, nil]
+      def def_index_for(source, root)
+        return nil unless root && source
+
+        @def_indexes[source] ||= if prism_node?(root)
+                                   index_prism_defs(source, root)
+                                 else
+                                   index_ast_defs(source, root)
+                                 end
+      end
+
+      def index_prism_defs(source, root)
+        Woods::ParseCache.derive(:callback_prism_defs, source) do
+          by_line = Hash.new { |hash, key| hash[key] = [] }
+          by_name = {}
+          parents = {}.compare_by_identity
+          stack = [[root, nil]]
+          while (frame = stack.pop)
+            node, parent = frame
+            if node.is_a?(Prism::DefNode) && node.receiver.nil?
+              name = node.name.to_s
+              by_line[[node.location.start_line, name]] << node
+              by_name[name] ||= node
+              parents[node] = parent
+            end
+            children = node.compact_child_nodes
+            idx = children.length - 1
+            while idx >= 0
+              stack << [children[idx], node]
+              idx -= 1
+            end
+          end
+          { by_line: by_line, by_name: by_name, parents: parents }
+        end
+      end
+
+      def index_ast_defs(source, root)
+        Woods::ParseCache.derive(:callback_defs, source) do
+          by_line = Hash.new { |hash, key| hash[key] = [] }
+          by_name = {}
+          root.find_all(:def).each do |node|
+            by_line[[node.line, node.method_name]] << node
+            by_name[node.method_name] ||= node
+          end
+          { by_line: by_line, by_name: by_name }
+        end
+      end
+
+      def prism_node?(node)
+        @use_prism && defined?(Prism::Node) && node.is_a?(Prism::Node)
       end
 
       # Find a method definition node by name in the cached AST.
       #
       # @param method_name [String]
-      # @return [Ast::Node, nil]
+      # @return [Prism::Node, Ast::Node, nil]
       def find_method_node(method_name)
-        return nil unless @parsed_root
+        root = analysis_root
+        return nil unless root
         return nil if method_name.empty? || !valid_method_name?(method_name)
 
-        @parsed_root.find_all(:def).find do |node|
-          node.method_name == method_name
-        end
+        def_index_for(@source_code, root)&.dig(:by_name, method_name)
       end
 
       # The definitions Ruby runs for +method_name+ on the model: the one it
       # dispatches to, then each one a +super+ in the previous reaches.
-      # Each is the definition starting on the line its +source_location+
-      # maps to through the segments; nothing is called.
+      # Each is paired with its segment in per-segment mode (nil in composite
+      # mode). Nothing is called.
       #
       # @param method_name [String]
-      # @return [Array<Ast::Node>] in dispatch order; empty when a body
-      #   cannot be placed in the source
-      def dispatched_nodes(method_name)
-        return [] unless @parsed_root && valid_method_name?(method_name)
+      # @return [Array<Array(Prism::Node|Ast::Node, Hash|nil)>] in dispatch order;
+      #   empty when a body cannot be placed in the source
+      def dispatched_entries(method_name)
+        return [] unless (@per_segment || analysis_root) && valid_method_name?(method_name)
 
-        nodes = []
+        entries = []
+        seen_nodes = []
         method = @model.instance_method(method_name)
         while method
-          node = dispatched_node(method)
-          return [] if node.nil? || nodes.include?(node)
+          node, segment = dispatched_entry(method)
+          return [] if node.nil? || seen_nodes.include?(node)
 
-          nodes << node
+          seen_nodes << node
+          entries << [node, segment]
           method = calls_super?(node) ? method.super_method : nil
         end
-        nodes
+        entries
       rescue NameError
         []
       end
 
       # @param method [UnboundMethod]
-      # @return [Ast::Node, nil] the definition of +method+ starting on the
-      #   line its source location maps to. Where the runtime reports how
-      #   Ruby compiled the body, the definition starting at its column, and
-      #   nil when none does or no +def+ compiled it. Otherwise a lone
-      #   definition on that line; of several, only those whose lexical owner
-      #   is spelled as Ruby names +method.owner+ qualify, and of those the
-      #   last, when they are statements of one list (the later one replaced
-      #   the earlier). In any other arrangement, as in exclusive branches of
-      #   an +if+, nil.
-      def dispatched_node(method)
-        line = composite_line(*method.source_location)
-        return nil unless line
+      # @return [Array(Prism::Node|Ast::Node, Hash|nil), nil] the definition of
+      #   +method+ and its segment (nil in composite mode), or nil when unresolvable
+      def dispatched_entry(method)
+        if @per_segment
+          segment, line = segment_for_location(*method.source_location)
+          return nil unless segment
 
+          root = segment_root(segment)
+          return nil unless root
+
+          node = resolve_dispatched_node(method, line: line, source: segment[:source], root: root)
+          node ? [node, segment] : nil
+        else
+          line = composite_line(*method.source_location)
+          return nil unless line
+
+          node = resolve_dispatched_node(method, line: line, source: @source_code, root: analysis_root)
+          node ? [node, nil] : nil
+        end
+      end
+
+      def resolve_dispatched_node(method, line:, source:, root:)
         name = method.original_name.to_s
-        candidates = @parsed_root.find_all(:def).select { |node| node.line == line && node.method_name == name }
+        index = def_index_for(source, root)
+        candidates = index&.dig(:by_line, [line, name]) || []
+        return nil if candidates.empty?
+
         compiled = compiled_body(method)
         return nil if compiled && !compiled[:def]
-        if compiled && candidates.all?(&:start_byte)
-          return candidates.find { |node| line_column(node) == compiled[:column] }
+        if compiled && candidates.all? { |node| node_start_byte(node) }
+          return candidates.find { |node| line_column(node, source: source) == compiled[:column] }
         end
         return candidates.first if candidates.one?
 
-        owned = candidates.select { |node| nesting_for(node).first == method.owner.name }
-        owned.last if owned.one? || one_statement_list?(owned)
+        owned = candidates.select { |node| nesting_for(node, source: source).first == method.owner.name }
+        owned.last if owned.one? || one_statement_list?(owned, root: root, parents: index[:parents])
       end
 
       # How Ruby compiled +method+, read from its instruction sequence.
@@ -261,25 +377,42 @@ module Woods
         nil
       end
 
-      # @param node [Ast::Node] a definition with a start byte
+      # @param node [Prism::Node, Ast::Node] a definition with a start byte
+      # @param source [String]
       # @return [Integer] the byte column of its line at which it starts
-      def line_column(node)
-        node.start_byte - line_starts[node.line - 1]
+      def line_column(node, source: @source_code)
+        node_start_byte(node) - line_starts(source)[node_start_line(node) - 1]
       end
 
-      # @param nodes [Array<Ast::Node>]
+      def node_start_byte(node)
+        prism_node?(node) ? node.location.start_offset : node.start_byte
+      end
+
+      def node_start_line(node)
+        prism_node?(node) ? node.location.start_line : node.line
+      end
+
+      # @param nodes [Array<Prism::Node|Ast::Node>]
+      # @param root [Prism::Node, Ast::Node]
+      # @param parents [Hash, nil] Prism parent map from {#index_prism_defs}
       # @return [Boolean] true when every node is a statement of one list,
       #   so each runs, and the later replaces the earlier
-      def one_statement_list?(nodes)
-        parents = nodes.map { |node| parent_of(node) }
-        list = parents.first
-        !list.nil? && STATEMENT_LISTS.include?(list.type) && parents.all? { |parent| parent.equal?(list) }
+      def one_statement_list?(nodes, root: analysis_root, parents: nil)
+        if parents
+          list = parents[nodes.first]
+          return list.is_a?(Prism::StatementsNode) && nodes.all? { |node| parents[node].equal?(list) }
+        end
+
+        ast_parents = nodes.map { |node| parent_of(node, root: root) }
+        list = ast_parents.first
+        !list.nil? && STATEMENT_LISTS.include?(list.type) && ast_parents.all? { |parent| parent.equal?(list) }
       end
 
-      # @param target [Ast::Node] a node of {#parsed_root}
+      # @param target [Ast::Node] a node of +root+
+      # @param root [Ast::Node]
       # @return [Ast::Node, nil] the node holding +target+ as a child
-      def parent_of(target)
-        pending = [@parsed_root]
+      def parent_of(target, root: @parsed_root)
+        pending = [root]
         while (node = pending.pop)
           children = Array(node.children).grep(Ast::Node)
           return node if children.any? { |child| child.equal?(target) }
@@ -287,6 +420,16 @@ module Woods
           pending.concat(children)
         end
         nil
+      end
+
+      # @param path [String, nil] an absolute source path
+      # @param line [Integer, nil] a line of that file
+      # @return [Array(Hash, Integer), nil] the matching segment and line
+      def segment_for_location(path, line)
+        return nil unless path && line
+
+        segment = @segments.find { |part| part[:path] && same_file?(part[:path], path) && line <= part[:length] }
+        segment && [segment, line]
       end
 
       # @param path [String, nil] an absolute source path
@@ -311,9 +454,11 @@ module Woods
       # Whether a method body calls +super+, outside definitions nested in
       # it (which do not run with it).
       #
-      # @param node [Ast::Node]
+      # @param node [Prism::Node, Ast::Node]
       # @return [Boolean]
       def calls_super?(node)
+        return prism_calls_super?(node) if prism_node?(node)
+
         pending = Array(node.children).dup
         while (child = pending.pop)
           next unless child.is_a?(Ast::Node)
@@ -324,21 +469,33 @@ module Woods
         false
       end
 
+      def prism_calls_super?(def_node)
+        pending = def_node.compact_child_nodes.dup
+        while (child = pending.pop)
+          return true if child.is_a?(Prism::SuperNode) || child.is_a?(Prism::ForwardingSuperNode)
+          next if child.is_a?(Prism::DefNode)
+
+          pending.concat(child.compact_child_nodes)
+        end
+        false
+      end
+
       # Side effects of each body Ruby runs, merged: names as a sorted set,
       # database reads in {DB_READ_METHODS} order, operations body by body.
       #
-      # @param bodies [Array<Array(Ast::Node, String)>] each node and its scannable source
+      # @param bodies [Array<Array(Ast::Node, String, Hash|nil)>] each node,
+      #   its scannable source, and its segment in per-segment mode
       # @return [Hash]
       def merged_side_effects(bodies)
-        effects = bodies.map do |node, source|
-          nesting = nesting_for(node)
+        effects = bodies.map do |node, source, segment|
+          nesting = nesting_for(node, source: segment ? segment[:source] : @source_code)
           {
             columns_written: detect_columns_written(source),
             jobs_enqueued: detect_jobs_enqueued(source, nesting),
             services_called: detect_services_called(source, nesting),
             mailers_triggered: detect_mailers_triggered(source, nesting),
             database_reads: detect_database_reads(source),
-            operations: extract_operations(node)
+            operations: extract_operations(node, segment: segment)
           }
         end
         return effects.first if effects.one?
@@ -352,18 +509,22 @@ module Woods
 
       # Extract the raw source text of a method from its AST node.
       #
-      # @param node [Ast::Node]
+      # @param node [Prism::Node, Ast::Node]
+      # @param source [String]
       # @return [String, nil]
-      def method_source_from_node(node)
-        if node.start_byte && node.end_byte
-          return @source_code.byteslice(node.start_byte, node.end_byte - node.start_byte)
+      def method_source_from_node(node, source = @source_code)
+        if prism_node?(node)
+          loc = node.location
+          return source.byteslice(loc.start_offset, loc.length)
         end
+
+        return source.byteslice(node.start_byte, node.end_byte - node.start_byte) if node.start_byte && node.end_byte
 
         return node.source if node.source
 
         return nil unless node.line && node.end_line
 
-        lines = @source_code.lines
+        lines = source.lines
         start_idx = node.line - 1
         end_idx = node.end_line - 1
         return nil if start_idx.negative? || end_idx >= lines.length
@@ -495,25 +656,35 @@ module Woods
       end
 
       # The class and module scopes open at the method's byte offset in
-      # the composite source, innermost first. A line can also contain the
-      # class declaration, so its start is only a fallback.
+      # +source+, innermost first. A line can also contain the class
+      # declaration, so its start is only a fallback.
       #
-      # @param node [Ast::Node] the method definition
+      # @param node [Prism::Node, Ast::Node] the method definition
+      # @param source [String]
       # @return [Array<String>]
-      def nesting_for(node)
-        offset = node.start_byte || (node.line && line_starts[node.line - 1])
+      def nesting_for(node, source: @source_code)
+        offset = node_start_byte(node) || (node_start_line(node) && line_starts(source)[node_start_line(node) - 1])
         return [] unless offset
 
-        @lexical_scopes ||= SourceNesting.lexical_scopes(@source_code) || []
-        @lexical_scopes.select { |start, finish, _| start <= offset && offset < finish }.reverse.map(&:last)
+        scopes = lexical_scopes_for(source)
+        scopes.select { |start, finish, _| start <= offset && offset < finish }.reverse.map(&:last)
       end
 
-      # Byte offset at which each line of the composite source starts.
+      def lexical_scopes_for(source)
+        @lexical_scopes_cache[source] ||= Woods::ParseCache.derive(:lexical_scopes, source) do
+          SourceNesting.lexical_scopes(source) || []
+        end
+      end
+
+      # Byte offset at which each line of +source+ starts.
       #
+      # @param source [String]
       # @return [Array<Integer>]
-      def line_starts
-        @line_starts ||= @source_code.each_line.with_object([0]) do |text, starts|
-          starts << (starts.last + text.bytesize)
+      def line_starts(source = @source_code)
+        @line_starts_cache[source] ||= Woods::ParseCache.derive(:line_starts, source) do
+          source.each_line.with_object([0]) do |text, starts|
+            starts << (starts.last + text.bytesize)
+          end
         end
       end
 
@@ -554,13 +725,25 @@ module Woods
       end
 
       # Extract operations using OperationExtractor from the method's AST node.
+      # When +method_node+ is a direct Prism node (WDS-98), converts only that
+      # single method subtree rather than the whole file.
       #
-      # @param method_node [Ast::Node, nil]
+      # @param method_node [Prism::Node, Ast::Node, nil]
+      # @param segment [Hash, nil] owning segment in per-segment mode
       # @return [Array<Hash>]
-      def extract_operations(method_node)
+      def extract_operations(method_node, segment: nil)
         return [] unless method_node
 
-        operations = @operation_extractor.extract(method_node)
+        ast_node = if prism_node?(method_node)
+                     @parser.convert_prism_subtree(method_node, segment ? segment[:source] : @source_code)
+                   else
+                     method_node
+                   end
+        operations = @operation_extractor.extract(ast_node)
+        if segment
+          file = segment[:file]
+          return FlowAnalysis::OperationExtractor.relocate(operations) { |line| file ? [line, file] : [nil, nil] }
+        end
         return operations unless @segments
 
         FlowAnalysis::OperationExtractor.relocate(operations) { |line| segment_location(line) }

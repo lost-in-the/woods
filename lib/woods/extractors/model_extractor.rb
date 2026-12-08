@@ -136,15 +136,13 @@ module Woods
         )
         unit.dependencies = extract_dependencies(model, source, included_modules: included_modules)
 
-        # Enrich callbacks with side-effect analysis. The analyzer parses real
-        # Ruby, so it gets the raw analysis composite — the display composite
-        # comments concern bodies out, which Prism cannot see.
+        # Enrich callbacks with side-effect analysis. Pass each source segment
+        # individually so CallbackAnalyzer parses only segments that define a
+        # dispatched callback and shares parsed trees through Woods::ParseCache
+        # across models and with MethodEffects.
         if source && unit.metadata[:callbacks]&.any?
-          analysis_source, segments = build_analysis_source(
-            model, source, source_path, concern_sources: concern_sources
-          )
-          enrich_callbacks_with_side_effects(unit, source, analysis_source: analysis_source, segments: segments,
-                                                           model: model)
+          segments = build_analysis_segments(model, source, source_path, concern_sources: concern_sources)
+          enrich_callbacks_with_side_effects(unit, source, segments: segments, model: model)
         end
         MethodEffects.apply(unit, source, column_names: unit.metadata[:column_names])
 
@@ -1344,6 +1342,26 @@ module Woods
         []
       end
 
+      # Build per-file analysis segments for callback side-effect analysis so
+      # each file parses independently through {Woods::ParseCache} and unused
+      # concerns are never parsed at all.
+      #
+      # @param model [Class] The ActiveRecord model class
+      # @param source [String, nil] The raw model source
+      # @param source_path [String, nil] The model's absolute source path
+      # @param concern_sources [Array, nil] Pre-resolved `[name, code, path]` tuples
+      # @return [Array<Hash>, nil] `{ source:, length:, file:, path: }` per part
+      def build_analysis_segments(model, source, source_path = nil, concern_sources: nil)
+        return nil unless source
+
+        concerns = concern_sources || resolved_concern_sources(model)
+        parts = [[source, source_path]] + concerns.map { |_name, code, path| [code, path] }
+        parts.map do |code, path|
+          length = code.count("\n") + (code.end_with?("\n") ? 0 : 1)
+          { source: code, length: length, file: app_relative_path(path), path: path }
+        end
+      end
+
       # Build a parse-friendly composite for callback side-effect analysis.
       #
       # The displayed source_code inlines concern code as comment lines — a
@@ -1408,11 +1426,12 @@ module Woods
       def enrich_callbacks_with_side_effects(unit, source, analysis_source: nil, segments: nil, model: nil)
         return unless source && unit.metadata[:callbacks]&.any?
 
+        per_segment = analysis_source.nil? && segments && model
         analyzer = CallbackAnalyzer.new(
-          source_code: analysis_source || unit.source_code,
+          source_code: per_segment ? nil : (analysis_source || unit.source_code),
           column_names: unit.metadata[:column_names] || [],
-          segments: analysis_source ? segments : nil,
-          model: analysis_source ? model : nil
+          segments: per_segment || analysis_source ? segments : nil,
+          model: per_segment || analysis_source ? model : nil
         )
 
         unit.metadata[:callbacks] = unit.metadata[:callbacks].map do |cb|
