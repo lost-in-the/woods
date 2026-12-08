@@ -10,6 +10,7 @@ require 'set'
 require_relative '../atomic_file'
 require_relative '../build_identity'
 require_relative '../generation'
+require_relative '../unit_pack'
 require_relative '../graph_analyzer'
 require_relative '../source_inputs/status'
 require_relative '../resilience/incremental_readiness'
@@ -384,6 +385,7 @@ module Woods
         @cache_mutex.synchronize do
           @unit_cache = {}
           @unit_cache_signatures = {}
+          close_unit_pack!
         end
         @identifier_map = nil
         @index_cache = {}
@@ -1931,6 +1933,8 @@ module Woods
       end
 
       def published_unit_entries(dir)
+        return packed_unit_entries(current_unit_pack, dir) if current_unit_pack
+
         index_path = current_payload_dir.join(dir, '_index.json')
         raise IOError, "symlink unit index: #{dir}" if index_path.symlink?
 
@@ -1961,6 +1965,10 @@ module Woods
 
       def read_published_unit(dir, identifier, decode: nil, reuse: nil)
         filename = unit_filename(identifier)
+        if (pack = current_unit_pack)
+          return read_packed_published_unit(pack, dir, identifier, filename, decode: decode, reuse: reuse)
+        end
+
         # A String path and one lstat: this runs once per unit of a corpus
         # scan, where Pathname#join was a third of the scan's allocations and
         # the separate symlink? and lstat calls two of its four syscalls.
@@ -2027,15 +2035,21 @@ module Woods
       # Read and cache an _index.json file for a type directory.
       def read_index(dir)
         @index_cache ||= {}
-        @index_cache[dir] ||= begin
-          dir_path = current_payload_dir.join(dir)
-          raise IOError, "symlink unit directory: #{dir}" if dir_path.symlink?
+        @index_cache[dir] ||= if (pack = current_unit_pack)
+                                pack.read_index(dir)
+                              else
+                                read_index_file(dir)
+                              end
+      end
 
-          path = dir_path.join('_index.json')
-          raise IOError, "symlink unit index: #{dir}" if path.symlink?
+      def read_index_file(dir)
+        dir_path = current_payload_dir.join(dir)
+        raise IOError, "symlink unit directory: #{dir}" if dir_path.symlink?
 
-          path.file? ? JSON.parse(read_utf8(path)) : []
-        end
+        path = dir_path.join('_index.json')
+        raise IOError, "symlink unit index: #{dir}" if path.symlink?
+
+        path.file? ? JSON.parse(read_utf8(path)) : []
       end
 
       # Load a unit JSON file with LRU cache eviction.
@@ -2052,7 +2066,11 @@ module Woods
       # wrong answer, but a leak.
       #
       # Values are unaffected either way: both threads parse the same file.
-      def load_unit(type_dir, filename)
+      def load_unit(type_dir, filename, &block)
+        if (pack = current_unit_pack)
+          return load_packed_unit(pack, type_dir, filename, &block)
+        end
+
         raise IOError, "symlink unit directory: #{type_dir}" if current_payload_dir.join(type_dir).symlink?
 
         cache_key = "#{type_dir}/#{filename}"
@@ -2094,6 +2112,95 @@ module Woods
 
       def unit_file_signature(stat)
         [stat.dev, stat.ino, stat.size, stat.mtime.to_r, stat.ctime.to_r]
+      end
+
+      def current_unit_pack
+        payload = current_payload_dir.to_s
+        @cache_mutex.synchronize do
+          return @unit_pack if defined?(@unit_pack_payload) && @unit_pack_payload == payload
+
+          close_unit_pack!
+          @unit_pack = UnitPack::Reader.open(payload)
+          @unit_pack_payload = payload
+          @unit_pack
+        end
+      end
+
+      def close_unit_pack!
+        @unit_pack&.close if defined?(@unit_pack)
+        @unit_pack = nil
+        @unit_pack_payload = nil
+      end
+
+      def packed_unit_entries(pack, dir)
+        expected = manifest.dig('counts', dir)
+        raise IOError, "missing unit index: #{dir}/_index.json" if !pack.index?(dir) && expected.to_i.positive?
+
+        entries = read_index(dir)
+        raise IOError, "invalid unit index: #{dir}" unless entries.is_a?(Array)
+        if expected.is_a?(Integer) && entries.size != expected
+          raise IOError, "unit count mismatch in #{dir}: expected #{expected}, found #{entries.size}"
+        end
+
+        entries
+      end
+
+      def read_packed_published_unit(pack, dir, identifier, filename, decode: nil, reuse: nil)
+        identity = pack.entry_identity(dir, filename)
+        raise Errno::ENOENT, "#{dir}/#{filename}" unless identity
+
+        if reuse
+          reused = reuse.fetch([dir, filename], identity)
+          return reused if reused
+        end
+
+        content = pack.read_unit_bytes(dir, filename)
+        data = decode ? decode.call(content) : JSON.parse(content)
+        unless valid_published_unit?(data, dir, identifier)
+          raise IOError, build_gap_message || "typed unit identity mismatch: #{dir}/#{filename}"
+        end
+
+        reuse&.store([dir, filename], identity, data)
+        data
+      end
+
+      def load_packed_unit(pack, type_dir, filename)
+        cache_key = "#{type_dir}/#{filename}"
+        signature = pack.entry_identity(type_dir, filename)
+        return nil unless signature
+
+        yield pack.unit_size(type_dir, filename) if block_given?
+        cached = lookup_cached_unit(cache_key, signature)
+        return cached if cached
+
+        data = pack.read_unit(type_dir, filename)
+        store_cached_unit(cache_key, signature, data) if data
+        data
+      end
+
+      def lookup_cached_unit(cache_key, signature)
+        @cache_mutex.synchronize do
+          if @unit_cache.key?(cache_key) && @unit_cache_signatures[cache_key] == signature
+            value = @unit_cache.delete(cache_key)
+            @unit_cache[cache_key] = value
+          elsif @unit_cache.key?(cache_key)
+            @unit_cache.delete(cache_key)
+            @unit_cache_signatures.delete(cache_key)
+            nil
+          end
+        end
+      end
+
+      def store_cached_unit(cache_key, signature, data)
+        @cache_mutex.synchronize do
+          @unit_cache.delete(cache_key)
+          if @unit_cache.size >= MAX_UNIT_CACHE
+            oldest, = @unit_cache.shift
+            @unit_cache_signatures.delete(oldest)
+          end
+          @unit_cache[cache_key] = data
+          @unit_cache_signatures[cache_key] = signature
+        end
       end
 
       def open_unit(path, &block)

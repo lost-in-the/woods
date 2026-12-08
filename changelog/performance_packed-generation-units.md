@@ -1,0 +1,1 @@
+- Add optional single-file packed generation unit storage (`units.pack`, `WDSPACK1` format) with transparent O(1) `pread` reader support in `Woods::MCP::IndexReader` and `Woods::PublishedIndex`; set `WOODS_UNIT_PACK=packed` (or `dual` during migration) to opt in while keeping per-unit files as the default for `woods-map` compatibility (WDS-155).
