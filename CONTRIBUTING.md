@@ -1,7 +1,7 @@
 # Contributing to Woods
 
 <!-- release-state:contributing-intro -->
-Woods welcomes bug fixes, extractor coverage, storage and retrieval improvements, MCP compatibility work, documentation, and focused performance changes. This guide covers the shared contribution contract. Coding agents working from a source checkout should also read the repository's [AGENTS.md](https://github.com/lost-in-the/woods/blob/v2.2.0/AGENTS.md).
+Woods welcomes bug fixes, extractor coverage, storage and retrieval improvements, MCP compatibility work, documentation, and focused performance changes. This guide covers the shared contribution contract. Coding agents working from a source checkout should also read the repository's [AGENTS.md](https://github.com/lost-in-the/woods/blob/main/AGENTS.md).
 <!-- release-state:end -->
 
 ## Choose the right channel
@@ -61,7 +61,7 @@ Create a branch from current `main`. Keep each pull request to one logical chang
 | `plugin/skills/` | Seven distributed Woods skills (setup/upgrade, MCP config, Woods Map, investigation, agent enablement, diagnosis, Console cleanup) |
 
 <!-- release-state:contributing-architecture -->
-Read [CLAUDE.md](https://github.com/lost-in-the/woods/blob/v2.2.0/CLAUDE.md) for architecture and implementation gotchas before changing runtime behavior.
+Read [CLAUDE.md](https://github.com/lost-in-the/woods/blob/main/CLAUDE.md) for architecture and implementation gotchas before changing runtime behavior.
 <!-- release-state:end -->
 
 ### Agent orientation and static self-map
@@ -706,22 +706,20 @@ inherits the normal v2 required-job list and
 legacy jobs or waive validation. Review candidate CI against trusted-main
 `script/release_profile.rb` and `script/validate-release-run`.
 
-### Pending security maintenance profiles
+### Approved 1.6.5 and 2.1.1 security maintenance profiles
 
-The separate `1.6.5` and `2.1.1` maintenance profiles start disabled.
-Their immutable bases are the published `v1.6.4` and `v2.1.0` commits,
-respectively.
-Each uses its own `release/<version>` target.
-Keep all previously published profile pins unchanged.
+The separate `1.6.5` and `2.1.1` maintenance profiles pin their reviewed
+protected-branch candidates in trusted main's `script/release_profile.rb`:
 
-Protect a target before creating it.
-Qualify the prepared candidate privately while disclosure is embargoed.
-At the coordinated release window, require the candidate's complete upstream
-protected-branch CI before separately reviewing and setting its exact SHA pin
-in trusted main.
-A local report, earlier candidate SHA, or temporary advisory fork cannot
-substitute for those checks.
-Do not publish details merely to obtain CI early.
+- `v1.6.5` (`release/1.6.5`, immutable base `v1.6.4` `11672856b09d30b9fb3ac40c17aa336e795b91e7`):
+  `V1_SECURITY_APPROVED_SHA = '72df35f87ec41f1706d564acacebbf1b8ed65118'` after all 19 required jobs passed in
+  [protected-branch CI run 47970752348](https://github.com/lost-in-the/woods/actions/runs/47970752348).
+- `v2.1.1` (`release/2.1.1`, immutable base `v2.1.0` `cdd330f709cca9f47302390799641b986f08e213`):
+  `V21_SECURITY_APPROVED_SHA = '8b576a70f463da18d441b8c09db3728cb06a535f'` after all 25 required jobs passed in
+  [protected-branch CI run 47970707222](https://github.com/lost-in-the/woods/actions/runs/47970707222).
+
+Keep all previously published profile pins unchanged. Any candidate change
+requires a new reviewed pin and fresh tag-push CI.
 
 `1.6.5` retains the 19-job legacy matrix, real security backends, installed
 maintenance-package spec, and MCP `1.2.0` activation floor for the oldest Ruby
@@ -732,8 +730,7 @@ Every profile still requires fresh tag-push CI, the same immutable gem
 artifact, protected-environment approval, and post-approval history and
 pre-push tag verification.
 Tags, dispatch, publication and live branch rules remain maintainer steps.
-No pending profile authorizes publication until its pin has been separately
-reviewed after upstream qualification.
+The approved pins do not perform those steps or skip their remaining gates.
 
 ### Stable branches
 

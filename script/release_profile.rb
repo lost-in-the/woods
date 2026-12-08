@@ -43,17 +43,19 @@ module ReleaseProfile
   # Protected-branch CI run 36205538304 passed all 24 required jobs.
   V2_MAINTENANCE_APPROVED_SHA = '07442a730c3d8f305711d81b3242bcb136433bd3'
 
-  # Preparation only. Each pin stays disabled until the corresponding prepared
-  # candidate passes protected upstream branch CI and separate review.
+  # Reviewed protected-branch candidates; exact SHA pins retain fresh tag-push
+  # CI, artifact-identity, and protected-environment publication gates.
   V1_SECURITY_TAG = 'v1.6.5'
   V1_SECURITY_BRANCH = 'release/1.6.5'
   V1_SECURITY_BASE = '11672856b09d30b9fb3ac40c17aa336e795b91e7'
-  V1_SECURITY_APPROVED_SHA = nil
+  # Protected-branch CI run 47970752348 passed all 19 required jobs.
+  V1_SECURITY_APPROVED_SHA = '72df35f87ec41f1706d564acacebbf1b8ed65118'
 
   V21_SECURITY_TAG = 'v2.1.1'
   V21_SECURITY_BRANCH = 'release/2.1.1'
   V21_SECURITY_BASE = 'cdd330f709cca9f47302390799641b986f08e213'
-  V21_SECURITY_APPROVED_SHA = nil
+  # Protected-branch CI run 47970707222 passed all 25 required jobs.
+  V21_SECURITY_APPROVED_SHA = '8b576a70f463da18d441b8c09db3728cb06a535f'
 
   module_function
 

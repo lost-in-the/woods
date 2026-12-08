@@ -260,16 +260,21 @@ the immediate pre-push tag check. Keep advisory details private until fixed
 gems are available. Tags, dispatch, publication and live rules remain maintainer
 steps; the approved pin does not perform them or skip their remaining gates.
 
-## Pending security maintenance profiles
+## Approved 1.6.5 and 2.1.1 security maintenance profiles
 
-The separate `v1.6.5` and `v2.1.1` profiles remain disabled with `nil` approval
-pins.
-Follow CONTRIBUTING's pending-profile runbook.
-Preserve the published pins, verify the candidate's own release-branch CI
-triggers, and require protected-branch CI plus separate review before setting
-an exact new SHA.
-Local preparation is not publication authorization.
-Keep the embargo; do not push publicly merely to obtain CI.
+The separate `v1.6.5` and `v2.1.1` profiles pin their reviewed protected-branch
+candidates in trusted `script/release_profile.rb`:
+- `V1_SECURITY_APPROVED_SHA` is `72df35f87ec41f1706d564acacebbf1b8ed65118` after
+  all 19 jobs passed in protected-branch CI run `47970752348` (`release/1.6.5`,
+  immutable base `v1.6.4` `11672856b09d30b9fb3ac40c17aa336e795b91e7`).
+- `V21_SECURITY_APPROVED_SHA` is `8b576a70f463da18d441b8c09db3728cb06a535f` after
+  all 25 jobs passed in protected-branch CI run `47970707222` (`release/2.1.1`,
+  immutable base `v2.1.0` `cdd330f709cca9f47302390799641b986f08e213`).
+
+Preserve all published pins, keep exact-SHA refusal enforced, and require fresh
+tag-push CI, immutable artifact verification, and protected-environment approval
+for dispatch. Tags, dispatch, publication and live rules remain maintainer
+steps; the approved pins do not perform them or skip their remaining gates.
 
 ## Anti-patterns
 

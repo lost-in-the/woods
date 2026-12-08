@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- Pin the reviewed `1.6.5` and `2.1.1` security maintenance candidates after complete protected-branch CI and reopen `main` at `2.2.1.alpha`; retain exact-artifact, fresh tag CI, and protected publication gates.
+
 ## [2.2.0] - 2026-12-04
 
 ### Upgrade Notes
