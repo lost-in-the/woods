@@ -254,7 +254,7 @@ module Woods
         # after binding. Warming twice cost a second corpus build on the
         # first codebase_retrieve (F17).
         state.mark(:hydrated)
-        warn '[woods-mcp] lexical retrieval: hydrated (published extraction units; no embeddings)'
+        warn '[woods-mcp] lexical retrieval: configured (published extraction units; no embeddings)'
         [retriever, state]
       rescue StandardError => e
         raise BootstrapError, "lexical index could not be loaded: #{Woods::IndexFile.reported_failure(e)}",

@@ -108,6 +108,7 @@ Notes:
 |---|---|---|---|---|
 | `@output_dir` | `initialize` | never | all | per-instance |
 | `@payload_store` | `initialize` | never | `begin_payload!` | per-instance |
+| `@cached_graph_stamp` | `record_cached_graph_stamp` (after publish or unmutated no-op) | cleared before any graph mutation in `extract_all` and `load_or_reuse_previous_graph` | `load_or_reuse_previous_graph` (WDS-158) | per-instance |
 | `@pruned_resolvable_classes` | `note_pruned_resolvable` (append) | never | the watch daemon, which dedupes by identifier | per-instance |
 
 ## Git state

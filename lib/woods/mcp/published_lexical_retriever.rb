@@ -67,6 +67,7 @@ module Woods
         @reuse = nil
         @last_index = nil
         @last_retriever = nil
+        @hydrated_logged = false
       end
 
       def mode = :lexical
@@ -121,6 +122,7 @@ module Woods
           @last_index = index
           @last_retriever = retriever
           @reuse = reuse
+          @hydrated_logged = true
         end
       end
 
@@ -198,7 +200,15 @@ module Woods
         @reuse = reuse.table.freeze
         candidate = unchanged_snapshot(units) || build_snapshot(units)
         @snapshot = [key.freeze, candidate].freeze
+        log_hydrated_once
         candidate
+      end
+
+      def log_hydrated_once
+        return if @hydrated_logged
+
+        @hydrated_logged = true
+        warn '[woods-mcp] lexical retrieval: hydrated (published extraction units; no embeddings)'
       end
 
       # Tokens and the documents of reused units may come from an earlier
