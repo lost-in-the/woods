@@ -22,6 +22,7 @@ require_relative 'container_attribution'
 require_relative 'source_size'
 require_relative 'extraction_identities'
 require_relative 'payload_store'
+require_relative 'unit_pack'
 require_relative 'publication_seam'
 require_relative 'coordination/pipeline_lock'
 require_relative 'git_provenance'
@@ -485,7 +486,8 @@ module Woods
     # `tasks/`, `woods.sqlite3` and `payloads/` itself, none of which belong
     # to a generation's payload.
     PAYLOAD_FILES = %w[
-      manifest.json source_inputs.json source_references.json dependency_graph.json graph_analysis.json SUMMARY.md
+      manifest.json source_inputs.json source_references.json dependency_graph.json
+      graph_analysis.json SUMMARY.md units.pack
     ].freeze
 
     # Payload directories that are not per-type unit directories.
@@ -2541,9 +2543,14 @@ module Woods
     # (The incremental path, which only holds changed units in memory, still
     # rebuilds from disk via {#regenerate_type_index}.)
     def rewrite_flow_annotated_units
+      mode = unit_pack_mode
+      any_annotated = false
       @results.each do |type, units|
         annotated = units.select { |u| u.metadata[:flow_paths] }
         next if annotated.empty?
+
+        any_annotated = true
+        next if mode == 'packed'
 
         type_dir = payload_dir.join(type.to_s)
         annotated.each do |unit|
@@ -2559,6 +2566,7 @@ module Woods
           durable: payload_writes_durable?
         )
       end
+      write_results_pack if any_annotated && %w[packed dual].include?(mode)
     end
 
     # Incremental counterpart of Phase 5.5 (M3): the run's controller delta
@@ -3351,6 +3359,17 @@ module Woods
     # ──────────────────────────────────────────────────────────────────────
 
     def write_results
+      mode = unit_pack_mode
+      write_results_files unless mode == 'packed'
+      write_results_pack if %w[packed dual].include?(mode)
+    end
+
+    def unit_pack_mode
+      mode = ENV.fetch('WOODS_UNIT_PACK', 'files').to_s
+      %w[files dual packed].include?(mode) ? mode : 'files'
+    end
+
+    def write_results_files
       replace_existing = @payload_dir.nil?
       @results.each do |type, units|
         type_dir = payload_dir.join(type.to_s)
@@ -3372,6 +3391,19 @@ module Woods
           replace: replace_existing
         )
       end
+    end
+
+    def write_results_pack
+      records = []
+      indexes = {}
+      @results.each do |type, units|
+        dir = type.to_s
+        indexes[dir] = type_index_entries(units)
+        units.each do |unit|
+          records << [dir, collision_safe_filename(unit.identifier), json_serialize(unit.to_h)]
+        end
+      end
+      UnitPack::Writer.new(payload_dir, durable: payload_writes_durable?).write(records: records, indexes: indexes)
     end
 
     # Delete unit JSON files in the just-written type directories that this
