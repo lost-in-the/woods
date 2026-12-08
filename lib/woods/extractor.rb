@@ -21,6 +21,8 @@ require_relative 'render_scope'
 require_relative 'container_attribution'
 require_relative 'source_size'
 require_relative 'extraction_identities'
+require_relative 'extraction/declaration_table'
+require_relative 'extraction/early_cutoff'
 require_relative 'payload_store'
 require_relative 'publication_seam'
 require_relative 'coordination/pipeline_lock'
@@ -485,7 +487,8 @@ module Woods
     # `tasks/`, `woods.sqlite3` and `payloads/` itself, none of which belong
     # to a generation's payload.
     PAYLOAD_FILES = %w[
-      manifest.json source_inputs.json source_references.json dependency_graph.json graph_analysis.json SUMMARY.md
+      manifest.json source_inputs.json source_references.json declarations.json
+      dependency_graph.json graph_analysis.json SUMMARY.md
     ].freeze
 
     # Payload directories that are not per-type unit directories.
@@ -502,6 +505,12 @@ module Woods
     #
     # @return [Integer, nil] nil before any incremental run
     attr_reader :last_blast_radius_size
+
+    # Number of reverse-dependent units skipped by early cutoff (WDS-245) in
+    # the last incremental run.
+    #
+    # @return [Integer, nil]
+    attr_reader :last_early_cutoff_count
 
     # Units {#remove_stale_classes} pruned although this process still
     # resolves their constant: the runtime no longer discovers the class, so a
@@ -717,6 +726,7 @@ module Woods
       Rails.logger.info '[Woods] Writing dependency graph...'
       profile_phase('graph write') do
         write_dependency_graph
+        write_declaration_table_full
         write_graph_analysis
       end
       Rails.logger.info '[Woods] Writing skipped files report...'
@@ -792,22 +802,36 @@ module Woods
 
       # Blast radius from the pre-change graph, bounded by
       # `incremental_blast_radius_depth` (nil = the unbounded closure).
+      path_affected = nil
       affected_ids = profile_phase('blast radius') do
-        @dependency_graph.affected_by(change_set.absolute_paths, **blast_radius_bounds)
+        path_affected = change_set.absolute_paths.to_h do |path|
+          [path, @dependency_graph.affected_by([path], **blast_radius_bounds)]
+        end
+        path_affected.values.flatten.uniq
       end
       scope = render_scope(change_set)
       @hybrid_discovery_keys = hybrid_discovery_keys(change_set, affected_ids, scope: scope)
-      affected_ids |= render_retarget_ids(change_set, scope: scope)
-      affected_ids |= reference_retarget_ids(scope)
+      retarget_ids = render_retarget_ids(change_set, scope: scope) | reference_retarget_ids(scope)
+      affected_ids |= retarget_ids
       @flow_scope = profile_phase('flow radius') { flow_scope_for(change_set) }
       @flow_changed_units = flow_changed_units_for(change_set)
       @last_blast_radius_size = affected_ids.size
+      @last_early_cutoff_count = 0
+      @declaration_recompute_paths.merge(change_set.relative_paths)
       Rails.logger.info "[Woods] #{change_set.size} changed files affect #{affected_ids.size} units"
 
+      direct_ids = change_set.absolute_paths.flat_map { |path| @dependency_graph.identifiers_for_path(path) }.uniq
+      cutoff_snapshot = snapshot_early_cutoff(change_set)
       touched = profile_phase('re-extraction') do
         acc = reconcile_changed_paths(change_set, affected_types)
+        (direct_ids - acc.to_a).each do |unit_id|
+          acc.add(unit_id) if re_extract_unit(unit_id, affected_types: affected_types)
+        end
+        remaining_ids = early_cutoff_remaining_ids(
+          change_set, cutoff_snapshot, path_affected, retarget_ids, affected_ids, acc
+        )
 
-        (affected_ids - acc.to_a).each do |unit_id|
+        remaining_ids.each do |unit_id|
           acc.add(unit_id) if re_extract_unit(unit_id, affected_types: affected_types)
         end
 
@@ -1181,6 +1205,7 @@ module Woods
       @graph_sha = nil
       @symlinked_root = nil
       @symlinked_dirs = nil
+      @declaration_recompute_paths = Set.new
     end
 
     # Write the graph and the derived artifacts after an incremental run.
@@ -1227,16 +1252,23 @@ module Woods
       # HEAD can move while no indexed file does (a commit of files already
       # extracted), and the table must follow it like a full run would.
       commits_changed = profile_phase('commit table') { refresh_commit_table }
+      previous_declarations = Extraction::DeclarationTable.read(payload_dir)
+      updated_declarations = updated_declaration_table(previous_declarations)
+      declarations_changed = !previous_declarations.nil? && updated_declarations != previous_declarations
       namespace_files_changed =
-        touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed &&
+        touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed && !declarations_changed &&
         namespace_files_changed?(previous_namespace_files)
 
-      if touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed && !namespace_files_changed
+      if touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed &&
+         !namespace_files_changed && !declarations_changed
         Rails.logger.info '[Woods] Incremental run changed nothing — leaving manifest timestamp untouched'
         return
       end
 
       profile_phase('graph write') { write_dependency_graph } if defer_graph_write
+      unless updated_declarations == previous_declarations
+        Extraction::DeclarationTable.write(payload_dir, updated_declarations, durable: payload_writes_durable?)
+      end
       profile_phase('graph analysis') { write_incremental_graph_analysis }
       profile_phase('flows') { refresh_incremental_flows(touched) }
       skipped = SkippedFiles.with_flow_failures(tree_skipped, @flow_failures)
@@ -3482,6 +3514,130 @@ module Woods
       # UTF-8, so the two digests are the same either way.
       @graph_sha = Digest::SHA256.hexdigest(payload)
       AtomicFile.write(payload_dir.join('dependency_graph.json'), payload, durable: payload_writes_durable?)
+    end
+
+    def write_declaration_table_full
+      files = Extraction::DeclarationTable.build(registered_app_ruby_files)
+      Extraction::DeclarationTable.write(payload_dir, files, durable: payload_writes_durable?)
+    end
+
+    def updated_declaration_table(previous)
+      current_files = registered_app_ruby_files.to_h
+      updated = previous ? previous.slice(*current_files.keys) : {}
+      recompute = (@declaration_recompute_paths || Set.new).dup
+      (@incremental_written || {}).each_value do |path|
+        recompute.add(normalize_file_path(path)) if path.is_a?(String)
+      end
+
+      current_files.each do |rel, abs|
+        next if updated.key?(rel) && !recompute.include?(rel)
+
+        digest = Extraction::DeclarationTable.digest_for_file(abs)
+        if digest
+          updated[rel] = digest
+        else
+          updated.delete(rel)
+        end
+      end
+      updated
+    end
+
+    def registered_app_ruby_files
+      return [] unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
+
+      root = Rails.root.to_s
+      prefix = root.end_with?('/') ? root : "#{root}/"
+      @dependency_graph.registered_paths.filter_map do |path|
+        next unless path.is_a?(String)
+
+        abs = path.start_with?('/') ? path : File.join(root, path)
+        next unless abs.start_with?(prefix) && abs.end_with?('.rb')
+
+        [abs.delete_prefix(prefix), abs]
+      end.uniq(&:first).sort_by(&:first)
+    end
+
+    def snapshot_early_cutoff(change_set)
+      return {} if ENV['WOODS_EARLY_CUTOFF'] == '0'
+      return {} if Woods.configuration&.precompute_flows && !flow_family_present?
+
+      declarations = Extraction::DeclarationTable.read(payload_dir)
+      return {} unless declarations
+
+      change_set.existing_paths.each_with_object({}) do |abs_path, snapshot|
+        rel_path = change_set.relativize(abs_path)
+        next unless rel_path.end_with?('.rb') && declarations.key?(rel_path)
+
+        before_owners = owners_for_path(abs_path)
+        next if before_owners.empty?
+
+        snapshot[abs_path] = {
+          before_decl: declarations[rel_path],
+          before_owners: before_owners,
+          single_type: before_owners.to_h { |id, _t| [id, @dependency_graph.node_types(id).size == 1] },
+          blocked: before_owners.to_h do |id, _t|
+            [id, @dependency_graph.dependents_of(id, via: Extraction::EarlyCutoff::BLOCKING_VIAS).any?]
+          end,
+          contracts: before_owners.to_h { |id, type| [id, read_unit_contract(id, type, published: true)] }
+        }
+      end
+    end
+
+    def early_cutoff_remaining_ids(change_set, snapshot, path_affected, retarget_ids, affected_ids, acc)
+      baseline_remaining = affected_ids - acc.to_a
+      return baseline_remaining if snapshot.empty?
+
+      processed_ids = acc | (@retained_units || Set.new).to_set(&:last)
+      propagated = Set.new(retarget_ids)
+      change_set.absolute_paths.each do |abs_path|
+        next if path_cut_off?(abs_path, snapshot[abs_path], processed_ids)
+
+        propagated.merge(path_affected[abs_path] || [])
+      end
+      remaining = propagated.to_a - acc.to_a
+      @last_early_cutoff_count = [baseline_remaining.size - remaining.size, 0].max
+      if @last_early_cutoff_count.positive?
+        Rails.logger.info "[Woods] Early cutoff skipped #{@last_early_cutoff_count} unchanged dependent units"
+      end
+      remaining
+    end
+
+    def path_cut_off?(abs_path, path_snapshot, processed_ids)
+      return false unless path_snapshot && File.file?(abs_path)
+
+      after_owners = owners_for_path(abs_path)
+      after_decl = Extraction::DeclarationTable.digest_for_file(abs_path)
+      after_contracts = after_owners.to_h do |id, type|
+        published = (@retained_units || Set.new).include?([type.to_s, id])
+        [id, read_unit_contract(id, type, published: published)]
+      end
+      Extraction::EarlyCutoff.cut_off?(
+        path_snapshot,
+        after_owners: after_owners,
+        after_contracts: after_contracts,
+        after_decl: after_decl,
+        processed_ids: processed_ids
+      )
+    end
+
+    def owners_for_path(abs_path)
+      owners = @dependency_graph.identifiers_for_path(abs_path).flat_map do |id|
+        @dependency_graph.node_types(id).map { |type| [id, type] }
+      end
+      owners.sort_by { |id, type| [id, type.to_s] }
+    end
+
+    def read_unit_contract(id, type, published: false)
+      extractor_key = TYPE_TO_EXTRACTOR_KEY[type.to_sym]
+      return nil unless extractor_key
+
+      path = payload_dir.join(extractor_key.to_s, collision_safe_filename(id))
+      return nil unless path.file?
+
+      refs = published ? reference_additions[[type.to_s, id]] : []
+      Extraction::EarlyCutoff.contract_digest(JSON.parse(AtomicFile.read(path)), reference_edges: refs)
+    rescue StandardError
+      nil
     end
 
     # The digest of the dependency graph this run wrote.

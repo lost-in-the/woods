@@ -1,0 +1,1 @@
+- Add a per-file Ruby declaration table (`declarations.json`) and incremental early cutoff so body/comment edits that preserve declarations, ownership, and external unit contracts skip re-extracting reverse dependents; set `WOODS_EARLY_CUTOFF=0` to disable (WDS-245).

@@ -51,6 +51,7 @@ module IndexComparison
       dependency_graph: /\Agraph[ :]/,
       manifest: /\Amanifest: /,
       skipped_files: /\Askipped_files\.json: /,
+      declarations: /\Adeclarations\.json: /,
       commit_table: /\Agit_commits\.json: /,
       graph_analysis: /\Agraph_analysis\.json: /,
       flow: %r{\Aflow artifact flows/},
@@ -61,7 +62,8 @@ module IndexComparison
 
     SINGLE_FILES = {
       'dependency_graph.json' => :dependency_graph, 'manifest.json' => :manifest,
-      'skipped_files.json' => :skipped_files, 'git_commits.json' => :commit_table,
+      'skipped_files.json' => :skipped_files, 'declarations.json' => :declarations,
+      'git_commits.json' => :commit_table,
       'graph_analysis.json' => :graph_analysis, 'SUMMARY.md' => :summary,
       'source_inputs.json' => :source_inputs, 'source_references.json' => :source_references
     }.freeze
