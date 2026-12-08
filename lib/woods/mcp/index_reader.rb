@@ -509,6 +509,22 @@ module Woods
         @graph_analysis ||= parse_json('graph_analysis.json')
       end
 
+      # Raw JSON bytes of the pinned generation's precomputed lexical tallies
+      # (`lexical_tallies.json`, WDS-118), or nil when absent, symlinked, or
+      # unreadable.
+      #
+      # @return [String, nil]
+      def read_lexical_tallies
+        with_pinned_generation do
+          path = current_payload_dir.join('lexical_tallies.json')
+          return nil unless path.file? && !path.symlink?
+
+          read_utf8(path)
+        end
+      rescue StandardError
+        nil
+      end
+
       # The request flows a best-effort extraction could not assemble (W-14,
       # #764), from +skipped_files.json+ of the pinned payload: each with
       # +entry_point+, +controller+, +action+, +reason+ and +error+. Empty

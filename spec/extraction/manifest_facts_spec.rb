@@ -144,6 +144,16 @@ RSpec.describe Woods::Extraction::ManifestFacts do
     expect(build(schema_readability: nil)).not_to have_key(:schema_readability)
   end
 
+  it 'publishes jobs_runtime_digest after schema readability only when supplied' do
+    digest = 'a' * 64
+    result = build(jobs_runtime_digest: digest, extractor_timings: { 'jobs' => 0.1 })
+
+    expect(result.fetch(:jobs_runtime_digest)).to eq(digest)
+    expect(result.keys.last(3)).to eq(%i[git_enrichment jobs_runtime_digest extractor_timings])
+    expect(build).not_to have_key(:jobs_runtime_digest)
+    expect(build(jobs_runtime_digest: nil)).not_to have_key(:jobs_runtime_digest)
+  end
+
   it 'preserves unknown and missing provenance without discovering another revision' do
     expect(build(provenance: { git_sha: 'unknown', git_branch: 'unknown' }))
       .to include(git_sha: 'unknown', git_branch: 'unknown')

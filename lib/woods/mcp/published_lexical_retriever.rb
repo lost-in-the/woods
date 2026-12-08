@@ -3,6 +3,7 @@
 require_relative 'hydration'
 require_relative 'index_reader'
 require_relative '../retriever'
+require_relative '../retrieval/lexical_tallies'
 require_relative '../retrieval/lexical_token_cache'
 require_relative '../storage/metadata_store'
 require_relative '../storage_identity'
@@ -203,12 +204,22 @@ module Woods
 
       # Tokens and the documents of reused units may come from an earlier
       # generation's build; each unit's key and every statistic come from
-      # this one.
+      # this one. On cold launch (no previous in-process index), load the
+      # generation's precomputed lexical tallies when present (WDS-118).
       def build_snapshot(units)
-        index = Retrieval::LexicalIndex.new(units: units, token_cache: @token_cache, reusable: @last_index)
+        precomputed = @last_index ? nil : load_precomputed_tallies
+        index = Retrieval::LexicalIndex.new(
+          units: units, token_cache: @token_cache, reusable: @last_index, precomputed: precomputed
+        )
         @last_index = index
         @last_retriever = Retriever.new(vector_store: nil, metadata_store: metadata_store_for(units), graph_store: nil,
                                         embedding_provider: nil, mode: :lexical, lexical_index: index)
+      end
+
+      def load_precomputed_tallies
+        return nil unless reader.respond_to?(:read_lexical_tallies)
+
+        Retrieval::LexicalTallies.load(reader.read_lexical_tallies)
       end
 
       # The retriever built last, when the new generation publishes exactly

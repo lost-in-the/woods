@@ -9,6 +9,7 @@ require_relative 'shared_dependency_scanner'
 require_relative 'method_effects'
 require_relative 'job_ancestry'
 require_relative 'job_resilience'
+require_relative 'job_runtime_facts'
 require_relative '../source_references/runtime_lookup'
 require_relative '../source_references/collector'
 
@@ -175,6 +176,54 @@ module Woods
         unit
       rescue StandardError => e
         SourceInputs::ConsumerErrors.log(self, "Failed to extract job #{job_class.name}: #{e.message}")
+        nil
+      end
+
+      # Digest of all runtime facts this extractor reads from loaded job
+      # classes. Incremental runs compare it against the published manifest
+      # to skip wholesale `:jobs` re-extraction when a Ruby edit left runtime
+      # job facts unchanged (WDS-9).
+      #
+      # @param extra_identifiers [Enumerable<String>] published job identifiers
+      #   whose loaded classes may carry runtime resilience outside
+      #   {#discoverable_classes}
+      # @return [String] hex SHA-256 digest
+      def runtime_facts_digest(extra_identifiers: [])
+        JobRuntimeFacts.digest(extractor: self, extra_identifiers: extra_identifiers, app_root: Rails.root.to_s)
+      end
+
+      # Runtime-only facts read from a single loaded job class for
+      # {JobRuntimeFacts}.
+      #
+      # @param job_class [Class]
+      # @param app_root [String]
+      # @return [Hash]
+      def runtime_facts_for(job_class, app_root: Rails.root.to_s)
+        _ = app_root
+        site = generated_site(job_class)
+        sidekiq_options = job_class.respond_to?(:sidekiq_options_hash) ? job_class.sidekiq_options_hash : nil
+        {
+          site: site,
+          file_path: site ? nil : source_file_for(job_class),
+          inheritance: inheritance_dependency(job_class),
+          job_type: runtime_job_type(job_class),
+          queue: runtime_queue(job_class, sidekiq_options),
+          queue_adapter: queue_adapter_override(job_class),
+          sidekiq_options: sidekiq_options,
+          perform_params: site ? runtime_perform_params(job_class) : nil
+        }
+      end
+
+      # The loaded class a job file declares, when the booted app has it, so
+      # its resilience facts come from the class (W-4); nil otherwise, and
+      # the class-body reading stands.
+      #
+      # @param class_name [String]
+      # @return [Class, nil]
+      def live_job_class(class_name)
+        value = SourceReferences::RuntimeLookup.new.call("::#{class_name}", allow_private: true)[:value]
+        value if value.is_a?(Class) && value.respond_to?(:rescue_handlers)
+      rescue StandardError
         nil
       end
 
@@ -423,19 +472,6 @@ module Woods
 
         base_metadata[:sidekiq_options] = job_class.sidekiq_options_hash if job_class.respond_to?(:sidekiq_options_hash)
         apply_runtime_resilience(base_metadata, job_class)
-      end
-
-      # The loaded class a job file declares, when the booted app has it, so
-      # its resilience facts come from the class (W-4); nil otherwise, and
-      # the class-body reading stands.
-      #
-      # @param class_name [String]
-      # @return [Class, nil]
-      def live_job_class(class_name)
-        value = SourceReferences::RuntimeLookup.new.call("::#{class_name}", allow_private: true)[:value]
-        value if value.is_a?(Class) && value.respond_to?(:rescue_handlers)
-      rescue StandardError
-        nil
       end
 
       # Active Job classes answer from the class (inherited and concern

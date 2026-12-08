@@ -46,6 +46,9 @@ flowchart TD
 | `@source_collector` | `source_collector` (lazy) | `extract_all`; `prepare_incremental_run` | all three | per-run |
 | `@persisted_index_stats` | `persisted_index_stats` (lazy) | `extract_all`; `prepare_incremental_run` | manifest and summary writers | per-run |
 | `@graph_sha` | graph write | `extract_all`; `prepare_incremental_run` | manifest writer | per-run |
+| `@baseline_jobs_runtime_digest` | `prepare_incremental_run` (from baseline manifest) | `extract_all`; `prepare_incremental_run` | `jobs_runtime_unchanged?`, `write_manifest` (WDS-9) | per-run |
+| `@jobs_runtime_digest` | `jobs_runtime_unchanged?` | `extract_all`; `prepare_incremental_run` | `resolve_jobs_runtime_digest` (WDS-9) | per-run |
+| `@jobs_digest_stale` | `extract_changed`, `refresh` when `:jobs` ran or changed | `extract_all`; `prepare_incremental_run` | `resolve_jobs_runtime_digest` (WDS-9) | per-run |
 | `@failed_consumers` | `checked_extraction`, `replace_type_wholesale` | `begin_source_inputs` | `raise_on_handled_extraction_failure!`, identity checks | per-run |
 | `@source_reference_refreshed` | source reference passes | `begin_source_inputs` | incremental reference pass, PORO reconciliation | per-run |
 | `@source_reference_paths` | `write_source_reference_cache` | `begin_source_inputs` | `verify_source_reference_publication!` | per-run |
@@ -72,6 +75,7 @@ Reset in `prepare_incremental_run` only. `extract_all` never resets them, and no
 | `@library_replacement_touched` | `replace_type_wholesale(:libs)` | `prepare_incremental_run` | `replace_type_wholesale` | per-run |
 | `@identity_claims` | `verify_identity_claims!` | `prepare_incremental_run` | identity checks, GraphQL kind withdrawal | per-run |
 | `@flow_scope` | `extract_changed` | `prepare_incremental_run` (nil means reassemble every touched controller); `rerun_whole_app_extractors` when routes or controllers re-run | `refresh_incremental_flows` | per-run |
+| `@flow_previous_identities` | `extract_changed` (pre-change typed graph identities) | `prepare_incremental_run` (nil) | `refresh_incremental_flows`, through `flow_identity_delta_names` (WDS-238) | per-run |
 | `@flow_changed_units` | `extract_changed` (the units the changed files define, from the pre-change graph) | `prepare_incremental_run` (nil means no controller is added from the flow inverse) | `refresh_incremental_flows`, through `flow_stepped_controllers` (#945) | per-run |
 | `@previous_flow_index_entries` | lazy read of the published flow index | `prepare_incremental_run` | `refresh_incremental_flows` | per-run |
 | `@hybrid_discovery_keys` | `extract_changed` | `prepare_incremental_run` (empty set) | changed-path dispatch, `re_extract_unit` | per-run |

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Incremental extraction, watch daemon, hooks refresh, and worktree seeding now discover application autoloaded source roots outside `app/` and `lib/` (such as Packwerk `packs/`), so edits under autoloaded pack roots are no longer ignored (WDS-239).
+
+### Performance
+
+- Precompute per-generation lexical tallies (`lexical_tallies.json`) with a shared vocabulary table during full and incremental extraction so cold lexical-mode MCP launches skip live corpus tokenization while verifying per-unit field digests (WDS-118).
+- Let MCP reader tools and resources answer as soon as `IndexReader#warmup!` completes instead of waiting on lexical retriever warm-up (WDS-268).
+- Reassemble only controller flows whose published inverse (`flows/by_unit.json`) steps into content-changed units, structural/action-source holders, or resolution-changed targets rather than walking the 3-hop graph radius (WDS-238).
+- Gate wholesale `:jobs` hybrid discovery on a canonical digest of live job runtime facts (`manifest.json` `jobs_runtime_digest`), skipping full job re-extraction on unrelated Ruby edits (WDS-9).
+- Build route helper maps lazily on first use across route-helper-resolving extractors instead of eagerly in `initialize` (WDS-237).
+- Walk Prism ASTs directly in `CallbackAnalyzer#analyze` and parse model/concern segments lazily via `Woods::ParseCache`, converting only matched callback method subtrees for operation extraction (WDS-98).
+- Wake the watch daemon's heartbeat thread immediately via a `ConditionVariable` on stop instead of sleeping out its heartbeat tick (WDS-234).
+
 ### Documentation
 
 - Clarify the `2.2.1` `UnitFileRead` changelog entry and reopen `main` at `2.2.2.alpha` after the `2.2.1`, `2.1.2`, and `1.6.6` security releases.
