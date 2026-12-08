@@ -531,6 +531,39 @@ module Woods
       end
     end
 
+    # Ensure every recorded node path and file_map key is absolute under +root+,
+    # matching the representation {.from_h} produces on reload from disk.
+    # Preserves memoized PageRank scores because path normalization changes no
+    # nodes or edges.
+    #
+    # @param root [String, nil]
+    # @return [self]
+    def absolutize_paths!(root = self.class.graph_root)
+      return self if root.nil?
+      return self if @file_map.each_key.all? { |path| path.start_with?(File::SEPARATOR) }
+
+      absolutize_registered_nodes!(root)
+      @file_map = self.class.absolutize_file_map(@file_map, root)
+      if @structural_graph
+        @preserved_structural_pagerank ||= @structural_graph.pagerank_memo
+        @structural_graph = nil
+      end
+      @to_h = nil
+      self
+    end
+
+    def absolutize_registered_nodes!(root)
+      @nodes.each_value do |by_type|
+        by_type.each_value do |node|
+          node[:file_path] = self.class.absolutize(node[:file_path], root) if node[:file_path]
+          next unless node[:source_paths]
+
+          node[:source_paths] = node[:source_paths].map { |path| self.class.absolutize(path, root) }
+        end
+      end
+    end
+    private :absolutize_registered_nodes!
+
     # Fetch a node's metadata without materializing the whole graph.
     #
     # {#to_h} is memoized but rebuilds on every register/remove, so reaching

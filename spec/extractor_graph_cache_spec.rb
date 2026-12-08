@@ -3,6 +3,7 @@
 require 'spec_helper'
 require 'tmpdir'
 require 'woods/extractor'
+require 'woods/watch/daemon'
 
 RSpec.describe Woods::Extractor, 'in-memory graph reuse across incremental runs (WDS-158)' do
   include_context 'isolated Woods runtime'
@@ -107,5 +108,57 @@ RSpec.describe Woods::Extractor, 'in-memory graph reuse across incremental runs 
     expect(Woods::DependencyGraph).to receive(:from_h).once.and_call_original
     extractor.send(:load_or_reuse_previous_graph, graph_path)
     expect(extractor.instance_variable_get(:@dependency_graph).node_exists?('Ghost')).to be(false)
+  end
+
+  it 'absolutizes relative paths when reusing an in-memory graph without dropping PageRank' do
+    marker = publish_generation(
+      number: 1,
+      nodes: { 'Account' => { 'type' => 'model', 'file_path' => 'app/models/account.rb' } },
+      edges: { 'Account' => [] }
+    )
+    graph_path = output_dir.join(marker.payload, 'dependency_graph.json')
+
+    extractor.send(:load_or_reuse_previous_graph, graph_path)
+    graph = extractor.instance_variable_get(:@dependency_graph)
+    graph.register(Woods::ExtractedUnit.new(type: :locale, identifier: 'de', file_path: 'config/locales/de.yml'))
+    graph.pagerank
+    extractor.send(:record_cached_graph_stamp, marker)
+
+    expect(Woods::DependencyGraph).not_to receive(:from_h)
+    expect(graph).not_to receive(:compute_pagerank)
+    extractor.send(:load_or_reuse_previous_graph, graph_path)
+
+    reused = extractor.instance_variable_get(:@dependency_graph)
+    expect(reused.affected_by([@root.join('config/locales/de.yml').to_s])).to eq(['de'])
+    expect(reused.pagerank).to be_a(Hash)
+  end
+
+  it 'reuses one Extractor instance across cycles in the default Watch::Daemon' do
+    reloader = instance_double(Woods::Watch::Daemon::RailsReloader, enabled?: true, reload!: true, once_owned?: false)
+    daemon = Woods::Watch::Daemon.new(output_dir: output_dir, root: @root, reloader: reloader, debounce: 0)
+
+    seen = []
+    stub_extractor = instance_double(
+      Woods::Extractor, pruned_resolvable_classes: [], raise_on_publication_failure!: nil
+    )
+    allow(stub_extractor).to receive(:extract_changed) do |_paths|
+      seen << stub_extractor.object_id
+      Woods::Generation.new(output_dir: output_dir).bump!(reason: 'incremental', payload: 'payloads/gen-1')
+      %w[Account]
+    end
+    allow(Woods::Extractor).to receive(:new).with(output_dir: output_dir.to_s).and_return(stub_extractor)
+
+    publish_generation(
+      number: 1,
+      nodes: { 'Account' => { 'type' => 'model', 'file_path' => 'app/models/account.rb' } },
+      edges: { 'Account' => [] }
+    )
+
+    daemon.process(['app/models/account.rb'])
+    daemon.process(['app/models/account.rb'])
+
+    expect(Woods::Extractor).to have_received(:new).once
+    expect(seen.size).to eq(2)
+    expect(seen.uniq.size).to eq(1)
   end
 end

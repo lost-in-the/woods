@@ -3066,6 +3066,7 @@ module Woods
       return unless IndexFile.regular_file?(payload_dir, 'dependency_graph.json')
 
       if stamp && @dependency_graph && stamp == published_graph_stamp
+        @dependency_graph.absolutize_paths!
         Rails.logger.info '[Woods] Reusing in-memory dependency graph from previous generation'
         return
       end
@@ -3083,7 +3084,9 @@ module Woods
 
     def published_graph_stamp(marker = nil)
       current = marker || Generation.new(output_dir: @output_dir).current
-      return nil unless current&.number&.positive? && current.payload && !current.payload.empty?
+      return nil unless current.is_a?(Generation::Marker) && current.number.positive? &&
+                        current.payload && !current.payload.empty?
+      return nil unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
 
       path = @output_dir.join(current.payload, 'dependency_graph.json')
       return nil unless path.file?

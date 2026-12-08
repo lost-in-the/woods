@@ -161,7 +161,9 @@ module Woods
 
       # @param output_dir [String, Pathname] index directory
       # @param root [String, Pathname] application root (defaults to Rails.root)
-      # @param extractor_factory [#call] returns a fresh {Woods::Extractor}
+      # @param extractor_factory [#call] returns the {Woods::Extractor} to run
+      #   each cycle; defaults to reusing one lazily-created extractor so
+      #   in-memory caches (dependency graph and PageRank) survive between saves
       # @param reloader [#reload!, #enabled?] Rails reload adapter
       # @param watcher [#start, #stop, nil] built from config when nil
       # @param policy [Woods::ReloadPolicy]
@@ -192,7 +194,7 @@ module Woods
         @poll_interval = validated_poll_interval(poll_interval)
         @output_dir = output_dir.to_s
         @root = (root || (defined?(Rails) ? Rails.root : Dir.pwd)).to_s
-        @extractor_factory = extractor_factory || -> { Woods::Extractor.new(output_dir: @output_dir) }
+        @extractor_factory = extractor_factory || default_extractor_factory
         @reloader = reloader || RailsReloader.new
         @watcher = watcher
         @policy = policy
@@ -539,6 +541,14 @@ module Woods
 
       def default_lock
         Coordination::PipelineLock.for_index(@output_dir)
+      end
+
+      # Reuse one {Woods::Extractor} across cycles so the in-memory dependency
+      # graph and PageRank cache survive between saves (WDS-158). Instantiated
+      # lazily on the first cycle so `woods:watch` keeps its lazy require path.
+      def default_extractor_factory
+        extractor = nil
+        -> { extractor ||= Woods::Extractor.new(output_dir: @output_dir) }
       end
 
       def reset_cycle_state
