@@ -50,7 +50,9 @@ RSpec.describe Woods::Retrieval::QueryClassifier do
   end
 
   it 'keeps every framework and scheduled-job alternative eligible for linear-time matching' do
-    skip 'Regexp.linear_time? needs Ruby 3.3+' unless Regexp.respond_to?(:linear_time?)
+    unless Regexp.respond_to?(:linear_time?) && Regexp.linear_time?(/(?>[^\n]*?a)b/)
+      skip 'Regexp.linear_time? needs Ruby 3.3+ for atomic groups'
+    end
 
     patterns = [described_class::INTENT_PATTERNS.fetch(:framework),
                 described_class::TARGET_PATTERNS.fetch(:scheduled_job)]
