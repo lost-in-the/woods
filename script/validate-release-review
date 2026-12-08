@@ -9,7 +9,7 @@ require 'json'
 def reviewed_sha
   case ARGV
   when []
-    ENV['RELEASE_REVIEWED_SHA']
+    ENV.fetch('RELEASE_REVIEWED_SHA', nil)
   when ['--dispatch']
     event = JSON.parse(File.read(ENV.fetch('GITHUB_EVENT_PATH')))
     payload = event['client_payload'] if event.is_a?(Hash)
@@ -25,7 +25,7 @@ def full_sha?(value)
   value.is_a?(String) && value.match?(/\A[0-9a-f]{40}\z/)
 end
 
-release_sha = ENV['RELEASE_SHA']
+release_sha = ENV.fetch('RELEASE_SHA', nil)
 abort 'Release review requires a full candidate SHA in RELEASE_SHA.' unless full_sha?(release_sha)
 
 sign_off = reviewed_sha
