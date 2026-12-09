@@ -2,6 +2,7 @@
 
 require_relative 'value'
 require_relative 'line_diff'
+require_relative 'relationship_delta'
 
 module Woods
   module Impact
@@ -62,6 +63,13 @@ module Woods
           'metadata_keys' => changed_metadata_keys(before, after),
           'diff_stats' => { 'source_before' => source_size(before), 'source_after' => source_size(after) } }
           .merge(source_changes(before, after, facets)).merge(column_changes(before, after))
+          .merge(relationship_changes(before, after, facets))
+      end
+
+      def relationship_changes(before, after, facets)
+        return {} unless before && after && facets.include?('dependencies')
+
+        { 'relationship_changes' => RelationshipDelta.compare(dependencies(before), dependencies(after)) }
       end
 
       # Which columns moved (#821), by name, when a modified unit's `columns`

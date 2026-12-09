@@ -76,6 +76,21 @@ RSpec.describe Woods::Impact::Report do
     expect(changes['Other']).not_to have_key('source_changes')
   end
 
+  it 'compares outgoing relationships from the two retained units, not from the live graph' do
+    old = { 'target' => 'OldJob', 'type' => 'job', 'via' => 'enqueue' }
+    new_edge = old.merge('target' => 'NewJob')
+    before = unit('Post', 'model').merge('dependencies' => [old])
+    after = before.merge('dependencies' => [new_edge])
+    publish(1, [before, unit('OldJob', 'job'), unit('NewJob', 'job')])
+    publish(2, [after, unit('OldJob', 'job'), unit('NewJob', 'job')])
+
+    changed = JSON.parse(report.to_json).fetch('changed')
+    expect(changed.size).to eq(1)
+    expect(changed.first.fetch('relationship_changes'))
+      .to eq('coverage' => 'complete', 'removed' => [old], 'added' => [new_edge],
+             'removed_count' => 1, 'added_count' => 1)
+  end
+
   it 'spends one changed-range budget across the report' do
     publish(1, [unit('A', 'model', "1\n2\n3\n"), unit('B', 'model', "1\n2\n3\n")])
     publish(2, [unit('A', 'model', "x\n2\ny\n"), unit('B', 'model', "x\n2\ny\n")])

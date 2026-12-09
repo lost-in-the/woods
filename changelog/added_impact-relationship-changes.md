@@ -1,0 +1,1 @@
+- Include bounded direct relationship changes in retained-generation Impact reports.
