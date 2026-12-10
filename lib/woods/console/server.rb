@@ -295,10 +295,8 @@ module Woods
         def build_response_context(safe_ctx:, model_tables:, model_reflections: {})
           config = Woods.configuration if Woods.respond_to?(:configuration)
           blocked = Array(config&.console_blocked_tables)
-          table_gate = if blocked.any?
-                         TableGate.new(blocked_tables: blocked, model_tables: model_tables,
-                                       model_reflections: model_reflections)
-                       end
+          table_gate = TableGate.new(blocked_tables: blocked, model_tables: model_tables,
+                                     model_reflections: model_reflections)
 
           scanner = build_scanner(config)
 

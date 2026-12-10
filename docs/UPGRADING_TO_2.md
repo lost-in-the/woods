@@ -398,7 +398,7 @@ migrated; keep the full re-extraction requirement. See [writer provenance](PUBLI
 
 Graph consumers must also tolerate multiple typed variants for the same textual identifier. Do not collapse nodes by identifier alone when type is part of identity.
 
-The bundle requires patched MessagePack >=1.8.2 and JSON >=2.19.9, <3.
+The bundle requires patched MessagePack >=1.8.7 and JSON >=2.21.2, <3.
 JSON 3 removes an encoder option used by older supported Rails versions; keep the
 compatible JSON 2.x dependency when resolving the v2 bundle.
 

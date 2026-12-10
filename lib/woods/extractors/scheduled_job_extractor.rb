@@ -4,6 +4,7 @@ require_relative '../source_inputs/consumer_errors'
 require_relative '../safe_yaml'
 require_relative '../source_file'
 
+require 'erb'
 require 'set'
 
 module Woods
@@ -139,9 +140,11 @@ module Woods
         return [] unless source
 
         data = if format == :solid_queue
-                 SafeYaml.load(SafeYaml.neutralize_erb(source), permitted_classes: [Symbol])
+                 erb = ERB.new(source)
+                 erb.filename = file_path
+                 SafeYaml.load(erb.result, permitted_classes: [Symbol], aliases: true)
                else
-                 SafeYaml.load(source, permitted_classes: [Symbol])
+                 SafeYaml.load(source, permitted_classes: [Symbol], aliases: true)
                end
 
         return [] unless data.is_a?(Hash) && data.any?

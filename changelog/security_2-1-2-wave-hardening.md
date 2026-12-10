@@ -1,6 +1,20 @@
-- Hardened Console SQL policy, extraction containment, subprocess execution, MCP transport, hooks, and runtime dependencies for the final `2.1.x` security maintenance patch:
-  - Fixed PostgreSQL `--` line-comment CR (`\r`) termination mismatch, linear-time dollar-quoted literal stripping, parenthesized non-subquery join bypasses, 3-part catalog table refs, PostgreSQL table-alias attribute-notation function calls (e.g. `u.row_to_json`), built-in non-removable database system-catalog blocking (`pg_catalog`, `information_schema`, `performance_schema`, `mysql`, `sys`, `pg_stats`, `pg_stat_activity`, `sqlite_master`, `pragma_*`), comment-hidden `EXPLAIN ANALYZE`/`ANALYSE`/`FOR CONNECTION` and executable-comment bypasses, `repeat`/`lpad`/`rpad` memory amplification, `NATURAL JOIN` and SQLite `MATCH` under redaction, case-insensitive column/EAV redaction, `TableGate` enforcement on `console_schema`, `console_pluck(distinct: true)` on protected columns, `CredentialScanner` secret-index checks on URL/Base64 decoded strings, and `0600` permissions on `console_audit.jsonl`.
-  - Hardened `GitCommand` against `.git/config` execution (`core.fsmonitor`, `core.pager`, `diff.external`, `protocol.ext.allow`, `core.sshCommand`), leading-`-` ref injection, and `AtomicFile.sync_f` / `fsync_path`.
-  - Eliminated ERB code execution in `ScheduledJobExtractor`, added bounded `SafeYaml` parsing and `SourceFile.read_contained` containment across `ScheduledJobExtractor`, `PackageExtractor`, `ViewTemplateExtractor`, and `MigrationExtractor`, redacted sensitive arguments/secrets in `MiddlewareArgument`, `RakeTaskExtractor`, `ConfigurationExtractor`, and Notion `ColumnMapper`.
-  - Hardened `HostGuard`, `Qdrant` (`::ffff:0.0.0.0`, collection name validation, error redaction), `OpenAI`/`Ollama`/`ProviderUnreachable` error redaction, `OriginPolicy` missing-Host rejection, `exe/woods-mcp-http` early token length validation, `VaultExporter#canonical`, `IndexReader#search` Phase-1 time bounds and legacy Ruby regex safety, `Hooks::ContextImpact` / `MermaidRenderer` sanitization, and `plugin/hooks/woods-refresh.sh` symlink guards.
-  - Raised minimum runtime dependency floors to `json >= 2.21.2` and `msgpack >= 1.8.7`.
+- Harden Console SQL & policy enforcement against PostgreSQL `--\r` line-comment termination, derived-table/CTE
+  attribute notation and `alias.*` function arguments (GHSA-grgf-cm4c-6pm9), 3-part catalog/composite table
+  references, keyword-named columns in FROM/JOIN clauses, parenthesized comma-joins, `NATURAL JOIN` / SQLite `MATCH`,
+  `sqlite_*` / `dbstat` system catalogs (enforced even when `console_blocked_tables` is empty), comment-hidden
+  `EXPLAIN ANALY[SZ]E` / `FOR CONNECTION` / executable comments, `repeat`/`lpad`/`rpad`, un-gated `console_schema` /
+  `console_pluck(distinct: true)`, case-insensitive redaction, decoded URL/Base64 credential scanning, and `0o600`
+  audit logs.
+- Harden git subprocess invocations (`core.fsmonitor=false`, `core.hooksPath=/dev/null`, `core.pager=cat`,
+  `diff.external=`, `protocol.ext.allow=never`, `protocol.file.allow=never`, `core.sshCommand=false`, `--no-ext-diff`,
+  and safe ref validation), enforce `SourceFile.read_contained` and `SafeYaml` alias-bomb bounds across extractors,
+  and redact runtime middleware secrets (`MiddlewareArgument`) and extracted config/rake credentials.
+- Enforce `IndexFile` containment on `PublishedIndex` generation catalogs and SQLite metadata-store subdirectories
+  (GHSA-rpgc-qqc3-hw7h; concurrent check-then-use replacement is out of scope; note that `cp -al` hard-linked index
+  copies are refused by in-place writers) and keep `ConnectionOwnership` exchange locking across HTTP providers
+  (GHSA-cgjr-cr5w-6qq3).
+- Require a non-empty `Host` header in `OriginPolicy` (HTTP/1.0 without `Host` returns 403), validate Qdrant
+  collection names against path/query/control injection (allowing `.` and `@`), block `::ffff:0.0.0.0` and numeric
+  SSRF hosts in `HostGuard`, bound MCP search timeouts and Ruby < 3.2 literal fallback (with `:note`), harden
+  `plugin/hooks/woods-refresh.sh`, sanitize `RubyAnalyzer::MermaidRenderer`, and raise runtime floors to
+  `json >= 2.21.2, < 3` and `msgpack >= 1.8.7, < 2`.

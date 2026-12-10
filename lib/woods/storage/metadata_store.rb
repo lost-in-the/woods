@@ -394,10 +394,19 @@ module Woods
         # @raise [Woods::IndexFile::Refused]
         def refuse_unsafe_database!(database)
           path = File.expand_path(database)
-          directory = File.dirname(path)
-          FileUtils.mkdir_p(directory)
-          ['', '-wal', '-shm', '-journal'].each do |suffix|
-            Woods::IndexFile.regular_file?(directory, "#{File.basename(path)}#{suffix}", writable: true)
+          root, relative = Woods::IndexFile.host_index_path(Woods::IndexFile.configured_index_dir, path)
+          if root
+            parent_rel = File.dirname(relative)
+            Woods::IndexFile.writable_directory(root, parent_rel, create: true) unless parent_rel == '.'
+            ['', '-wal', '-shm', '-journal'].each do |suffix|
+              Woods::IndexFile.regular_file?(root, "#{relative}#{suffix}", writable: true)
+            end
+          else
+            directory = File.dirname(path)
+            FileUtils.mkdir_p(directory)
+            ['', '-wal', '-shm', '-journal'].each do |suffix|
+              Woods::IndexFile.regular_file?(directory, "#{File.basename(path)}#{suffix}", writable: true)
+            end
           end
         end
         private :refuse_unsafe_database!

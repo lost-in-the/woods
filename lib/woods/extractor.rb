@@ -2276,7 +2276,7 @@ module Woods
     def git_available?
       return @git_available if defined?(@git_available)
 
-      _output, error, status = Open3.capture3(*git_argv('rev-parse', 'HEAD'))
+      _output, error, status = Open3.capture3(Woods::GitCommand::CHILD_ENV, *git_argv('rev-parse', 'HEAD'))
       unless status.success?
         warn_unresolvable_git(error)
         return @git_available = false
@@ -2308,7 +2308,8 @@ module Woods
     # A shallow HEAD resolves but represents an incomplete ancestry. Do not
     # turn that boundary into apparent one-commit/new-file churn facts.
     def complete_git_history?
-      output, _error, status = Open3.capture3(*git_argv('rev-parse', '--is-shallow-repository'))
+      output, _error, status = Open3.capture3(Woods::GitCommand::CHILD_ENV,
+                                              *git_argv('rev-parse', '--is-shallow-repository'))
       return true if status.success? && output.strip == 'false'
 
       shallow = status.success? && output.strip == 'true'
@@ -2357,7 +2358,7 @@ module Woods
     # @param args [Array<String>] Git command arguments
     # @return [String] Command output (empty string on failure)
     def run_git(*args)
-      output, _error, status = Open3.capture3(*git_argv(*args))
+      output, _error, status = Open3.capture3(Woods::GitCommand::CHILD_ENV, *git_argv(*args))
       status.success? ? output.strip : ''
     rescue StandardError
       ''

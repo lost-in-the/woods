@@ -490,7 +490,7 @@ module Woods
       SEARCH_PATTERN_TIMEOUT = 0.1
       DEFAULT_SEARCH_PHASE1_MAX_SECONDS = 10
       LEGACY_REGEX_MAX_LENGTH = 256
-      LEGACY_UNSAFE_REGEX = /\\(?:[1-9]|k<)|\([^)]*[+*?}][^)]*\)\s*[+*?{]/
+      LEGACY_UNSAFE_REGEX = /[+*?{]|\\[1-9]|\\k</
 
       # Search units by case-insensitive pattern.
       #
@@ -545,13 +545,19 @@ module Woods
 
         # When only prefix/suffix are provided, the regex acts as a match-all
         # wildcard so the existing phase-1/phase-2 pipeline still works.
-        pattern = compile_search_pattern(query.to_s.empty? ? '.*' : query)
+        raw_query = query.to_s.empty? ? '.*' : query
+        legacy_literal_fallback = raw_query != '.*' && unsafe_legacy_regex?(raw_query)
+        pattern = compile_search_pattern(raw_query)
         max_scan_env = ENV.fetch('WOODS_SEARCH_MAX_SCAN', '').to_s.strip
         max_scan = max_scan_env.empty? ? DEFAULT_SEARCH_MAX_SCAN : max_scan_env.to_i
         max_scan = DEFAULT_SEARCH_MAX_SCAN if max_scan <= 0
 
         results = SearchResults.new(limit: limit)
         notes = []
+        if legacy_literal_fallback
+          notes << 'pattern fell back to literal match on Ruby < 3.2 ' \
+                   '(quantifiers/backreferences disabled without Regexp timeout)'
+        end
         phase2_scanned = 0
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
@@ -1208,6 +1214,8 @@ module Woods
         return false if Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.2')
 
         str = query.to_s
+        return false if str == '.*'
+
         str.bytesize > LEGACY_REGEX_MAX_LENGTH || str.match?(LEGACY_UNSAFE_REGEX)
       end
 
@@ -1462,10 +1470,6 @@ module Woods
       # {IndexFile}, so a symlinked type directory or index file, or one that
       # is not a regular file, raises instead of being listed.
       def read_index(dir)
-        dir_path = current_payload_dir.join(dir)
-        raise IOError, "symlink unit directory: #{dir}" if dir_path.symlink?
-        raise IOError, "symlink unit index: #{dir}" if dir_path.join('_index.json').symlink?
-
         @index_cache ||= {}
         @index_cache[dir] ||= begin
           text = IndexFile.read_if_present(current_payload_dir, File.join(dir, '_index.json'))

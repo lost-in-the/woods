@@ -4,15 +4,15 @@
 
 | Version | Supported | Until |
 |---------|-----------|-------|
-| 2.1.x   | Yes, all fixes | Current release line |
-| 2.0.x   | Yes, all fixes | Existing support retained |
-| 1.6.x   | Security fixes only | 2027-02-20 |
-| < 1.6   | No | n/a |
-| 0.x     | No | n/a |
+| 2.2.x   | Yes, all fixes | Current release line |
+| 1.6.x   | Vulnerability fixes only | 2027-02-20 |
+| < 2.2 (other than 1.6.x) | No | n/a |
 
 Only the newest patch release of a supported line receives fixes. A report
 against 1.6.x is assessed against `main` first; if the current release line is
 unaffected, the 1.6.x backport is still issued until the date above.
+A backport to 1.6.x is issued for a vulnerability, as defined under
+[What Counts as a Vulnerability](#what-counts-as-a-vulnerability).
 
 Upgrading from 1.x to 2.0 requires one clean re-index, see the Upgrade Notes in
 [CHANGELOG.md](CHANGELOG.md) and [docs/UPGRADING_TO_2.md](docs/UPGRADING_TO_2.md).
@@ -39,14 +39,35 @@ Either way, please include:
 4. The Woods version and Rails version you observed it on
 5. Any suggested fix (optional)
 
+## What Counts as a Vulnerability
+
+Woods treats a report as a vulnerability when it crosses a boundary Woods itself enforces.
+The test is whether Woods let someone do or see something it promises to prevent.
+The lists below are examples of that test, not the whole of it.
+These get a private fix, a patch release and a published advisory:
+
+- Reaching an MCP server without the authentication it requires, or from a host it refuses to bind.
+- On 2.1.x or 1.6.x, reaching the Console when it is disabled, or a Console tool the operator did not opt in to.
+- A write, eval or shell capability reachable in a supported packaged mode.
+- Code execution, or a file read or write outside the configured output directory.
+- One client receiving another client's data.
+
+The Console Server was removed in Woods 2.2.0 instead of being hardened further.
+On 2.1.x and 1.6.x, a gap in its best-effort protections is not a vulnerability and gets no fix:
+redaction, masking or the credential scanner missing a value, the SQL policy admitting a read, rollback not undoing
+something, or a missing limit on result size, time or memory.
+Turn the Console off there; see [docs/CONSOLE_REMOVED.md](docs/CONSOLE_REMOVED.md).
+A gap that also crosses one of the boundaries above is a vulnerability.
+Report privately when you are not sure which it is.
+
 ## What to Expect
 
 - **Acknowledgment** within 48 hours of your report
-- **Assessment** within 1 week, we'll confirm whether it's a valid vulnerability and its severity
-- **Fix timeline** depends on severity:
-  - **Critical** (remote code execution, data exfiltration): Patch within 7 days
-  - **High** (privilege escalation, injection): Patch within 14 days
-  - **Medium/Low** (information disclosure, DoS): Patch in the next release
+- **Assessment** within 1 week, we'll confirm whether it is a vulnerability, and its severity
+- **Fix timeline** for a vulnerability depends on severity:
+  - **Critical** (remote code execution, authentication bypass): Patch within 7 days
+  - **High** (a write or eval capability, another client's data): Patch within 14 days
+  - **Medium/Low**: Patch in the next release
 
 ## Disclosure Timeline
 
@@ -62,7 +83,6 @@ Woods runs inside your Rails application and has access to:
 - **Database schema**: column names, types, indexes, and foreign keys (no row data)
 - **Git metadata**: commit history, contributors, file change frequency
 - **Optional session traces**: session/trace identifiers, request paths and controller/action timelines when session tracing is configured
-- **Live database rows** (Console MCP Server), queries within a rolled-back transaction
 
 ### Output Directory
 
@@ -70,22 +90,10 @@ Extracted data is written to `tmp/woods/` by default. This directory contains yo
 
 ### Console Server
 
-The 2.1.1 transaction-isolation repair gives Console work its own
-transaction or savepoint on the leased connection, including inside a caller's
-joinable transaction. This preserves the caller's own work while rolling back
-Console reads' synchronous database side effects on that connection. It does
-not extend rollback to other connections, rollback callbacks, or external
-effects. Published Woods 2.1.0, 2.0.1 and 1.6.4 do not contain this repair.
-
-The Console MCP Server provides live database access through a five-layer defense-in-depth stack (feature gate, blocked tables, credential scanner, column redaction, and SqlValidator + rolled-back transactions). Only 9 read-only tools register by default; the optional Tier 4 read tools (`console_sql`, `console_query`) require explicit opt-in via `console_embedded_read_tools` and are constrained by `SqlValidator`'s read-only function allowlist plus rolled-back transactions. No executable tool requires confirmation or writes a privileged audit log, the confirmation/audit contracts belong to Tier 2/3 and `console_eval`, which are inventory-only and never registered. Rolled-back transactions do not undo async side effects (`perform_later`, `deliver_later`, HTTP egress), so treat the Console Server as an admin-trust boundary, not a sandbox: use it in development/staging only, never in production. See [docs/CONSOLE_MCP_SETUP.md. Safety Model](docs/CONSOLE_MCP_SETUP.md#safety-model) for the full breakdown.
-
-The 2.1.1 diagnostic-scanning repair also protects Woods-owned Console
-error logs with the active credential index and a bounded message policy. Host
-application and database logging remain outside that protection. Credential
-refresh retains the current and immediately preceding credential sets until
-the next changed snapshot. Repeated unchanged refreshes do not advance the
-window. Restarting starts a fresh window; older stored secrets need persistent
-column/EAV redaction beyond that window.
+The Console Server, which gave an agent live database access, was removed in Woods 2.2.0.
+On 2.1.x and 1.6.x it is off by default; the
+[2.1.0 security policy](https://github.com/lost-in-the/woods/blob/v2.1.0/SECURITY.md#console-server)
+describes the limits of its protections.
 
 ### MCP Transport
 
@@ -97,15 +105,24 @@ If extraction output leaks, what can an attacker do with it?
 
 **What the output contains.** Application source code (inlined concerns, callback-resolved behavior), database schema (column names, types, indexes, foreign keys), route tables, migration history, gem versions, and git metadata (commit history, contributor emails, file change frequency).
 
-**Structural extraction boundaries.** Structural extraction collects schema rather than dumping live database rows, and does not intentionally collect environment variables or the Rails encrypted credential store. This is not a guarantee that output is free of secrets or customer information: extracted source can contain hardcoded values, comments or examples, and Index tools can return that source. Console redaction and export-specific scrubbing do not sanitize the structural index.
+**Structural extraction boundaries.** Structural extraction collects schema rather than dumping live database rows, and
+does not intentionally collect environment variables or the Rails encrypted credential store.
+This is not a guarantee that output is free of secrets or customer information: extracted source can contain hardcoded
+values, comments or examples, and Index tools can return that source.
+Export-specific scrubbing does not sanitize the structural index.
 
-**Optional session data.** When configured, session tracing records session/trace identifiers, request paths and controller/action timelines. Request paths and identifiers can contain sensitive user information. The configured session store controls where these records live; configured Index session tools can return them. Session storage and access need their own retention and authorization controls. Console MCP is a separate live-data boundary described above.
+**Optional session data.** When configured, session tracing records session/trace identifiers, request paths and
+controller/action timelines.
+Request paths and identifiers can contain sensitive user information.
+The configured session store controls where these records live; configured Index session tools can return them.
+Session storage and access need their own retention and authorization controls.
 
 | Leak scenario | Attacker gains | Attacker does not gain |
 |---|---|---|
 | `tmp/woods/` directory exfiltrated | Source code, schema and metadata, including sensitive values present in source; session records if their store is configured here | No additional live database or shell access merely from possessing these files |
 | MCP Index Server token leaked (HTTP transport) | Access to published source/metadata and configured session tools, including sensitive content they contain | The packaged default does not boot Rails or provide live database queries or shell execution; custom tool wiring has its own access boundary |
 | Notion sync database compromised | Model and column summaries synced to Notion | Anything not mirrored, source code stays local |
-| Console MCP Server exposed (dev/staging) | Live database access constrained by TableGate, credential scanning, Redactor and SqlValidator; this remains admin-trust access | Supported packaged modes expose no write or eval tools; rollback and redaction have the limits described in the Console guide |
 
-**Mitigation.** Treat `tmp/woods/` as source-equivalent, keep it out of world-readable directories and public container images. Rotate `WOODS_MCP_HTTP_TOKEN` on compromise. Keep `console_mcp_enabled = false` in production regardless of environment, since the console layers are defense-in-depth and not primary controls.
+**Mitigation.** Treat `tmp/woods/` as source-equivalent, keep it out of world-readable directories and public container
+images.
+Rotate `WOODS_MCP_HTTP_TOKEN` on compromise.

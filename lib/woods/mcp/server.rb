@@ -2375,8 +2375,6 @@ module Woods
         def watch_section(index_dir)
           return { state: 'absent' } unless index_dir
 
-          path = File.join(index_dir.to_s, Woods::Watch::Status::FILENAME)
-
           # IndexFile reads UTF-8 whatever the locale: the daemon's reasons
           # contain em dashes, and a US-ASCII default external encoding turns a
           # plain File.read of them into an Encoding::InvalidByteSequenceError.

@@ -110,7 +110,8 @@ module Woods
         schemas = parts[0...-1]
         schemas.any? { |s| SYSTEM_CATALOG_SCHEMAS.include?(s) } ||
           SYSTEM_CATALOG_TABLES.include?(table) ||
-          table.start_with?('pragma_')
+          table.start_with?('pragma_', 'sqlite_') ||
+          table == 'dbstat'
       end
 
       def system_catalog_message(name)

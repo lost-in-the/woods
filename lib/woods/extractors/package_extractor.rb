@@ -146,6 +146,8 @@ module Woods
       # @return [Hash] parsed packwerk.yml, or {} when absent or unreadable
       def load_packwerk_config
         path = @rails_root.join(PACKWERK_CONFIG)
+        return {} unless path.file?
+
         source = SourceFile.read_contained(path, root: @rails_root)
         return {} unless source
 

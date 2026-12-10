@@ -10,8 +10,11 @@ module Woods
     # resolved runtime secrets from Rails.application.middleware are not persisted
     # into the published index.
     module MiddlewareArgument
-      SENSITIVE_KEY_PATTERN = /password|passwd|pwd|secret|token|api_?key|access_?key|private_?key|auth|credential|dsn/i
-      private_constant :SENSITIVE_KEY_PATTERN
+      SENSITIVE_KEY_FRAGMENTS = %w[
+        pass pwd secret token key credential auth sign salt dsn encrypt cert private
+        bearer cookie hmac jwt license webhook otp
+      ].freeze
+      private_constant :SENSITIVE_KEY_FRAGMENTS
 
       module_function
 
@@ -55,7 +58,8 @@ module Woods
       end
 
       def sensitive_key?(key)
-        key.to_s.match?(SENSITIVE_KEY_PATTERN)
+        normalized = key.to_s.downcase
+        SENSITIVE_KEY_FRAGMENTS.any? { |fragment| normalized.include?(fragment) }
       end
 
       def scrub_text(text)

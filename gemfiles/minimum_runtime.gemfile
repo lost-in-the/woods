@@ -5,9 +5,9 @@
 source 'https://rubygems.org'
 
 gem 'crass', '= 1.0.8'
-gem 'json', '= 2.19.9'
+gem 'json', '= 2.21.2'
 gem 'mcp', '= 1.2.0'
-gem 'msgpack', '= 1.8.2'
+gem 'msgpack', '= 1.8.7'
 gem 'prism', '= 1.4.0'
 gem 'railties', '= 6.0.0'
 gem 'woods', "= #{ENV.fetch('WOODS_MINIMUM_VERSION')}"

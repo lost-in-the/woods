@@ -56,6 +56,8 @@ module Woods
       # A directory that leaves the index root, or a manifest that is a link
       # or a special file, does not qualify ({IndexFile}).
       def self.published_number(child, pointer)
+        return nil if child.symlink?
+
         match = child.basename.to_s.match(/\Agen-(\d+)\z/)
         return nil unless match
 

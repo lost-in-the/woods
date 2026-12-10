@@ -84,8 +84,7 @@ module Woods
       private
 
       def redact_extracted_source(text)
-        redacted = Woods::DiagnosticRedaction.redact(text)
-        (@credential_scanner ||= Woods::Console::CredentialScanner.new).scan(redacted).first
+        (@credential_scanner ||= Woods::Console::CredentialScanner.new).scan(text).first
       end
 
       def rake_files

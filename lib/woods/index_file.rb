@@ -284,7 +284,7 @@ module Woods
     #   a hard-linked file opened for writing
     def open_file(path, flags, perm = nil, &block)
       relative = File.basename(path.to_s)
-      truncate = (flags & File::TRUNC) != 0
+      truncate = flags.anybits?(File::TRUNC)
       open_flags = (flags & ~File::TRUNC) | File::NOFOLLOW | File::NONBLOCK
       file = File.open(path.to_s, open_flags, *[perm].compact) # rubocop:disable Style/FileOpen
       problem = descriptor_problem(file.stat, flags)
