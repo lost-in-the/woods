@@ -36,7 +36,7 @@ module Woods
       #
       # @param sql [String] the SQL string to process
       # @return [String] a new string with all SQL comments removed
-      LINE_COMMENT   = /--[^\n]*/
+      LINE_COMMENT   = /--[^\n\r]*/
       BLOCK_COMMENT  = %r{/\*.*?\*/}m
 
       def self.strip_comments(sql)
@@ -78,7 +78,7 @@ module Woods
 
         # Strip dollar-quoted strings first so stray apostrophes inside them
         # do not interfere with the single-quote scanner.
-        out = dialect == :sqlite ? sql : sql.gsub(DOLLAR_QUOTED, "''")
+        out = dialect == :sqlite ? sql : strip_dollar_quoted(sql)
 
         pattern = dialect == :mysql ? SINGLE_QUOTED_MYSQL : SINGLE_QUOTED_POSTGRES
         out.gsub(pattern, "''")
@@ -187,7 +187,7 @@ module Woods
               i += 1
             end
           elsif dash_comment?(sql, i, mysql: mysql) || (mysql && ch == '#')
-            nl = sql.index("\n", i)
+            nl = line_comment_end(sql, i, postgres: dialect == :postgres)
             i = nl || len
           elsif sql[i, 3] == '/*!' || sql[i, 4] == '/*M!'
             close = block_comment_end(sql, i, nested: dialect == :postgres)
@@ -263,6 +263,35 @@ module Woods
         modes = dialect == :mysql && mysql_modes.nil? ? MYSQL_QUOTE_MODES : [mysql_modes || {}]
         modes.map { |mode| strip_noise(sql, dialect: dialect, **mode) }.uniq
       end
+
+      # PostgreSQL's lexer terminates `--` line comments on CR (`\r`) as well
+      # as LF (`\n`). MySQL and SQLite terminate line comments on LF only.
+      def self.line_comment_end(sql, index, postgres:)
+        sql.index(postgres ? /[\n\r]/ : "\n", index)
+      end
+      private_class_method :line_comment_end
+
+      # Linear-time dollar-quoted literal stripper for {.strip_literals} (avoids
+      # catastrophic backtracking on repeated `$tag$` inputs).
+      def self.strip_dollar_quoted(sql)
+        return sql unless sql.include?('$')
+
+        out = +''
+        i = 0
+        len = sql.length
+        while i < len
+          if sql[i] == '$' && !preceded_by_word_char?(sql, i) && (tag = dollar_tag_at(sql, i)) &&
+             (close = sql.index(tag, i + tag.length))
+            out << "''"
+            i = close + tag.length
+          else
+            out << sql[i]
+            i += 1
+          end
+        end
+        out
+      end
+      private_class_method :strip_dollar_quoted
 
       # MySQL requires whitespace/control after --; otherwise it is subtraction.
       def self.dash_comment?(sql, index, mysql:)

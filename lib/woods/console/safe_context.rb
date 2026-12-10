@@ -136,6 +136,7 @@ module Woods
         @pool = pool || (connection && SingleConnectionPool.new(connection))
         @timeout_ms = timeout_ms
         @redacted_columns = redacted_columns.map(&:to_s)
+        @redacted_columns_downcased = @redacted_columns.to_set(&:downcase).freeze
         @redacted_key_values = normalize_key_value_patterns(redacted_key_values)
       end
 
@@ -182,7 +183,7 @@ module Woods
         return hash if @redacted_columns.empty? && @redacted_key_values.empty?
 
         redacted = hash.transform_keys(&:to_s).each_with_object({}) do |(key, value), out|
-          out[key] = @redacted_columns.include?(key) ? '[REDACTED]' : value
+          out[key] = @redacted_columns_downcased.include?(key.downcase) ? '[REDACTED]' : value
         end
         apply_key_value_redaction(redacted)
       end
@@ -280,15 +281,19 @@ module Woods
       end
 
       def apply_key_value_redaction(hash)
-        @redacted_key_values.each do |pattern|
-          key_col = pattern['key_column']
-          val_col = pattern['value_column']
-          next unless hash.key?(key_col) && hash.key?(val_col)
-          next unless sensitive_key?(hash[key_col], pattern)
+        return hash if @redacted_key_values.empty?
 
-          hash[val_col] = '[REDACTED]'
-        end
+        by_downcased = hash.keys.group_by(&:downcase)
+        @redacted_key_values.each { |pattern| redact_kv_pattern(hash, by_downcased, pattern) }
         hash
+      end
+
+      def redact_kv_pattern(hash, by_downcased, pattern)
+        key_cols = by_downcased[pattern['key_column'].downcase]
+        val_cols = by_downcased[pattern['value_column'].downcase]
+        return unless key_cols && val_cols && key_cols.any? { |kc| sensitive_key?(hash[kc], pattern) }
+
+        val_cols.each { |vc| hash[vc] = '[REDACTED]' }
       end
 
       # Set statement timeout on the connection.

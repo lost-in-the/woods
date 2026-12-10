@@ -68,7 +68,7 @@ module Woods
         # Exclusive flock around the append — concurrent Tier-4 invocations
         # across Puma threads would otherwise interleave bytes and produce
         # malformed JSONL lines (integrity hit on audit review).
-        IndexFile.open_host_file(judged_index_dirs, @path, File::WRONLY | File::APPEND | File::CREAT, 0o644) do |f|
+        IndexFile.open_host_file(judged_index_dirs, @path, File::WRONLY | File::APPEND | File::CREAT, 0o600) do |f|
           f.flock(File::LOCK_EX)
           f.puts(JSON.generate(sanitize_controls(entry)))
         end

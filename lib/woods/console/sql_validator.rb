@@ -188,7 +188,7 @@ module Woods
         lag lead first_value last_value nth_value
         lower upper length char_length character_length octet_length
         substr substring trim ltrim rtrim btrim concat concat_ws
-        left right replace reverse repeat lpad rpad
+        left right replace reverse
         position strpos split_part
         abs round ceil ceiling floor mod power pow sqrt sign greatest least
         cast convert
@@ -249,7 +249,13 @@ module Woods
       # silently trust "we're just planning, not running" for what is a
       # side-effectful execution. `EXPLAIN (…)` without `ANALYZE`/`ANALYSE`
       # is still permitted (e.g. `EXPLAIN (FORMAT JSON) SELECT 1`).
-      ALLOWED_PREFIXES = /\A\s*(SELECT|WITH|EXPLAIN(?!\s+ANALY[SZ]E)(?!\s*\([^)]*\bANALY[SZ]E\b))\b/i
+      ALLOWED_PREFIXES = /
+        \A\s*(?:
+          SELECT |
+          WITH |
+          EXPLAIN(?!\s+ANALY[SZ]E\b)(?!\s*\([^)]*\bANALY[SZ]E\b)(?!\s+FOR\s+CONNECTION\b)
+        )\b
+      /xi
 
       # Frozen map of forbidden keyword => regex matching the keyword at statement start.
       # Used by {#check_forbidden_keywords!} and {#check_forbidden_keywords_in_body!}.
@@ -367,10 +373,10 @@ module Woods
         # function), including calls written in attribute notation.
         check_function_allowlist!(normalized)
 
-        # Must start with an allowed prefix
-        return if normalized.match?(ALLOWED_PREFIXES)
-
-        raise SqlValidationError, 'Rejected: SQL must start with SELECT, WITH, or EXPLAIN'
+        # Must start with an allowed prefix (checked across noise-stripped views
+        # so comments like `EXPLAIN /*x*/ ANALYZE` or `EXPLAIN /*!80000 ANALYZE*/`
+        # cannot hide forbidden EXPLAIN options).
+        check_allowed_prefix!(normalized)
       end
 
       # Check if SQL is valid without raising.
@@ -605,18 +611,29 @@ module Woods
         text[(open_index + 1)..]
       end
 
+      def check_allowed_prefix!(sql)
+        views = [sql] + lock_clause_views(sql)
+        unless views.all? { |view| view.match?(ALLOWED_PREFIXES) }
+          raise SqlValidationError, 'Rejected: SQL must start with SELECT, WITH, or EXPLAIN'
+        end
+
+        return unless sql.match?(/\A\s*EXPLAIN\b/i) && strip_validation_noise(sql).match?(EXECUTABLE_COMMENT_PATTERN)
+
+        raise SqlValidationError, 'Rejected: executable comments are not allowed in EXPLAIN statements'
+      end
+
       # Check if the SQL calls dangerous functions.
       #
-      # Scans the noise-stripped SQL so a function name that only appears
-      # inside a comment or string literal isn't misread as a call.
+      # Scans the noise-stripped SQL (and executable-comment expansions) so a
+      # function name split by `/*!*/` cannot slip past.
       #
       # @param sql [String]
       # @raise [SqlValidationError] if a dangerous function is found
       def check_dangerous_functions!(sql)
-        stripped = strip_validation_noise(sql)
-
-        DANGEROUS_FUNCTION_REGEXES.each do |func, pattern|
-          raise SqlValidationError, "Rejected: dangerous function #{func} is not allowed" if stripped.match?(pattern)
+        lock_clause_views(sql).each do |view|
+          DANGEROUS_FUNCTION_REGEXES.each do |func, pattern|
+            raise SqlValidationError, "Rejected: dangerous function #{func} is not allowed" if view.match?(pattern)
+          end
         end
       end
 
@@ -641,8 +658,12 @@ module Woods
       # @raise [SqlValidationError] if a non-allowlisted function is called
       def check_function_allowlist!(sql)
         check_attribute_notation!(sql)
-        stripped = strip_validation_noise(sql)
+        ([strip_validation_noise(sql)] + lock_clause_views(sql)).uniq.each do |stripped|
+          check_function_allowlist_in_view!(stripped)
+        end
+      end
 
+      def check_function_allowlist_in_view!(stripped)
         stripped.scan(FUNCTION_CALL_PATTERN) do
           match = Regexp.last_match
           quoted = !(match[1] || match[2]).nil?

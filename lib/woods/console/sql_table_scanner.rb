@@ -42,6 +42,14 @@ module Woods
         (?:ONLY(?=[\s("`])\s*\(?\s*)?
         (?:
           (?:
+            `(?<jcat_bt>(?:``|[^`])+)` |
+            "(?<jcat_dq>(?:""|[^"])+)" |
+            (?<jcat_bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+)
+          )
+          \s* \. \s*
+        )?
+        (?:
+          (?:
             `(?<jschema_bt>(?:``|[^`])+)` |
             "(?<jschema_dq>(?:""|[^"])+)" |
             (?<jschema_bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+)
@@ -51,7 +59,7 @@ module Woods
         (?:
           `(?<backtick>(?:``|[^`])+)` |
           "(?<double>(?:""|[^"])+)"   |
-          (?<bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+(?:\.[A-Za-z0-9_$\u0080-\u{10ffff}]+)?)
+          (?<bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+(?:\.[A-Za-z0-9_$\u0080-\u{10ffff}]+){0,2})
         )
       /xi
 
@@ -85,6 +93,14 @@ module Woods
         \A
         (?:
           (?:
+            `(?<cat_bt>(?:``|[^`])+)` |
+            "(?<cat_dq>(?:""|[^"])+)" |
+            (?<cat_bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+)
+          )
+          \s* \. \s*
+        )?
+        (?:
+          (?:
             `(?<schema_bt>(?:``|[^`])+)` |
             "(?<schema_dq>(?:""|[^"])+)" |
             (?<schema_bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+)
@@ -94,7 +110,7 @@ module Woods
         (?:
           `(?<backtick>(?:``|[^`])+)` |
           "(?<double>(?:""|[^"])+)"   |
-          (?<bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+(?:\.[A-Za-z0-9_$\u0080-\u{10ffff}]+)?)
+          (?<bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+(?:\.[A-Za-z0-9_$\u0080-\u{10ffff}]+){0,2})
         )
       /xi
 
@@ -123,6 +139,14 @@ module Woods
         (?:ONLY(?=[\s("`])\s*\(?\s*)?
         (?:
           (?:
+            `(?<cat_bt>(?:``|[^`])+)` |
+            "(?<cat_dq>(?:""|[^"])+)" |
+            (?<cat_bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+)
+          )
+          \s* \. \s*
+        )?
+        (?:
+          (?:
             `(?<schema_bt>(?:``|[^`])+)` |
             "(?<schema_dq>(?:""|[^"])+)" |
             (?<schema_bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+)
@@ -132,7 +156,7 @@ module Woods
         (?:
           `(?<backtick>(?:``|[^`])+)` |
           "(?<double>(?:""|[^"])+)"   |
-          (?<bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+(?:\.[A-Za-z0-9_$\u0080-\u{10ffff}]+)?)
+          (?<bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+(?:\.[A-Za-z0-9_$\u0080-\u{10ffff}]+){0,2})
         )
       /xi
 
@@ -249,11 +273,39 @@ module Woods
       # @api private
       def self.collect_from_identifiers(sql, results)
         relation_factors(sql).each do |chunk|
-          ident = lead_identifier(chunk)
-          results << ident if ident
+          collect_factor_identifiers(chunk, results)
         end
       end
       private_class_method :collect_from_identifiers
+
+      def self.collect_factor_identifiers(chunk, results)
+        trimmed = chunk.to_s.strip
+        if trimmed.start_with?('(')
+          inner = unwrap_parenthesized_factor(trimmed)
+          if inner && !inner.lstrip.match?(/\A(?:SELECT|WITH|TABLE)\b/i)
+            split_top_level_commas(inner).each { |part| collect_factor_identifiers(part, results) }
+            return
+          end
+        end
+
+        ident = lead_identifier(trimmed)
+        results << ident if ident
+      end
+      private_class_method :collect_factor_identifiers
+
+      def self.unwrap_parenthesized_factor(chunk)
+        depth = 0
+        chunk.to_enum(:scan, /"(?:[^"]|"")*"|`(?:[^`]|``)*`|''|[()]/).each do
+          tok = Regexp.last_match[0]
+          depth += 1 if tok == '('
+          next unless tok == ')'
+
+          depth -= 1
+          return chunk[1...Regexp.last_match.begin(0)] if depth.zero?
+        end
+        nil
+      end
+      private_class_method :unwrap_parenthesized_factor
 
       # @api private
       # Collect identifiers referenced by the standalone `TABLE name`
@@ -321,7 +373,10 @@ module Woods
         schema = decoded_identifier(captures['schema_bt'] || captures['jschema_bt'],
                                     captures['schema_dq'] || captures['jschema_dq'],
                                     captures['schema_bare'] || captures['jschema_bare'])
-        schema ? "#{schema}.#{table}" : table
+        catalog = decoded_identifier(captures['cat_bt'] || captures['jcat_bt'],
+                                     captures['cat_dq'] || captures['jcat_dq'],
+                                     captures['cat_bare'] || captures['jcat_bare'])
+        [catalog, schema, table].compact.join('.')
       end
       private_class_method :qualified_identifier
 
