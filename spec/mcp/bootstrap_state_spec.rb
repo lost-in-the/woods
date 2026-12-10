@@ -156,8 +156,13 @@ RSpec.describe Woods::MCP::BootstrapState do
 
       before { state.mark(:degraded, reason: err, now: t) }
 
-      it 'includes reason as a class:message string' do
-        expect(state.to_h[:reason]).to eq('RuntimeError: connection refused')
+      it 'names an error Woods did not write by its class only' do
+        expect(state.to_h[:reason]).to eq('RuntimeError')
+      end
+
+      it "includes a Woods error's reason as a class:message string" do
+        state.mark(:degraded, reason: Woods::MCP::ProviderUnreachable.new('connection refused'), now: t)
+        expect(state.to_h[:reason]).to eq('Woods::MCP::ProviderUnreachable: connection refused')
       end
 
       it 'includes degraded_since as ISO8601 string' do

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative '../index_file'
 require_relative 'index_reader'
 require_relative '../retriever'
 require_relative '../storage/metadata_store'
@@ -54,7 +55,8 @@ module Woods
       rescue StandardError => e
         raise if e.is_a?(Woods::InvalidQueryError) || e.is_a?(ArgumentError)
 
-        raise Retriever::StoreError, "lexical index read failed: #{e.class}: #{e.message}"
+        raise Retriever::StoreError, "lexical index read failed: #{Woods::IndexFile.failure_summary(e)}",
+              cause: Woods::IndexFile.failure_cause(e)
       end
 
       # Explicit invalidation is used by reload after its candidate has been
@@ -76,7 +78,7 @@ module Woods
 
           return
         end
-        data = JSON.parse(AtomicFile.read_contained(path, root: @index_dir))
+        data = Woods::IndexFile.parse_json(IndexFile.read(@index_dir, Generation::FILENAME), Generation::FILENAME, expect: Hash)
         unless data.is_a?(Hash) && data['number'].is_a?(Integer) && data['number'].positive?
           raise IOError, 'invalid published generation marker'
         end

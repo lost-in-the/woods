@@ -288,16 +288,18 @@ module Woods
       )
     end
 
+    # The stored provider is read from woods.json, so the message names the
+    # fields that differ and the host's own values, never the stored ones.
     def assert_provider_matches!(stored_config)
-      return if embedding_provider[:class] == stored_config.embedding_provider[:class] &&
-                embedding_provider[:model] == stored_config.embedding_provider[:model]
+      differs = %i[class model].reject { |key| embedding_provider[key] == stored_config.embedding_provider[key] }
+      return if differs.empty?
 
       raise Woods::MCP::ConfigMismatch.new(
-        "Host provider #{provider_signature} does not match stored provider #{stored_config.provider_signature}. " \
+        "Host provider #{provider_signature} differs from the stored provider in #{differs.join(' and ')}. " \
         'Re-run `rake woods:embed` or align host configuration.',
         details: {
           host: provider_signature,
-          stored: stored_config.provider_signature,
+          differs: differs.map(&:to_s),
           stored_at: stored_config.created_at.iso8601
         }
       )
@@ -315,8 +317,8 @@ module Woods
         return if version.positive? && version <= SCHEMA_VERSION_SUPPORTED
 
         raise Woods::MCP::UnsupportedArtifact.new(
-          "woods.json schema_version #{version} is not supported (supported: #{SCHEMA_VERSION_SUPPORTED})",
-          details: { found: version, supported: SCHEMA_VERSION_SUPPORTED }
+          "woods.json schema_version is not supported (supported: #{SCHEMA_VERSION_SUPPORTED} or lower)",
+          details: { supported: SCHEMA_VERSION_SUPPORTED }
         )
       end
 

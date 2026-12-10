@@ -61,7 +61,7 @@ RSpec.describe Woods::ResolvedConfig do
       bad = v1_hash.merge('schema_version' => 0)
       expect { described_class.from_hash(bad) }
         .to raise_error(Woods::MCP::UnsupportedArtifact) do |e|
-          expect(e.details[:found]).to eq(0)
+          expect(e.details).not_to have_key(:found)
           expect(e.details[:supported]).to eq(1)
         end
     end
@@ -70,7 +70,7 @@ RSpec.describe Woods::ResolvedConfig do
       bad = v1_hash.merge('schema_version' => 2)
       expect { described_class.from_hash(bad) }
         .to raise_error(Woods::MCP::UnsupportedArtifact) do |e|
-          expect(e.details[:found]).to eq(2)
+          expect(e.details).not_to have_key(:found)
           expect(e.details[:supported]).to eq(1)
         end
     end
@@ -221,7 +221,9 @@ RSpec.describe Woods::ResolvedConfig do
       expect { config.assert_compatible!(stored) }
         .to raise_error(Woods::MCP::ConfigMismatch) do |e|
           expect(e.details[:host]).to include('Ollama')
-          expect(e.details[:stored]).to include('OpenAI')
+          expect(e.details[:differs]).to eq(['class'])
+          expect(e.details).not_to have_key(:stored)
+          expect(e.message).not_to include('OpenAI')
         end
     end
 

@@ -4,6 +4,7 @@
 # explicit so +filter_by_type+ works on the whole supported range.
 require 'set'
 
+require_relative 'index_file'
 require_relative 'retrieval/query_classifier'
 require_relative 'retrieval/search_executor'
 require_relative 'retrieval/ranker'
@@ -166,7 +167,9 @@ module Woods
       rescue StoreError
         raise
       rescue StandardError => e
-        raise StoreError.new("#{@name} store call #{name} failed: #{e.class}: #{e.message}", store: @name)
+        raise StoreError.new("#{@name} store call #{name} failed: #{Woods::IndexFile.failure_summary(e)}",
+                             store: @name),
+              cause: Woods::IndexFile.failure_cause(e)
       end
     end
 
@@ -536,7 +539,8 @@ module Woods
       # M8: a failed lookup must not read as "type is ''" — that silently
       # disables exclusion filtering. Raise the shared typed store error.
       raise StoreError,
-            "metadata store lookup failed while resolving a candidate type: #{e.class}: #{e.message}"
+            "metadata store lookup failed while resolving a candidate type: #{Woods::IndexFile.failure_summary(e)}",
+            cause: Woods::IndexFile.failure_cause(e)
     end
 
     def type_from_hash(hash)
@@ -712,7 +716,8 @@ module Woods
       # M8: a failed count must not read as zero — that reports :absent for
       # a type that may exist and short-circuits the within-type fallback.
       raise StoreError,
-            "metadata store count failed for type #{type.inspect}: #{e.class}: #{e.message}"
+            "metadata store count failed for type #{type.inspect}: #{Woods::IndexFile.failure_summary(e)}",
+            cause: Woods::IndexFile.failure_cause(e)
     end
 
     # Chunk-suffix-stripping candidate-type probe against an explicit
@@ -727,7 +732,8 @@ module Woods
       type_from_hash(metadata_store.find(lookup_id)) || ''
     rescue StandardError => e
       raise StoreError,
-            "metadata store lookup failed while resolving a candidate type: #{e.class}: #{e.message}"
+            "metadata store lookup failed while resolving a candidate type: #{Woods::IndexFile.failure_summary(e)}",
+            cause: Woods::IndexFile.failure_cause(e)
     end
 
     # Append a compact markdown summary of +type_rank_context+ to the
@@ -784,9 +790,9 @@ module Woods
       # itself. It is a metadata read like any other; raise the shared typed
       # store error so the MCP boundary can report degraded_index.
       raise StoreError.new(
-        "metadata store failed while building the structural overview: #{e.class}: #{e.message}",
+        "metadata store failed while building the structural overview: #{Woods::IndexFile.failure_summary(e)}",
         store: :metadata
-      )
+      ), cause: Woods::IndexFile.failure_cause(e)
     end
   end
 end

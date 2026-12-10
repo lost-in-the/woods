@@ -9,6 +9,7 @@ require_relative 'input_budget'
 require_relative '../atomic_file'
 require_relative '../storage_identity'
 require_relative '../generation'
+require_relative '../index_file'
 require_relative '../extracted_unit'
 require_relative '../chunking/semantic_chunker'
 require_relative '../util/uuid5'
@@ -550,7 +551,7 @@ module Woods
         # with it. Reconciliation and the presence check both degrade to their
         # pre-#211 behaviour (skip, and trust the checkpoint).
         warn "[woods] could not read existing ids from #{@vector_store.class} " \
-             "(#{e.class}: #{e.message}) — skipping durable-store reconciliation this run."
+             "(#{Woods::IndexFile.failure_summary(e)}) — skipping durable-store reconciliation this run."
         @durable_ids = nil
       end
 
@@ -989,7 +990,7 @@ module Woods
         @vector_store.bulk_load(entries)
         @persisted_ids = index_ids_by_identifier(entries)
       rescue StandardError => e
-        warn "[woods] could not hydrate vectors from the latest dump (#{e.class}: #{e.message}); " \
+        warn "[woods] could not hydrate vectors from the latest dump (#{Woods::IndexFile.failure_summary(e)}); " \
              're-embedding every unit so the dump this run writes is complete.'
         @vector_store.clear! if @vector_store.respond_to?(:clear!)
         @persisted_ids = {}
@@ -1055,10 +1056,13 @@ module Woods
       # non-ASCII identifier from raising EncodingError here in the first place.
       def load_checkpoint
         path = File.join(@output_dir, 'checkpoint.json')
-        return {} unless File.exist?(path)
+        text = IndexFile.read_if_present(File.dirname(path), File.basename(path))
+        return {} unless text
 
-        checkpoint_hashes(JSON.parse(AtomicFile.read(path)))
-      rescue JSON::ParserError, EncodingError
+        checkpoint_hashes(JSON.parse(text))
+      rescue JSON::ParserError, EncodingError, IndexFile::Refused
+        # A checkpoint the index read refuses (a link, a special file) is no
+        # checkpoint, as a corrupt one is: the run re-embeds rather than trust it.
         {}
       end
 
@@ -1246,7 +1250,8 @@ module Woods
         return if @dump_retention_count.nil? || @dump_retention_count <= 0
 
         dumps_root = artifact.dumps_root
-        return unless dumps_root.exist?
+        # A dumps/ link leaving the index is refused before anything below it is removed.
+        return unless IndexFile.contained_directory(artifact.output_dir, 'dumps')
 
         latest = artifact.latest_dump_path&.to_s
         dirs = sorted_dump_dirs(dumps_root)

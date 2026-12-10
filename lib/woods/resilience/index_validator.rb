@@ -102,7 +102,8 @@ module Woods
 
         ValidationReport.new(valid?: errors.empty?, warnings: warnings, errors: errors)
       rescue IOError, SystemCallError, ArgumentError, JSON::ParserError, Woods::PublishedIndex::CorruptPointerError => e
-        errors << "Cannot read published index: #{e.class}: #{e.message}"
+        detail = Woods::IndexFile.failure_detail(e)
+        errors << "Cannot read published index: #{detail == e.class.name ? detail : "#{e.class}: #{detail}"}"
         ValidationReport.new(valid?: false, warnings: warnings, errors: errors)
       end
 
@@ -141,7 +142,7 @@ module Woods
         path = File.join(payload, SourceInputs::Manifest::FILE_NAME)
         return unless File.exist?(path)
 
-        File.open(path, File::RDONLY | File::NONBLOCK) do |file|
+        File.open(path, File::RDONLY | File::NONBLOCK | File::NOFOLLOW) do |file|
           raise SourceInputs::Manifest::Invalid unless file.stat.file?
 
           manifest = SourceInputs::Manifest.parse(file.read(SourceInputs::Manifest::MAX_BYTES + 1))
@@ -156,7 +157,7 @@ module Woods
       end
 
       def read_validation_manifest(path, errors)
-        manifest = JSON.parse(Woods::AtomicFile.read(path))
+        manifest = Woods::IndexFile.parse_json(read_index_text(path), File.basename(path.to_s), expect: Hash)
         unless manifest.is_a?(Hash)
           errors << 'manifest.json: expected an object'
           return
@@ -246,7 +247,7 @@ module Woods
       #   nowhere, keyed by type
       # @param errors [Array<String>]
       def validate_unit_file(file, type, unresolvable, errors)
-        data = JSON.parse(Woods::AtomicFile.read(file))
+        data = JSON.parse(read_index_text(file))
         unless data.is_a?(Hash)
           errors << "#{file}: expected a unit object"
           return
@@ -258,7 +259,7 @@ module Woods
 
         unresolvable[type] << [data['identifier'] || File.basename(file), outside_app_root?(file_path)]
       rescue JSON::ParserError => e
-        errors << "#{file}: invalid JSON - #{e.message}"
+        errors << "#{Pathname.new(file).relative_path_from(Pathname.new(payload_dir))}: invalid JSON (#{e.class})"
       end
 
       # True when the check is off (no +app_root+), the unit has no path, or
@@ -287,7 +288,7 @@ module Woods
           return
         end
 
-        graph = JSON.parse(Woods::AtomicFile.read(graph_path))
+        graph = Woods::IndexFile.parse_json(read_index_text(graph_path), 'dependency_graph.json', expect: Hash)
         errors.concat(GraphInvariantValidator.new(graph: graph, index_entries: @graph_index_entries).validate)
       rescue JSON::ParserError
         errors << 'dependency_graph.json: invalid JSON'
@@ -295,6 +296,16 @@ module Woods
 
       def payload_dir
         @validation_payload || Woods::Generation.new(output_dir: @index_dir).payload_dir.to_s
+      end
+
+      # An artifact below the payload, read through {Woods::IndexFile}: a
+      # link or special file there fails validation as an unreadable index.
+      #
+      # @param path [String] a path built under {#payload_dir}
+      # @return [String]
+      def read_index_text(path)
+        root = payload_dir
+        Woods::IndexFile.read(root, Pathname.new(path).relative_path_from(Pathname.new(root)).to_s)
       end
 
       private
@@ -424,9 +435,9 @@ module Woods
       # @param errors [Array<String>] accumulated errors
       # @return [Object, nil] parsed JSON, or nil when it does not parse
       def parse_artifact(path, label, errors)
-        JSON.parse(Woods::AtomicFile.read(path))
+        Woods::IndexFile.parse_json(read_index_text(path), label)
       rescue JSON::ParserError => e
-        errors << "#{label}: invalid JSON - #{e.message}"
+        errors << "#{label}: invalid JSON (#{e.class})"
         nil
       end
 
@@ -494,7 +505,7 @@ module Woods
       # @param identifier [String] The unit identifier (for error messages)
       # @param errors [Array<String>] Accumulated errors
       def validate_content_hash(unit_file, identifier, errors)
-        data = JSON.parse(Woods::AtomicFile.read(unit_file))
+        data = Woods::IndexFile.parse_json(read_index_text(unit_file), File.basename(unit_file.to_s), expect: Hash)
         unless data.is_a?(Hash)
           errors << "#{unit_file}: expected a unit object"
           return

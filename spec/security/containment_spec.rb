@@ -76,8 +76,8 @@ RSpec.describe 'Index and source containment' do
         File.symlink(File.join(outside, 'graph.json'), @root.join('dependency_graph.json'))
 
         reader = Woods::MCP::IndexReader.new(@root)
-        expect { reader.summary }.to raise_error(IOError, /symlink index artifact/)
-        expect { reader.raw_graph_data }.to raise_error(IOError, /symlink index artifact/)
+        expect { reader.summary }.to raise_error(Woods::IndexFile::Refused)
+        expect { reader.raw_graph_data }.to raise_error(Woods::IndexFile::Refused)
       end
     end
 
@@ -105,9 +105,7 @@ RSpec.describe 'Index and source containment' do
         File.write(secret, JSON.generate(entry_point: 'PostsController#create', steps: []))
         File.symlink(secret, flows_dir.join(Woods::FilenameUtils.flow_filename('PostsController', 'create')))
 
-        expect do
-          Woods::MCP::Server.send(:load_precomputed_flow, @root.to_s, 'PostsController#create')
-        end.to raise_error(IOError, /symlink index artifact/)
+        expect(Woods::MCP::Server.send(:load_precomputed_flow, @root.to_s, 'PostsController#create')).to be_nil
       end
     end
 
@@ -122,7 +120,7 @@ RSpec.describe 'Index and source containment' do
       payload_dir.join('manifest.json').delete
       File.mkfifo(payload_dir.join('manifest.json').to_s)
 
-      expect { reader.with_pinned_generation { reader.manifest } }.to raise_error(IOError, /non-regular/)
+      expect { reader.with_pinned_generation { reader.manifest } }.to raise_error(Woods::IndexFile::Refused)
     end
   end
 
@@ -171,7 +169,7 @@ RSpec.describe 'Index and source containment' do
         extractor.instance_variable_set(:@payload_store, Woods::PayloadStore.new(output_dir: tmp_dir))
         rel = Pathname.new(outside_payload).relative_path_from(Pathname.new(tmp_dir)).to_s
         marker = Woods::Generation::Marker.new(number: 1, token: 't', updated_at: nil, payload: rel)
-        extractor.send(:seed_payload, marker)
+        expect { extractor.send(:seed_payload, marker) }.to raise_error(Woods::IndexFile::Refused)
         expect(File.exist?(stage.join('leak.json'))).to be(false)
 
         outside_yml = File.join(other, 'escape.yml')

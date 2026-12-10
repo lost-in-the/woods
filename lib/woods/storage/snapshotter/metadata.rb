@@ -6,6 +6,7 @@ require 'time'
 require 'msgpack'
 require 'woods/version'
 require 'woods/atomic_file'
+require 'woods/index_file'
 require 'woods/storage/metadata_store'
 require 'woods/mcp/errors'
 
@@ -80,10 +81,11 @@ module Woods
         #   exceeds {MAX_SUPPORTED_SCHEMA_VERSION}
         def self.load_dump_dir(dump_dir, resolved_config: nil, required: false) # rubocop:disable Lint/UnusedMethodArgument
           dump_path = dump_dir.nil? ? nil : Pathname.new(dump_dir.to_s).join(FILENAME)
-          return missing_dump_store(required, dump_path) unless dump_path&.exist?
+          return missing_dump_store(required, dump_path) unless dump_path && IndexFile.present?(dump_dir, FILENAME)
 
           store = MetadataStore::InMemory.new
-          File.open(dump_path.to_s, 'rb') do |io|
+          IndexFile.open(dump_dir, FILENAME) do |io|
+            io.binmode
             unpacker = MessagePack::Unpacker.new(io)
             header = unpacker.read
             validate_header!(header, dump_path)
@@ -159,9 +161,8 @@ module Woods
           def validate_header!(header, path)
             unless header.is_a?(Hash) && header['magic'] == MAGIC
               raise Woods::MCP::UnsupportedArtifact,
-                    "metadata.msgpack at #{path} has invalid magic " \
-                    "(got #{header.is_a?(Hash) ? header['magic'].inspect : 'non-hash'}; " \
-                    "expected #{MAGIC.inspect}). The file may be corrupt or from an incompatible tool."
+                    "metadata.msgpack at #{path} has invalid magic (expected #{MAGIC.inspect}). " \
+                    'The file may be corrupt or from an incompatible tool.'
             end
 
             validate_header_types!(header, path)
@@ -189,7 +190,7 @@ module Woods
               value = header[field]
               next if value.is_a?(Integer) && !value.negative?
 
-              raise_corrupt(path, "header #{field} is #{value.inspect}, expected a non-negative integer")
+              raise_corrupt(path, "header #{field} is not a non-negative integer")
             end
           end
 

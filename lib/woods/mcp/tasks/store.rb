@@ -7,6 +7,7 @@ require 'time'
 require 'fileutils'
 require 'open3'
 require_relative '../../atomic_file'
+require_relative '../../index_file'
 
 module Woods
   module MCP
@@ -178,9 +179,13 @@ module Woods
 
         def read(id)
           path = path_for(id)
-          return nil unless path && File.exist?(path)
+          return nil unless path
 
-          data = JSON.parse(Woods::AtomicFile.read(path))
+          # Relative to the index directory, so a symlinked tasks/ is refused too.
+          text = Woods::IndexFile.read_if_present(File.dirname(@dir), File.join(DIRNAME, File.basename(path)))
+          return nil unless text
+
+          data = JSON.parse(text)
           raise CorruptRecordError, "Invalid task record #{id}: schema mismatch" unless valid_record?(data, id)
 
           Task.new(
@@ -191,14 +196,14 @@ module Woods
             error: data['error'], pid: data['pid'],
             producer_identity: data['producer_identity'], input_requests: data['input_requests']
           )
-        rescue JSON::ParserError, SystemCallError, TypeError => e
-          raise CorruptRecordError, "Invalid task record #{id}: #{e.class}"
+        rescue JSON::ParserError, SystemCallError, TypeError, Woods::IndexFile::Refused => e
+          raise CorruptRecordError, "Invalid task record #{id}: #{e.class}", cause: Woods::IndexFile.failure_cause(e)
         end
 
         # Persisted shape is the struct's own fields, not {Task#to_h} — that is
         # the wire shape, which drops `pid` and `tool` and renames the rest.
         def write(task)
-          FileUtils.mkdir_p(@dir)
+          Woods::IndexFile.writable_directory(File.dirname(@dir), DIRNAME)
           Woods::AtomicFile.write(path_for(task.id), JSON.pretty_generate(task.to_h_record))
         end
 
@@ -286,8 +291,8 @@ module Woods
           path = path_for(id)
           return nil unless path
 
-          FileUtils.mkdir_p(@dir)
-          File.open("#{path}.lock", File::RDWR | File::CREAT, 0o600) do |file|
+          Woods::IndexFile.writable_directory(File.dirname(@dir), DIRNAME)
+          Woods::IndexFile.open_file("#{path}.lock", File::RDWR | File::CREAT, 0o600) do |file|
             file.flock(File::LOCK_EX)
             yield
           end
@@ -470,6 +475,9 @@ module Woods
         def sweep_expired!
           return unless Dir.exist?(@dir)
 
+          # A tasks/ link is refused before anything below it is listed or deleted.
+          Woods::IndexFile.writable_directory(File.dirname(@dir), DIRNAME, create: false)
+
           Dir.glob(File.join(@dir, '*.json')).each do |path|
             id = File.basename(path, '.json')
             task = read(id)
@@ -508,7 +516,7 @@ module Woods
         # @param path [String] the corrupt record's file path
         # @return [Boolean]
         def corrupt_record_expired?(path)
-          Time.now.utc - File.mtime(path).utc > (DEFAULT_TTL_MS / 1000.0)
+          Time.now.utc - File.lstat(path).mtime.utc > (DEFAULT_TTL_MS / 1000.0)
         rescue SystemCallError
           false
         end

@@ -2,6 +2,7 @@
 
 require 'pathname'
 require 'fileutils'
+require_relative 'index_file'
 
 module Woods
   # Writer-side owner of the per-generation payload directories.
@@ -68,7 +69,11 @@ module Woods
     #
     # @param number [Integer] generation number this payload will be published as
     # @return [Pathname]
+    # @raise [IndexFile::Refused] when +payloads/+ is a link leaving the
+    #   output directory or not a directory ({IndexFile.writable_directory}),
+    #   checked before anything is removed
     def create(number)
+      IndexFile.writable_directory(@root, DIRNAME, contained: true)
       dir = path_for(number)
       FileUtils.rm_rf(dir.to_s)
       FileUtils.mkdir_p(dir.to_s)
@@ -90,12 +95,18 @@ module Woods
     #
     # A missing source is a no-op — the first payload has nothing to clone.
     #
+    # +source+ must be a directory inside the output directory: a real one,
+    # or a link that resolves inside it ({IndexFile.contained_directory}).
+    # Anything else is refused, never cloned; every entry below it is then
+    # judged ({#replicate}).
+    #
     # @param source [Pathname, String] the previous generation's payload
     # @param target [Pathname, String] a directory returned by {#create}
     # @return [void]
+    # @raise [IndexFile::Refused] when +source+ resolves outside the output directory or is not a directory
     def clone(source, target)
       from = File.expand_path(source.to_s)
-      return unless File.directory?(from)
+      return unless IndexFile.contained_directory(@root, seed_relative(from, strict: true))
 
       to = target.to_s
       FileUtils.mkdir_p(to)
@@ -146,7 +157,9 @@ module Woods
     #
     # @return [Array<Integer>] the generation numbers removed
     def prune(keep:, protect:)
-      return [] unless root.directory?
+      # A payloads/ link leaving the output directory is refused before any
+      # generation directory under it is listed or removed.
+      return [] unless IndexFile.contained_directory(@root, DIRNAME)
 
       eligible, superseded = generation_dirs.partition { |number, _| number <= protect }
       retained = eligible.map(&:first).sort.last(keep)
@@ -167,16 +180,34 @@ module Woods
     # overlay/bind-mount setups), degrading every run to a flat publish and
     # never once giving the fallback a chance to run.
     #
+    # The source must be a regular file: a symbolic link or a special file is
+    # refused before anything is linked or copied.
+    #
     # @param source [Pathname, String] file to link or copy
     # @param destination [Pathname, String] where it should land
+    # @param stat [File::Stat, nil] the source's +lstat+, when the caller has it
     # @return [void]
-    def link_or_copy(source, destination)
+    # @raise [IndexFile::Refused] when the source is not a regular file,
+    #   naming its path relative to the output directory
+    def link_or_copy(source, destination, stat: nil)
+      stat ||= File.lstat(source.to_s)
+      raise IndexFile::Refused.new(:symlink, seed_relative(source)) if stat.symlink?
+      raise IndexFile::Refused.new(:non_regular, seed_relative(source)) unless stat.file?
+
       File.link(source.to_s, destination.to_s)
     rescue Errno::EXDEV, Errno::EPERM, Errno::EMLINK, NotImplementedError
       FileUtils.cp(source.to_s, destination.to_s)
     end
 
     private
+
+    # @param strict [Boolean] keep a path that leaves the output directory as
+    #   it is (`../...`), for {IndexFile} to refuse, rather than shorten it
+    # @return [String] +path+ relative to the output directory
+    def seed_relative(path, strict: false)
+      relative = Pathname.new(File.expand_path(path.to_s)).relative_path_from(@root.expand_path).to_s
+      !strict && relative.start_with?('..') ? File.basename(path.to_s) : relative
+    end
 
     # @param pairs [Array<Array(Integer, Pathname)>]
     # @return [Array<Integer>] the generation numbers removed
@@ -189,12 +220,15 @@ module Woods
       manifest = dir.join('manifest.json')
       return remove_unlocked_generation(number, dir) unless manifest.file?
 
-      File.open(manifest.to_s, File::RDONLY) do |file|
-        return nil unless file.flock(File::LOCK_EX | File::LOCK_NB)
+      lock = IndexFile.open_file(dir.join('manifest.json'), File::RDONLY)
+      begin
+        return nil unless lock.flock(File::LOCK_EX | File::LOCK_NB)
 
         remove_unlocked_generation(number, dir)
+      ensure
+        lock.close
       end
-    rescue Errno::ENOENT
+    rescue Errno::ENOENT, IndexFile::Refused
       # An incomplete/orphaned payload has no readable contract a reader can
       # pin. Retention still owns and may remove that directory.
       remove_unlocked_generation(number, dir)
@@ -217,8 +251,10 @@ module Woods
     # Classify once: Find.find followed by File.directory? queried metadata
     # twice per file, costly on FUSE/virtiofs mounts. Parents are created before
     # their children, so regular files need no extra parent-directory checks.
-    # Preserve the old walk's symlink behavior: a directory symlink becomes an
-    # empty directory, never a traversal into another tree or generation.
+    # A symbolic link (to a file or a directory) or any entry that is neither
+    # a directory nor a regular file is refused, never copied, linked or
+    # descended into: the copy fallback, and a link(2) that follows links,
+    # would turn it into a regular file holding what it points at.
     #
     # @param entry [String] source entry
     # @param destination [String] where it belongs in the target
@@ -226,11 +262,11 @@ module Woods
     # @return [void]
     def replicate(entry, destination, pending)
       stat = File.lstat(entry)
-      if stat.directory? || (stat.symlink? && File.directory?(entry))
+      if stat.directory?
         FileUtils.mkdir_p(destination)
-        pending << [entry, destination] if stat.directory?
+        pending << [entry, destination]
       else
-        link_or_copy(entry, destination)
+        link_or_copy(entry, destination, stat: stat)
       end
     end
   end

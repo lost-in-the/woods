@@ -10,6 +10,7 @@ require 'set'
 require 'uri'
 require_relative '../atomic_file'
 require_relative '../generation'
+require_relative '../index_file'
 require_relative '../tasks'
 require_relative '../watch/status'
 require_relative '../watch/supervision_status'
@@ -97,6 +98,9 @@ module Woods
                   bootstrap_state: nil, response_format: nil, warmup: true, retriever_reloader: nil)
           reader = IndexReader.new(index_dir)
           retriever.bind_reader(reader) if retriever.respond_to?(:bind_reader)
+          # A feedback log below the served index is an index file even when
+          # the configured output directory is elsewhere.
+          feedback_store.add_index_dir(index_dir) if feedback_store.respond_to?(:add_index_dir)
           reader.warmup! if warmup
           config = Woods.configuration
           format = response_format || (config.respond_to?(:context_format) ? config.context_format : nil) || :markdown
@@ -368,16 +372,18 @@ module Woods
           # indexes persisted the extraction machine's absolute paths (e.g.
           # container-side "/app/tmp/woods/flows/X_y.json"), which need not
           # resolve on the reading host at all.
-          path = File.join(index_dir, 'flows', filename)
-
-          # AtomicFile.read_contained enforces root containment and tags UTF-8
-          # regardless of LANG=C for non-ASCII flow hints.
-          Woods::FlowDocument.from_h(JSON.parse(Woods::AtomicFile.read_contained(path, root: index_dir)))
-        rescue JSON::ParserError, Errno::ENOENT, EncodingError
-          # EncodingError included so ANY unreadable precomputed flow (torn,
-          # corrupt, mis-encoded bytes) degrades to query-time reassembly as
-          # documented, instead of escaping to trace_flow's generic handler
-          # as an internal_error.
+          # IndexFile reads as UTF-8 whatever the locale: flow documents carry
+          # free-text (args_hint / condition strings) that can be non-ASCII,
+          # and a bare read under LANG=C tags the result US-ASCII so the first
+          # JSON.parse raises Encoding::InvalidByteSequenceError.
+          text = Woods::IndexFile.read_if_present(index_dir, File.join('flows', filename))
+          text && Woods::FlowDocument.from_h(Woods::IndexFile.parse_json(text, File.join('flows', filename), expect: Hash))
+        rescue JSON::ParserError, Errno::ENOENT, EncodingError, Woods::IndexFile::Refused
+          # ANY unreadable precomputed flow (torn, corrupt, mis-encoded bytes,
+          # or a symlink or non-regular file the index read refuses) degrades
+          # to query-time reassembly over guarded unit reads, as documented,
+          # instead of escaping to trace_flow's generic handler as an
+          # internal_error.
           nil
         end
 
@@ -884,7 +890,7 @@ module Woods
                 # it maps to the same reload-phase degraded shape with best-
                 # effort fields.
                 generation = reader.loaded_generation || 0
-                reason = "#{e.class}: #{e.message}"
+                reason = Woods::IndexFile.failure_summary(e)
                 bootstrap_state&.record_reload_failure(generation: generation,
                                                        stores: %w[vector metadata graph], reason: reason)
                 next respond_err.call(
@@ -1010,7 +1016,7 @@ module Woods
               failures = bootstrap_state.hydration_failures
               next degraded_response.call(
                 respond_err,
-                reason: failures.values.map { |e| "#{e.class}: #{e.message}" }.join('; '),
+                reason: failures.values.map { |e| Woods::IndexFile.reported_failure(e) }.join('; '),
                 stores: failures.keys.map(&:to_s),
                 phase: 'boot'
               )
@@ -1199,7 +1205,7 @@ module Woods
             end
 
             respond_err.call(
-              "trace_flow failed: #{e.message}",
+              "trace_flow failed: #{Woods::IndexFile.failure_detail(e)}",
               code: :internal_error,
               data: { entry_point: entry_point, exception: e.class.name }
             )
@@ -1246,7 +1252,7 @@ module Woods
                                         identifier: e.identifier, types: e.types)
           rescue StandardError => e
             respond_err.call(
-              "Session trace failed: #{e.message}",
+              "Session trace failed: #{Woods::IndexFile.failure_detail(e)}",
               code: :internal_error,
               tool: 'session_trace',
               session_id: session_id
@@ -1349,7 +1355,8 @@ module Woods
           Woods::Coordination::PipelineLock.new(
             lock_dir: output_dir.to_s,
             name: Woods::Watch::Daemon::LOCK_NAME,
-            stale_timeout: Woods::Watch::Daemon::LOCK_STALE_TIMEOUT
+            stale_timeout: Woods::Watch::Daemon::LOCK_STALE_TIMEOUT,
+            index_root: true
           )
         end
 
@@ -1367,6 +1374,13 @@ module Woods
           end
           acquired
         end
+
+        # A guard whose state directory is a link (or not a directory) can be
+        # neither read nor repaired: Woods never writes through it.
+        COOLDOWN_STATE_DIR_REFUSED = 'Pipeline cooldown state directory is a link or not a directory, so Woods ' \
+                                     'will not read or write it. Give the pipeline guard a real directory as its ' \
+                                     'state_dir, or replace the link with the directory it points to.'
+        private_constant :COOLDOWN_STATE_DIR_REFUSED
 
         # Build the cooldown-gate error for pipeline_extract/pipeline_embed,
         # or nil when the operation may proceed.
@@ -1388,6 +1402,8 @@ module Woods
           return nil if guard.allow?(operation)
 
           case guard.state_status
+          when :state_dir_refused
+            error_response(COOLDOWN_STATE_DIR_REFUSED, code: :cooldown_state_dir_refused, tool: tool)
           when :corrupt
             # `pipeline_repair`'s `reset_cooldowns` action deletes state by
             # key and cannot act on content it cannot parse, so it will not
@@ -1608,11 +1624,11 @@ module Woods
               # silently while the task record sits at "working" until pid-death
               # (see the "rescue ScriptError anywhere a reload can happen" rule).
               logger = defined?(Rails) ? Rails.logger : Logger.new($stderr)
-              logger.error("[Woods] Pipeline #{kind} failed: #{e.message}")
+              logger.error("[Woods] Pipeline #{kind} failed: #{Woods::IndexFile.reported_failure(e)}")
               # Recording the failure is the half that was missing: previously the
               # error reached a log the agent cannot read, and the tool had
               # already reported success.
-              task_store&.fail!(task.id, message: "#{e.class}: #{e.message}") if task
+              task_store&.fail!(task.id, message: Woods::IndexFile.failure_summary(e)) if task
             ensure
               lock&.release
               Woods::MCP::Server.send(:pipeline_finish, kind)
@@ -1790,6 +1806,9 @@ module Woods
                   config_key: 'operator.pipeline_guard',
                   tool: 'pipeline_repair'
                 )
+              elsif guard.state_status == :state_dir_refused
+                respond_err.call(COOLDOWN_STATE_DIR_REFUSED, code: :cooldown_state_dir_refused,
+                                                             tool: 'pipeline_repair', action: action, repaired: false)
               elsif guard.reset!(:all)
                 respond.call(JSON.pretty_generate({ repaired: true, action: action, outcome: 'reset' }))
               else
@@ -2060,7 +2079,7 @@ module Woods
                                               }))
           rescue StandardError => e
             respond_err.call(
-              "Notion sync failed: #{e.message}",
+              "Notion sync failed: #{Woods::IndexFile.failure_detail(e)}",
               code: :api_error,
               tool: 'notion_sync'
             )
@@ -2358,8 +2377,11 @@ module Woods
 
           path = File.join(index_dir.to_s, Woods::Watch::Status::FILENAME)
 
-          # AtomicFile.read_contained enforces root containment and UTF-8.
-          record = JSON.parse(Woods::AtomicFile.read_contained(path, root: index_dir))
+          # IndexFile reads UTF-8 whatever the locale: the daemon's reasons
+          # contain em dashes, and a US-ASCII default external encoding turns a
+          # plain File.read of them into an Encoding::InvalidByteSequenceError.
+          # A refused file (a symlink, a special file) reads as absent.
+          record = Woods::IndexFile.parse_json(Woods::IndexFile.read(index_dir, Woods::Watch::Status::FILENAME), Woods::Watch::Status::FILENAME, expect: Hash)
           # `state` is whatever the daemon last wrote, and a `kill -9`'d daemon
           # leaves `running` behind forever. `alive?` adds the two checks that
           # catch that — a recent record and, for local hosts, a live pid — so the
@@ -2490,7 +2512,8 @@ module Woods
           rescue ::MCP::Server::ResourceNotFoundError
             raise
           rescue JSON::ParserError, SystemCallError, IOError, TypeError => e
-            raise corrupt_resource_error(uri, params, e)
+            raise corrupt_resource_error(uri, params, Woods::IndexFile.failure_cause(e)),
+                  cause: Woods::IndexFile.failure_cause(e)
           end
         end
 

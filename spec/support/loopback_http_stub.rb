@@ -138,6 +138,10 @@ class LoopbackHttpStub
       headers[key.downcase] = value.strip
     end
     verb, path = line.split(' ', 3)
-    [verb, path, socket.read(headers.fetch('content-length', '0').to_i).to_s]
+    length = headers.fetch('content-length', '0').to_i
+    body = length.positive? ? socket.read(length) : ''
+    return nil if length.positive? && (body.nil? || body.bytesize < length)
+
+    [verb, path, body]
   end
 end

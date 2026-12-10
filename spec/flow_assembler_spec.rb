@@ -698,9 +698,9 @@ RSpec.describe Woods::FlowAssembler do
       allow(graph).to receive(:node_exists?).with('SharedService').and_return(true)
 
       reads = Hash.new(0)
-      allow(Woods::AtomicFile).to receive(:read_contained).and_wrap_original do |original, path, **kwargs|
-        reads[File.basename(path.to_s)] += 1
-        original.call(path, **kwargs)
+      allow(File).to receive(:open).and_wrap_original do |original, path, *args, **kwargs, &block|
+        reads[File.basename(path.to_s)] += 1 if path.to_s.start_with?(extracted_dir)
+        original.call(path, *args, **kwargs, &block)
       end
 
       %w[AController#index AController#show BController#index BController#show].each do |entry|
@@ -746,9 +746,9 @@ RSpec.describe Woods::FlowAssembler do
       stub_graph_defaults
 
       reads = Hash.new(0)
-      allow(Woods::AtomicFile).to receive(:read_contained).and_wrap_original do |original, path, **kwargs|
-        reads[File.basename(path.to_s)] += 1
-        original.call(path, **kwargs)
+      allow(File).to receive(:open).and_wrap_original do |original, path, *args, **kwargs, &block|
+        reads[File.basename(path.to_s)] += 1 if path.to_s.start_with?(extracted_dir)
+        original.call(path, *args, **kwargs, &block)
       end
 
       flow = assembler.assemble('PostsController#create')

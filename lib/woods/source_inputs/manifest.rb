@@ -22,7 +22,7 @@ module Woods
 
         new(JSON.parse(bytes))
       rescue JSON::ParserError
-        raise Invalid, 'invalid_source_manifest'
+        raise Invalid, 'invalid_source_manifest', cause: nil
       end
 
       def initialize(data)

@@ -35,22 +35,20 @@ end
 # directory holds no index. woods-mcp re-checks this properly through
 # Bootstrapper regardless; this is just an early, friendlier exit.
 def manifest_present?(index_dir)
-  return true if File.file?(File.join(index_dir, 'manifest.json'))
-
-  generation_path = File.join(index_dir, 'generation.json')
-  return false unless File.file?(generation_path)
-
   require 'json'
-  require_relative '../lib/woods/atomic_file'
-  payload_name = JSON.parse(Woods::AtomicFile.read(generation_path))['payload']
+  require_relative '../lib/woods/index_file'
+  # Index files are judged as every Woods read judges them (Woods::IndexFile):
+  # a link or a special file is not a published index.
+  return true if Woods::IndexFile.regular_file?(index_dir, 'manifest.json')
+  return false unless Woods::IndexFile.regular_file?(index_dir, 'generation.json')
+
+  marker = Woods::IndexFile.read(index_dir, 'generation.json')
+  payload_name = Woods::IndexFile.parse_json(marker, 'generation.json', expect: Hash)['payload']
   return false unless payload_name.is_a?(String) && !payload_name.empty?
 
-  root = File.realpath(index_dir)
-  candidate = File.realpath(payload_name, root)
-  return false unless candidate.start_with?("#{root}#{File::SEPARATOR}")
-
-  File.file?(File.join(candidate, 'manifest.json'))
-rescue JSON::ParserError, SystemCallError, TypeError, NoMethodError
+  payload = Woods::IndexFile.contained_directory(index_dir, payload_name)
+  payload ? Woods::IndexFile.regular_file?(payload, 'manifest.json') : false
+rescue JSON::ParserError, SystemCallError, TypeError, NoMethodError, IOError
   false
 end
 

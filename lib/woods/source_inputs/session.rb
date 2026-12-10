@@ -168,7 +168,8 @@ module Woods
       def read_baseline(path)
         return nil if path.nil? || !File.file?(path)
 
-        File.open(path, File::RDONLY | File::NONBLOCK) do |file|
+        File.open(path, File::RDONLY | File::NONBLOCK | File::NOFOLLOW) do |file|
+          raise Manifest::Invalid, 'invalid_source_baseline' unless file.stat.file?
           raise Manifest::Invalid, 'source_manifest_too_large' if file.stat.size > Manifest::MAX_BYTES
 
           Manifest.parse(file.read(Manifest::MAX_BYTES + 1))

@@ -3,6 +3,7 @@
 require 'json'
 require 'fileutils'
 require 'time'
+require_relative '../index_file'
 
 module Woods
   module Feedback
@@ -19,8 +20,23 @@ module Woods
     #
     class Store
       # @param path [String] Path to the JSONL file
-      def initialize(path:)
+      # @param index_dir [String, Pathname, nil] an index directory to judge
+      #   +path+ against, as well as the configured output directory
+      def initialize(path:, index_dir: nil)
         @path = path
+        @index_dirs = [index_dir&.to_s].compact
+      end
+
+      # Judge the log against +index_dir+ as well: a server hands over the
+      # index it serves ({Woods::MCP::Server.build}). A +path+ below any index
+      # directory, or the configured output directory as it is when the file
+      # is opened, is read and appended as an index file ({IndexFile}); one
+      # anywhere else, a link or a device included, as given.
+      #
+      # @param index_dir [String, Pathname]
+      # @return [void]
+      def add_index_dir(index_dir)
+        @index_dirs |= [index_dir.to_s]
       end
 
       # Record a retrieval quality rating.
@@ -66,7 +82,8 @@ module Woods
       # @param limit [Integer, nil] Maximum number of entries to return. Returns all if nil.
       # @return [Array<Hash>]
       def all_entries(limit: nil)
-        return [] unless File.exist?(@path)
+        lines = entry_lines
+        return [] unless lines
 
         entries = []
         # Explicit UTF-8: `record_*` appends raw UTF-8 bytes, so a bare read
@@ -74,8 +91,8 @@ module Woods
         # the first non-ASCII entry would raise under LANG=C — permanently,
         # since the poison line stays in the file (INF-3). Same contract as
         # AtomicFile.read.
-        File.foreach(@path, encoding: Encoding::UTF_8) do |line|
-          entry = JSON.parse(line.strip)
+        lines.each do |line|
+          entry = IndexFile.parse_json(line.strip, File.basename(@path.to_s), expect: Hash)
           entries << entry
           break if limit && entries.size >= limit
         rescue JSON::ParserError
@@ -115,10 +132,26 @@ module Woods
       # @param entry [Hash]
       # @return [void]
       def append(entry)
-        FileUtils.mkdir_p(File.dirname(@path))
-        File.open(@path, 'a') do |f|
+        index_dirs = judged_index_dirs
+        FileUtils.mkdir_p(File.dirname(@path)) unless IndexFile.host_index_path(index_dirs, @path)
+        IndexFile.open_host_file(index_dirs, @path, File::WRONLY | File::APPEND | File::CREAT) do |f|
           f.puts(JSON.generate(entry))
         end
+      end
+
+      # @return [Enumerable<String>, nil] the file's lines, nil when it is absent
+      # @raise [IndexFile::Refused] below the index, for a link or a file that is not regular
+      def entry_lines
+        if (inside = IndexFile.host_index_path(judged_index_dirs, @path))
+          IndexFile.read_if_present(*inside)&.each_line
+        elsif File.exist?(@path)
+          File.foreach(@path, encoding: Encoding::UTF_8)
+        end
+      end
+
+      # @return [Array<String>]
+      def judged_index_dirs
+        @index_dirs + [IndexFile.configured_index_dir].compact
       end
     end
   end

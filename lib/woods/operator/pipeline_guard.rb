@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require_relative '../index_file'
 require 'fileutils'
 require 'time'
 
@@ -12,7 +13,7 @@ module Woods
     # to prevent accidental repeated extraction or embedding.
     #
     # @example
-    #   guard = PipelineGuard.new(state_dir: '/tmp', cooldown: 300)
+    #   guard = PipelineGuard.new(state_dir: 'tmp/woods', cooldown: 300)
     #   if guard.allow?(:extraction)
     #     run_extraction
     #     guard.record!(:extraction)
@@ -21,12 +22,14 @@ module Woods
     class PipelineGuard
       SUPPORTED_OPERATIONS = %w[extraction embedding].freeze
 
-      # @param state_dir [String] Directory for persisting state
+      # @param state_dir [String] Directory for persisting state: a real
+      #   directory, never a link, created when it is missing
       # @param cooldown [Integer] Minimum seconds between runs
       def initialize(state_dir:, cooldown: 300)
-        @state_dir = state_dir
+        # Resolved once: a later chdir must not move the state.
+        @state_dir = File.expand_path(state_dir.to_s)
         @cooldown = cooldown
-        @state_path = File.join(state_dir, 'pipeline_guard.json')
+        @state_path = File.join(@state_dir, 'pipeline_guard.json')
       end
 
       # Check if an operation is allowed (cooldown elapsed).
@@ -42,7 +45,7 @@ module Woods
       # @return [Boolean]
       def allow?(operation)
         case state_status
-        when :corrupt, :permission_denied
+        when :corrupt, :permission_denied, :state_dir_refused
           false
         else
           last = last_run(operation)
@@ -57,18 +60,12 @@ module Woods
       # public callers (the MCP pipeline tools) need to tell a fresh install
       # apart from a state file that needs operator attention.
       #
-      # @return [Symbol] `:ok`, `:missing`, `:corrupt`, or `:permission_denied`
+      # A state directory that is a link or not a directory is `:state_dir_refused`:
+      # Woods never reads or writes through it, so no repair of the file helps.
+      #
+      # @return [Symbol] `:ok`, `:missing`, `:corrupt`, `:permission_denied` or `:state_dir_refused`
       def state_status
-        return :missing unless File.exist?(@state_path)
-
-        parsed = JSON.parse(File.read(@state_path))
-        parsed.is_a?(Hash) ? :ok : :corrupt
-      rescue Errno::EACCES
-        :permission_denied
-      rescue JSON::ParserError
-        :corrupt
-      rescue Errno::ENOENT
-        :missing
+        state_directory_status || state_file_status
       end
 
       # Record that an operation has just run.
@@ -124,9 +121,48 @@ module Woods
 
       private
 
+      # The state file's path, once +state_dir+ itself is judged: like a
+      # session store's directory, it must be a real directory, so the state
+      # is never read or written through a link to another directory.
+      #
+      # @param create [Boolean] create +state_dir+ when it is missing
+      # @return [String]
+      # @raise [IndexFile::Refused] when +state_dir+ is a link or not a directory
+      def state_file(create: false)
+        IndexFile.writable_directory(File.dirname(@state_dir), File.basename(@state_dir), create: create)
+        @state_path
+      end
+
+      # @return [Symbol, nil] :state_dir_refused for a linked or non-directory state
+      #   directory, :permission_denied when it cannot be examined, nil when usable
+      def state_directory_status
+        state_file
+        nil
+      rescue IndexFile::Refused => e
+        %i[symlink non_directory].include?(e.reason) ? :state_dir_refused : :permission_denied
+      end
+
+      # @return [Symbol] `:ok`, `:missing`, `:corrupt` or `:permission_denied`
+      def state_file_status
+        text = IndexFile.read_file_if_present(@state_path)
+        return :missing unless text
+
+        parsed = JSON.parse(text)
+        parsed.is_a?(Hash) ? :ok : :corrupt
+      rescue Errno::EACCES
+        :permission_denied
+      rescue IndexFile::Refused => e
+        # A link at the state file's name is never followed: it needs an operator, as a corrupt file does.
+        # A file this process may not read is a permissions problem, not corrupt state.
+        e.reason == :unreadable && !File.readable?(@state_path) ? :permission_denied : :corrupt
+      rescue JSON::ParserError
+        :corrupt
+      rescue Errno::ENOENT
+        :missing
+      end
+
       def with_locked_state
-        FileUtils.mkdir_p(@state_dir)
-        File.open(@state_path, File::RDWR | File::CREAT) do |file|
+        IndexFile.open_file(state_file(create: true), File::RDWR | File::CREAT) do |file|
           file.flock(File::LOCK_EX)
           state = parse_state(file.read)
           changed = yield(state)
@@ -147,17 +183,19 @@ module Woods
       end
 
       def requested_state_present?(operations, repair_corrupt:)
-        File.open(@state_path, File::RDONLY) do |file|
+        IndexFile.open_file(state_file, File::RDONLY) do |file|
           file.flock(File::LOCK_SH)
           state = parse_state(file.read, fallback: nil)
           state ? operations.any? { |key| state.key?(key) } : repair_corrupt
         end
       rescue Errno::ENOENT
         false
+      rescue IndexFile::Refused
+        repair_corrupt
       end
 
       def with_existing_locked_state(repair_corrupt:)
-        File.open(@state_path, File::RDWR) do |file|
+        IndexFile.open_file(state_file, File::RDWR) do |file|
           file.flock(File::LOCK_EX)
           parsed = parse_state(file.read, fallback: nil)
           state = parsed || {}
@@ -183,10 +221,9 @@ module Woods
 
       # @return [Hash]
       def read_state
-        return {} unless File.exist?(@state_path)
-
-        parse_state(File.read(@state_path))
-      rescue Errno::ENOENT, Errno::EACCES
+        text = IndexFile.read_file_if_present(state_file)
+        text ? parse_state(text) : {}
+      rescue Errno::ENOENT, Errno::EACCES, IndexFile::Refused
         {}
       end
     end

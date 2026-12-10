@@ -3,6 +3,7 @@
 require 'json'
 require 'time'
 require 'fileutils'
+require_relative '../index_file'
 require_relative 'credential_scanner'
 
 module Woods
@@ -29,9 +30,15 @@ module Woods
 
       # @param path [String] Path to the JSONL audit log file
       # @param scanner [#scan, nil] CredentialScanner override (mostly for tests).
-      def initialize(path:, scanner: nil)
+      # @param index_dir [String, Pathname, nil] an index directory to judge
+      #   +path+ against, as well as the configured output directory as it is
+      #   when the file is opened. A +path+ below either is read and appended
+      #   as an index file ({IndexFile}); one anywhere else (a file, a link or
+      #   /dev/stdout) as given.
+      def initialize(path:, scanner: nil, index_dir: nil)
         @path = path
         @scanner = scanner || CredentialScanner.new
+        @index_dir = index_dir
       end
 
       # Write an audit entry.
@@ -61,7 +68,7 @@ module Woods
         # Exclusive flock around the append — concurrent Tier-4 invocations
         # across Puma threads would otherwise interleave bytes and produce
         # malformed JSONL lines (integrity hit on audit review).
-        File.open(@path, File::WRONLY | File::APPEND | File::CREAT, 0o644) do |f|
+        IndexFile.open_host_file(judged_index_dirs, @path, File::WRONLY | File::APPEND | File::CREAT, 0o644) do |f|
           f.flock(File::LOCK_EX)
           f.puts(JSON.generate(sanitize_controls(entry)))
         end
@@ -125,13 +132,16 @@ module Woods
       #
       # @return [Array<Hash>] Parsed JSONL entries
       def entries
-        return [] unless File.exist?(@path)
-
         # Explicit UTF-8: entries are written as UTF-8 (the truncation notice
         # alone carries a multibyte ellipsis), so a bare read would tag them
         # with the process default external encoding and raise under LANG=C.
-        File.readlines(@path, encoding: Encoding::UTF_8).filter_map do |line|
-          JSON.parse(line.strip) unless line.strip.empty?
+        text = IndexFile.read_host_file_if_present(judged_index_dirs, @path) do
+          File.read(@path, encoding: Encoding::UTF_8) if File.exist?(@path)
+        end
+        return [] unless text
+
+        text.each_line.filter_map do |line|
+          Woods::IndexFile.parse_json(line.strip, File.basename(@path), expect: Hash) unless line.strip.empty?
         end
       end
 
@@ -144,10 +154,19 @@ module Woods
 
       private
 
-      # Ensure the parent directory of the log file exists.
+      # @return [Array<String>] the given index directory and the configured
+      #   output directory as it is now
+      def judged_index_dirs
+        [@index_dir&.to_s, IndexFile.configured_index_dir].compact
+      end
+
+      # Ensure the parent directory of the log file exists. A path below the
+      # index has its directories judged when it is opened.
       #
       # @return [void]
       def ensure_directory!
+        return if IndexFile.host_index_path(judged_index_dirs, @path)
+
         dir = File.dirname(@path)
         FileUtils.mkdir_p(dir)
       end

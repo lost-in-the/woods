@@ -285,7 +285,9 @@ RSpec.describe Woods::MCP::ConfigResolver do
           write_woods_json(dir, woods_json_hash.merge('schema_version' => 99))
           artifact = Woods::IndexArtifact.new(dir)
           expect { described_class.resolve(blank_config, artifact: artifact) }
-            .to raise_error(Woods::MCP::UnsupportedArtifact, /99/)
+            .to raise_error(Woods::MCP::UnsupportedArtifact, /schema_version is not supported/) { |e|
+              expect(e.message).not_to include('99')
+            }
         end
       end
     end

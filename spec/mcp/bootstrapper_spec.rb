@@ -695,7 +695,7 @@ RSpec.describe Woods::MCP::Bootstrapper do
         artifact.write_config(future_config)
 
         expect { described_class.build_retriever(index_dir: dir) }
-          .to raise_error(Woods::MCP::UnsupportedArtifact, /schema_version 999/)
+          .to raise_error(Woods::MCP::UnsupportedArtifact, /schema_version is not supported/)
       end
     end
 
@@ -823,7 +823,7 @@ RSpec.describe Woods::MCP::Bootstrapper do
         artifact.write_config(zero_version_config)
 
         expect { described_class.build_retriever(index_dir: dir) }
-          .to raise_error(Woods::MCP::UnsupportedArtifact, /schema_version 0/)
+          .to raise_error(Woods::MCP::UnsupportedArtifact, /schema_version is not supported/)
       end
     end
 

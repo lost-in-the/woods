@@ -8,6 +8,7 @@ require 'pathname'
 require 'set'
 
 require_relative 'atomic_file'
+require_relative 'index_file'
 require_relative 'version'
 require_relative 'filename_utils'
 require_relative 'token_utils'
@@ -818,7 +819,11 @@ module Woods
       graph_path = payload_dir.join('dependency_graph.json')
       ensure_incremental_baseline!(graph_path)
       profile_phase('previous graph load') do
-        @dependency_graph = DependencyGraph.from_h(JSON.parse(AtomicFile.read(graph_path))) if graph_path.exist?
+        graph_text = IndexFile.read_if_present(payload_dir, 'dependency_graph.json')
+        if graph_text
+          graph = Woods::IndexFile.parse_json(graph_text, 'dependency_graph.json', expect: Hash)
+          @dependency_graph = DependencyGraph.from_h(graph)
+        end
       end
 
       prepare_source_reference_baseline
@@ -905,8 +910,12 @@ module Woods
       # below covers the directory under the name the pointer will carry.
       payload = publishable_payload_name(generation)
       profile_phase('source verification') { write_source_inputs } if payload
+      # The index-relative name a failure below is reported on.
+      step = 'payloads/'
       profile_phase('payload sync') { sync_payload }
+      step = Generation::FILENAME
       marker = profile_phase('publish') { generation.bump!(reason: reason, payload: payload) }
+      step = 'payloads/'
       profile_phase('payload prune') { prune_payloads(marker.number) }
       marker
     rescue StandardError => e
@@ -919,7 +928,7 @@ module Woods
       # the number actually moved so the daemon reports degraded rather than
       # running.
       @publication_error = Woods::ExtractionError.new(
-        "Could not publish generation for #{@output_dir} (#{e.class}: #{e.message}); " \
+        "Could not publish generation for #{@output_dir} (#{Woods::IndexFile.failure_summary(e, on: step)}); " \
         'the previous generation remains active'
       )
       Rails.logger.error "[Woods] #{@publication_error.message}"
@@ -1021,16 +1030,33 @@ module Woods
     #   payload directory could not be opened for this run
     def begin_payload!(strict: false)
       @publication_error = nil
-      marker = Generation.new(output_dir: @output_dir).current
+      # An incremental run reads the marker strictly: one that is malformed or
+      # refused ({IndexFile}) stops the run before the payload directory it
+      # names is touched, instead of being taken for an unpublished index.
+      generation = Generation.new(output_dir: @output_dir)
+      marker = strict ? generation.current! : generation.current
       @payload_generation = marker.number + 1
-      @payload_dir = @payload_store.create(@payload_generation)
+      @payload_dir = writable_index_directory { @payload_store.create(@payload_generation) }
       seed_payload(marker)
+    rescue Woods::ExtractionError
+      raise
+    rescue Generation::InvalidMarker => e
+      raise Woods::ExtractionError,
+            "Cannot read the published generation marker (#{e.message}); an incremental run will not stage a " \
+            'payload over it. Run a full woods:extract to republish the index.',
+            cause: nil
+    rescue IndexFile::Refused => e
+      raise Woods::ExtractionError,
+            "Could not seed this run's payload from the published index: #{e.message}. Seeding never copies or " \
+            'links through a symbolic link or a special file, or from a payload outside the index. Remove that ' \
+            'entry from the index directory, then run again.',
+            cause: nil
     rescue StandardError => e
       if strict && marker&.payload
-        raise Woods::ExtractionError, <<~MSG.tr("\n", ' ').strip
+        raise Woods::ExtractionError, <<~MSG.tr("\n", ' ').strip, cause: Woods::IndexFile.failure_cause(e)
           Could not open a payload directory for this incremental run
-          (#{e.class}: #{e.message}), and generation #{marker.number}'s payload
-          lives in #{marker.payload} rather than the flat output root. An
+          (#{Woods::IndexFile.failure_summary(e)}), and generation #{marker.number}'s payload
+          lives in the directory generation.json names (its `payload` field) rather than the flat output root. An
           incremental run only writes the units it touched, so publishing flat
           here would produce an index missing every untouched unit. Fix the
           underlying filesystem issue (permissions, free space, a broken
@@ -1040,7 +1066,7 @@ module Woods
       end
 
       Rails.logger.warn(
-        "[Woods] Could not open a payload directory (#{e.class}: #{e.message}) — publishing flat"
+        "[Woods] Could not open a payload directory (#{Woods::IndexFile.failure_summary(e)}) — publishing flat"
       )
       @payload_dir = nil
       @payload_generation = nil
@@ -1052,23 +1078,23 @@ module Woods
     def ensure_supported_incremental_writer!
       generation = Generation.new(output_dir: @output_dir)
       directory = generation.payload_dir
-      manifest_path = directory.join('manifest.json')
-      return unless manifest_path.file?
+      return unless IndexFile.present?(directory, 'manifest.json')
 
       if directory == generation.root
         raise Woods::ExtractionError,
               "Cannot incrementally update a legacy flat index under #{@output_dir}; run a full woods:extract first"
       end
 
-      manifest = JSON.parse(AtomicFile.read(manifest_path))
+      manifest = Woods::IndexFile.parse_json(IndexFile.read(directory, 'manifest.json'), 'manifest.json', expect: Hash)
       writer = manifest.fetch('woods_version', nil)
       return if writer.nil? || Gem::Version.new(writer).segments.first >= 2
 
       raise Woods::ExtractionError,
-            "Cannot incrementally update an index written by Woods #{writer}; run a full woods:extract first"
-    rescue JSON::ParserError, ArgumentError, TypeError, NoMethodError => e
+            'Cannot incrementally update an index written by a Woods major version below 2; ' \
+            'run a full woods:extract first'
+    rescue JSON::ParserError, ArgumentError, TypeError, NoMethodError, IndexFile::Refused => e
       raise Woods::ExtractionError,
-            "Cannot verify the baseline manifest writer (#{e.class}); run a full woods:extract first"
+            "Cannot verify the baseline manifest writer (#{e.class}); run a full woods:extract first", cause: nil
     end
 
     # Refuse an incremental run that has no baseline to be incremental
@@ -1116,10 +1142,18 @@ module Woods
     # allowlist, because the output root also holds `generation.json`,
     # `dumps/`, `tasks/`, `woods.sqlite3` and `payloads/` itself.
     #
+    # The payload pointer is resolved inside the index root
+    # ({IndexFile.contained_directory}): a link that stays inside still
+    # seeds, and a pointer that is absolute or escapes, directly or through a
+    # link, is refused rather than followed or published flat.
+    #
     # @param marker [Woods::Generation::Marker] the published generation
     # @return [void]
+    # @raise [IndexFile::Refused] when the payload pointer leaves the index root
     def seed_payload(marker)
-      if marker.payload && !marker.payload.empty? && (source = contained_payload_source(marker.payload))
+      # An empty name joins to the output root itself, which holds payloads/.
+      named = marker.payload && !marker.payload.empty?
+      if named && (source = IndexFile.contained_directory(@output_dir, marker.payload))
         @payload_store.clone(source, @payload_dir)
       else
         seed_payload_from_flat_root
@@ -1155,14 +1189,23 @@ module Woods
     # to a flat publish — the fallback existed in {PayloadStore} but this,
     # the only other file-level linker, never reached it.
     #
+    # Each entry is judged by +lstat+: a directory is cloned, a regular file
+    # linked or copied, and a symbolic link or special file refused
+    # ({PayloadStore#link_or_copy}), never followed.
+    #
     # @return [void]
+    # @raise [IndexFile::Refused] for a symlink or special file among the entries
     def seed_payload_from_flat_root
       (PAYLOAD_FILES + payload_entry_dirs).each do |entry|
         source = @output_dir.join(entry)
-        next unless source.exist?
-
-        @payload_store.clone(source, @payload_dir.join(entry)) if source.directory?
-        @payload_store.link_or_copy(source, @payload_dir.join(entry)) if source.file?
+        stat = File.lstat(source)
+        if stat.directory?
+          @payload_store.clone(source, @payload_dir.join(entry))
+        else
+          @payload_store.link_or_copy(source, @payload_dir.join(entry), stat: stat)
+        end
+      rescue Errno::ENOENT
+        next
       end
     end
 
@@ -1237,9 +1280,11 @@ module Woods
     # @param number [Integer] the generation number actually being published
     # @return [Pathname] the payload directory under its corrected name
     def rename_payload(number)
+      writable_index_directory { IndexFile.writable_directory(@output_dir, PayloadStore::DIRNAME, contained: true) }
       destination = @payload_store.path_for(number)
       FileUtils.rm_rf(destination.to_s)
-      FileUtils.mv(@payload_dir.to_s, destination.to_s)
+      # rename(2), not mv: mv moves into a destination that is a directory.
+      File.rename(@payload_dir.to_s, destination.to_s)
       destination
     end
 
@@ -1250,7 +1295,7 @@ module Woods
 
       @payload_store.prune(keep: payload_retention, protect: published)
     rescue StandardError => e
-      Rails.logger.warn "[Woods] Payload retention failed: #{e.message}"
+      Rails.logger.warn "[Woods] Payload retention failed: #{Woods::IndexFile.failure_detail(e)}"
     end
 
     # @return [Integer] how many payload generations to keep on disk
@@ -1277,7 +1322,7 @@ module Woods
       @graph_analysis = build_graph_analyzer.analyze
       write_graph_analysis
     rescue StandardError => e
-      Rails.logger.error "[Woods] Incremental graph analysis failed: #{e.message}"
+      Rails.logger.error "[Woods] Incremental graph analysis failed: #{Woods::IndexFile.failure_detail(e)}"
       raise
     end
 
@@ -1423,7 +1468,7 @@ module Woods
             @results[type] = units
           end
         rescue StandardError => e
-          Rails.logger.error "[Woods] [Thread] #{type} failed: #{e.message}"
+          Rails.logger.error "[Woods] [Thread] #{type} failed: #{Woods::IndexFile.failure_detail(e)}"
           results_mutex.synchronize { failures << [type, e] }
         end
       end
@@ -1585,14 +1630,15 @@ module Woods
       flows = payload_dir.join('flows')
       changed = flows.exist?
       FileUtils.remove_entry(flows) if changed
-      controllers = payload_dir.join('controllers')
-      return changed unless controllers.directory?
+      controllers = IndexFile.directory(payload_dir, 'controllers')
+      return changed unless controllers
 
       annotated = false
       controllers.children.sort.each do |file|
         next unless file.extname == '.json' && file.basename.to_s != '_index.json'
 
-        data = JSON.parse(AtomicFile.read(file))
+        data = Woods::IndexFile.parse_json(IndexFile.read(payload_dir, File.join('controllers', file.basename.to_s)),
+                                           File.join('controllers', file.basename.to_s), expect: Hash)
         next unless data.fetch('metadata', {}).key?('flow_paths')
 
         data['metadata'].delete('flow_paths')
@@ -1619,7 +1665,7 @@ module Woods
         annotated = units.select { |u| u.metadata[:flow_paths] }
         next if annotated.empty?
 
-        type_dir = payload_dir.join(type.to_s)
+        type_dir = payload_type_directory(type)
         annotated.each do |unit|
           AtomicFile.write(
             type_dir.join(collision_safe_filename(unit.identifier)),
@@ -1779,12 +1825,14 @@ module Woods
     def previous_flow_index_entries
       return @previous_flow_index_entries if @previous_flow_index_entries
 
-      index_path = payload_dir.join('flows', 'flow_index.json')
-      raise Woods::ExtractionError, 'flows/ is populated but flow_index.json is missing' unless index_path.exist?
+      text = IndexFile.read_if_present(payload_dir, 'flows/flow_index.json')
+      raise Woods::ExtractionError, 'flows/ is populated but flow_index.json is missing' unless text
 
-      @previous_flow_index_entries = JSON.parse(AtomicFile.read(index_path))
+      @previous_flow_index_entries = Woods::IndexFile.parse_json(text, 'flows/flow_index.json', expect: Hash)
     rescue JSON::ParserError => e
-      raise Woods::ExtractionError, "previous flow_index.json does not parse: #{e.message}"
+      raise Woods::ExtractionError, "previous flow_index.json does not parse: #{e.class}", cause: nil
+    rescue IndexFile::Refused => e
+      raise Woods::ExtractionError, "previous flow_index.json cannot be read: #{e.message}", cause: nil
     end
 
     # Rehydrate one unit from its payload JSON for the incremental flow
@@ -1797,10 +1845,11 @@ module Woods
     # @raise [Woods::ExtractionError] when the unit JSON does not parse —
     #   skipping it would publish annotations against stale state
     def unit_from_payload(type_key, identifier)
-      path = payload_dir.join(type_key.to_s, collision_safe_filename(identifier))
-      return unless File.exist?(path)
+      text = IndexFile.read_if_present(payload_dir, File.join(type_key.to_s, collision_safe_filename(identifier)))
+      return unless text
 
-      data = JSON.parse(AtomicFile.read(path))
+      data = Woods::IndexFile.parse_json(text, File.join(type_key.to_s, collision_safe_filename(identifier)),
+                                         expect: Hash)
       unit = ExtractedUnit.new(
         type: data['type'],
         identifier: data['identifier'] || identifier,
@@ -1809,8 +1858,9 @@ module Woods
       unit.metadata = data['metadata'] || {}
       unit.source_code = data['source_code']
       unit
-    rescue JSON::ParserError => e
-      raise Woods::ExtractionError, "could not rehydrate #{identifier} for flow refresh: #{e.message}"
+    rescue JSON::ParserError, IndexFile::Refused => e
+      raise Woods::ExtractionError,
+            "could not rehydrate #{identifier} for flow refresh: #{IndexFile.failure_detail(e)}", cause: nil
     end
 
     # Write metadata[:flow_paths] into the re-extracted controllers' unit
@@ -1826,9 +1876,10 @@ module Woods
     def patch_flow_annotations(annotations)
       annotations.each do |identifier, flow_paths|
         path = payload_dir.join('controllers', collision_safe_filename(identifier))
-        next unless File.exist?(path)
+        text = IndexFile.read_if_present(payload_dir, File.join('controllers', path.basename.to_s))
+        next unless text
 
-        data = JSON.parse(AtomicFile.read(path))
+        data = Woods::IndexFile.parse_json(text, File.join('controllers', path.basename.to_s), expect: Hash)
         before = JSON.generate(data)
 
         metadata = (data['metadata'] ||= {})
@@ -1887,9 +1938,12 @@ module Woods
     # @return [Array<String>] the referenced document paths
     # @raise [Woods::ExtractionError] when the index does not parse
     def parse_flow_index_for_sweep(index_path)
-      JSON.parse(AtomicFile.read(index_path)).values
+      text = IndexFile.read(payload_dir, payload_relative(index_path))
+      Woods::IndexFile.parse_json(text, 'flows/flow_index.json', expect: Hash).values
     rescue JSON::ParserError => e
-      raise Woods::ExtractionError, "flow_index.json does not parse: #{e.message}"
+      raise Woods::ExtractionError, "flow_index.json does not parse: #{e.class}", cause: nil
+    rescue IndexFile::Refused => e
+      raise Woods::ExtractionError, "flow_index.json cannot be read: #{e.message}", cause: nil
     end
 
     # ──────────────────────────────────────────────────────────────────────
@@ -2057,7 +2111,8 @@ module Woods
     # @param type_dir [String] the extractor key directory it lives in
     # @return [String, nil] the identifier when the file was rewritten
     def reannotate_unit_file(file, type_dir)
-      data = JSON.parse(AtomicFile.read(file))
+      relative = File.join(type_dir, File.basename(file))
+      data = Woods::IndexFile.parse_json(IndexFile.read(payload_dir, relative), relative, expect: Hash)
       relative_path = data['file_path']
       return nil if relative_path.nil? || relative_path.start_with?('/')
 
@@ -2079,7 +2134,7 @@ module Woods
       @dependency_graph.annotate(identifier, type: type, package: package)
       identifier
     rescue JSON::ParserError => e
-      Rails.logger.warn "[Woods] Could not re-annotate package on #{file}: #{e.message}"
+      Rails.logger.warn "[Woods] Could not re-annotate package on #{type_dir}/#{File.basename(file)}: #{e.class}"
       nil
     end
 
@@ -2157,7 +2212,7 @@ module Woods
     def identical_on_disk?(path, payload)
       return false unless File.exist?(path)
 
-      mask_extracted_at(AtomicFile.read(path).b) == mask_extracted_at(payload.b)
+      mask_extracted_at(IndexFile.binread(payload_dir, payload_relative(path))) == mask_extracted_at(payload.b)
     rescue StandardError
       # An unreadable or half-written file is not a match; fall through and
       # rewrite it.
@@ -2366,7 +2421,7 @@ module Woods
 
     def write_results
       @results.each do |type, units|
-        type_dir = payload_dir.join(type.to_s)
+        type_dir = payload_type_directory(type)
 
         units.each do |unit|
           AtomicFile.write(
@@ -2431,9 +2486,9 @@ module Woods
     # @return [void]
     def sweep_orphaned_unit_files
       @results.each do |type, units|
-        type_dir = payload_dir.join(type.to_s)
-        next unless type_dir.directory?
+        next unless payload_dir.join(type.to_s).directory?
 
+        type_dir = payload_type_directory(type)
         keep = units.to_set { |unit| collision_safe_filename(unit.identifier) }
         keep << '_index.json'
 
@@ -2448,7 +2503,7 @@ module Woods
       # would trade orphaned files for a lost index. Error, not warn: the
       # files this leaves behind are exactly what the next incremental run's
       # disk glob resurrects.
-      Rails.logger.error "[Woods] Orphaned-unit sweep failed: #{e.message}"
+      Rails.logger.error "[Woods] Orphaned-unit sweep failed: #{Woods::IndexFile.failure_detail(e)}"
     end
 
     # Build the `_index.json` entry list for a set of in-memory units.
@@ -2493,7 +2548,7 @@ module Woods
     #
     # @return [String] hex SHA256 of dependency_graph.json
     def graph_sha
-      @graph_sha || Digest::SHA256.hexdigest(AtomicFile.read(payload_dir.join('dependency_graph.json')))
+      @graph_sha || Digest::SHA256.hexdigest(IndexFile.binread(payload_dir, 'dependency_graph.json'))
     end
 
     def write_graph_analysis
@@ -2596,16 +2651,18 @@ module Woods
         directory.join('_index.json') if directory.directory? && directory.join('_index.json').file?
       end
       @persisted_index_stats ||= paths.each_with_object({}) do |path, stats|
-        entries = JSON.parse(AtomicFile.read(path))
+        relative = payload_relative(path)
+        entries = Woods::IndexFile.parse_json(IndexFile.read(payload_dir, relative), relative, expect: Array)
         stats[File.basename(File.dirname(path)).to_sym] = {
           count: entries.size,
           chunks: entries.sum { |entry| entry['chunk_count'].to_i },
           namespaces: namespace_histogram(entries.map { |entry| entry['namespace'] })
         }
-      rescue JSON::ParserError => e
+      rescue JSON::ParserError, IndexFile::Refused => e
         type = File.basename(File.dirname(path))
         Rails.logger.warn(
-          "[Woods] Skipping unreadable #{type}/_index.json in manifest counts and summary totals: #{e.message}"
+          "[Woods] Skipping unreadable #{type}/_index.json in manifest counts and summary totals: " \
+          "#{IndexFile.failure_detail(e)}"
         )
       end
     end
@@ -2620,10 +2677,10 @@ module Woods
     def capture_snapshot
       return unless Woods.configuration.enable_snapshots
 
-      manifest_path = payload_dir.join('manifest.json')
-      return unless manifest_path.exist?
+      manifest_text = IndexFile.read_if_present(payload_dir, 'manifest.json')
+      return unless manifest_text
 
-      manifest = JSON.parse(AtomicFile.read(manifest_path))
+      manifest = Woods::IndexFile.parse_json(manifest_text, 'manifest.json', expect: Hash)
       # Snapshots are keyed on the commit SHA — an unresolvable provenance
       # ("unknown", see GitProvenance/#137) must not key or collide a snapshot.
       git_sha = manifest['git_sha']
@@ -2647,7 +2704,7 @@ module Woods
       store.capture(manifest, unit_hashes)
       Rails.logger.info "[Woods] Snapshot captured for #{manifest['git_sha'][0..7]}"
     rescue StandardError => e
-      Rails.logger.error "[Woods] Snapshot capture failed (#{e.class}): #{e.message}"
+      Rails.logger.error "[Woods] Snapshot capture failed (#{e.class}): #{Woods::IndexFile.failure_detail(e)}"
     end
 
     # Build a snapshot store, preferring SQLite with JSON file fallback.
@@ -2658,6 +2715,7 @@ module Woods
       require_relative 'db/migrator'
       require_relative 'temporal/snapshot_store'
 
+      Temporal::SnapshotStore::DATABASE_FILES.each { |name| IndexFile.regular_file?(@output_dir, name, writable: true) }
       db_path = @output_dir.join('woods.sqlite3')
       db = SQLite3::Database.new(db_path.to_s)
       db.results_as_hash = true
@@ -2787,8 +2845,9 @@ module Woods
     end
 
     def regenerate_type_index(type_key)
-      type_dir = payload_dir.join(type_key.to_s)
-      return unless type_dir.directory?
+      return unless payload_dir.join(type_key.to_s).directory?
+
+      type_dir = payload_type_directory(type_key)
 
       # This run's counts and summary totals are read from the index files;
       # rewriting one invalidates whatever was read before.
@@ -2798,7 +2857,8 @@ module Woods
       index = type_dir.children.sort.filter_map do |file|
         next unless file.extname == '.json' && file.basename.to_s != '_index.json'
 
-        data = JSON.parse(AtomicFile.read(file))
+        relative = payload_relative(file)
+        data = Woods::IndexFile.parse_json(IndexFile.read(payload_dir, relative), relative, expect: Hash)
         {
           identifier: data['identifier'],
           file_path: data['file_path'],
@@ -2860,6 +2920,37 @@ module Woods
       nil
     end
 
+    # A type directory of this run's payload, created where missing, once
+    # {IndexFile.writable_directory} has accepted it: on a flat publish the
+    # payload is the output root, whose directories this run did not make.
+    #
+    # @param type [Symbol, String] extractor key
+    # @return [Pathname]
+    # @raise [Woods::ExtractionError] when the directory leaves the index
+    def payload_type_directory(type, create: true)
+      writable_index_directory { IndexFile.writable_directory(payload_dir, type.to_s, create: create) }
+    end
+
+    # Run a write-side {IndexFile} check, refusing the run on a refusal.
+    #
+    # @yieldreturn [Object] the block's value
+    # @raise [Woods::ExtractionError] naming the index-relative path
+    def writable_index_directory
+      yield
+    rescue IndexFile::Refused => e
+      raise Woods::ExtractionError,
+            "Could not write this run's index files: #{e.message}. Woods never writes through a symbolic link " \
+            'that leaves the index directory, or where a directory belongs. Remove that entry from the index ' \
+            'directory, then run again.',
+            cause: nil
+    end
+
+    # @param path [Pathname, String] a path built under {#payload_dir}
+    # @return [String] the path relative to it, for {IndexFile}
+    def payload_relative(path)
+      Pathname.new(path.to_s).relative_path_from(Pathname.new(payload_dir.to_s)).to_s
+    end
+
     def json_serialize(data)
       if Woods.configuration.pretty_json
         JSON.pretty_generate(data)
@@ -2913,7 +3004,7 @@ module Woods
     rescue StandardError => e
       (@failed_consumers ||= Set.new).add(key)
       @source_inputs&.unverified("extractor:#{key}")
-      Rails.logger.warn "[Woods] Could not build #{key} extractor: #{e.message}"
+      Rails.logger.warn "[Woods] Could not build #{key} extractor: #{Woods::IndexFile.failure_detail(e)}"
       @incremental_extractors[key] = nil
     end
 
@@ -3041,7 +3132,8 @@ module Woods
       Array(result).compact
     rescue StandardError => e
       @source_inputs&.unverified("extractor:#{rule.extractor_key}")
-      Rails.logger.warn "[Woods] #{rule.extractor_key} re-extraction of #{absolute_path} failed: #{e.message}"
+      Rails.logger.warn "[Woods] #{rule.extractor_key} re-extraction of #{absolute_path} failed: " \
+                        "#{Woods::IndexFile.failure_detail(e)}"
       # `nil`, not `[]`. The caller treats an empty result as "this path defines
       # nothing any more" and prunes the units previously registered to it — so
       # returning [] here turns a *transient* failure (a watcher batch catching
@@ -3189,7 +3281,7 @@ module Woods
       # A failure here must not turn a deletion into a resurrection: the
       # empty set keeps every pruned identifier excluded, which is the
       # pre-M1 behavior.
-      Rails.logger.warn "[Woods] Could not determine re-addable pruned classes: #{e.message}"
+      Rails.logger.warn "[Woods] Could not determine re-addable pruned classes: #{Woods::IndexFile.failure_detail(e)}"
       Set.new
     end
 
@@ -3218,7 +3310,7 @@ module Woods
         extractor_for(key).public_send(spec[:method], klass)
       rescue StandardError => e
         @source_inputs&.unverified("extractor:#{key}")
-        Rails.logger.warn "[Woods] #{key} extraction of #{klass} failed: #{e.message}"
+        Rails.logger.warn "[Woods] #{key} extraction of #{klass} failed: #{Woods::IndexFile.failure_detail(e)}"
         nil
       end
 
@@ -3383,10 +3475,10 @@ module Woods
       raise
     rescue StandardError => e
       if @wholesale_mutations.to_i.positive?
-        raise Woods::ExtractionError, <<~MSG.tr("\n", ' ').strip
+        raise Woods::ExtractionError, <<~MSG.tr("\n", ' ').strip, cause: Woods::IndexFile.failure_cause(e)
           Wholesale re-run of #{key} failed after this run had already
           registered, written, or removed #{@wholesale_mutations} unit
-          artifact(s) (#{e.class}: #{e.message}). Continuing would publish a
+          artifact(s) (#{Woods::IndexFile.failure_summary(e)}). Continuing would publish a
           generation whose dependency graph disagrees with the unit files on
           disk, so the run aborts before publication and the previous
           generation stays resolved.
@@ -3395,7 +3487,7 @@ module Woods
 
       (@failed_consumers ||= Set.new).add(key)
       @source_inputs&.unverified("extractor:#{key}")
-      Rails.logger.error "[Woods] Wholesale re-run of #{key} failed: #{e.message}"
+      Rails.logger.error "[Woods] Wholesale re-run of #{key} failed: #{Woods::IndexFile.failure_detail(e)}"
       Set.new
     end
 
@@ -3641,8 +3733,7 @@ module Woods
 
       verify_identity_claims!(units)
       withdraw_previous_graphql_kinds(units, affected_types) if extractor_key == :graphql
-      type_dir = payload_dir.join(extractor_key.to_s)
-      FileUtils.mkdir_p(type_dir)
+      type_dir = payload_type_directory(extractor_key)
 
       units.each_with_object(Set.new) do |unit, written|
         annotate_package(unit)
@@ -3751,7 +3842,7 @@ module Woods
 
       if extractor_key
         affected_types&.add(extractor_key)
-        path = payload_dir.join(extractor_key.to_s, collision_safe_filename(identifier))
+        path = payload_type_directory(extractor_key, create: false).join(collision_safe_filename(identifier))
         # Marked BEFORE the removal, same ordering as the write half: a
         # rm_f that fails part-way (or a failure immediately after it) must
         # not leave the counter at zero while the file is already gone. See
@@ -3840,9 +3931,10 @@ module Woods
       return unless extractor_key
 
       path = payload_dir.join(extractor_key.to_s, collision_safe_filename(identifier))
-      return unless File.exist?(path)
+      text = IndexFile.read_if_present(payload_dir, File.join(extractor_key.to_s, path.basename.to_s))
+      return unless text
 
-      data = JSON.parse(AtomicFile.read(path))
+      data = Woods::IndexFile.parse_json(text, File.join(extractor_key.to_s, path.basename.to_s), expect: Hash)
       # Serialized comparison, not `data.dup`: the git patch mutates the
       # nested metadata hash in place, which a shallow copy would follow.
       before = JSON.generate(data)
@@ -3866,7 +3958,7 @@ module Woods
       AtomicFile.write(path, json_serialize(data), durable: payload_writes_durable?)
       affected_types&.add(extractor_key)
     rescue JSON::ParserError => e
-      Rails.logger.warn "[Woods] Could not finalize #{identifier}: #{e.message}"
+      Rails.logger.warn "[Woods] Could not finalize #{identifier} from #{extractor_key}/#{path.basename}: #{e.class}"
     end
 
     # This (identifier, type) pair's own git data, looked up by its own
@@ -3926,7 +4018,7 @@ module Woods
 
       batch_git_data(paths.uniq)
     rescue StandardError => e
-      Rails.logger.warn "[Woods] Incremental git enrichment failed: #{e.message}"
+      Rails.logger.warn "[Woods] Incremental git enrichment failed: #{Woods::IndexFile.failure_detail(e)}"
       {}
     end
 

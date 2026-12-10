@@ -55,7 +55,8 @@ module Woods
     private
 
     def with_lock(&block)
-      Coordination::PipelineLock.new(lock_dir: @output_dir.to_s, name: 'woods_self_map').with_lock(&block)
+      lock = Coordination::PipelineLock.new(lock_dir: @output_dir.to_s, name: 'woods_self_map', index_root: true)
+      lock.with_lock(&block)
     end
 
     def source_files
@@ -95,11 +96,11 @@ module Woods
 
     def current_checksum
       payload = Generation.new(output_dir: @output_dir).payload_dir(current_generation)
-      manifest = payload.join('manifest.json')
-      return nil unless manifest.file?
+      text = IndexFile.read_if_present(payload, 'manifest.json')
+      return nil unless text
 
-      JSON.parse(AtomicFile.read(manifest)).dig('provenance', 'source_checksum')
-    rescue JSON::ParserError, SystemCallError
+      IndexFile.parse_json(text, 'manifest.json', expect: Hash).dig('provenance', 'source_checksum')
+    rescue JSON::ParserError, SystemCallError, IndexFile::Refused
       nil
     end
 

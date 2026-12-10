@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative '../index_file'
+
 module Woods
   module Watch
     # Bounded readers and liveness correlation for persisted supervision records.
@@ -44,13 +46,20 @@ module Woods
       end
       private_class_method :read_record
 
+      # Read through {IndexFile} with the index directory as the root and
+      # +watch_supervisors/<name>+ as the path, so a linked records directory
+      # is refused at the read itself, not only by {.readable_directory?}
+      # beforehand; a symlink or a file that is not regular is skipped like an
+      # unreadable record.
       def self.bounded_read(path)
-        return if File.symlink?(path)
-
-        flags = File::RDONLY | File::NONBLOCK
-        flags |= File::NOFOLLOW if File.const_defined?(:NOFOLLOW)
-        bytes = File.open(path, flags) { |file| file.read(SupervisionStatus::MAX_BYTES + 1) if file.stat.file? }
+        directory = File.dirname(path)
+        relative = File.join(File.basename(directory), File.basename(path))
+        bytes = IndexFile.open(File.dirname(directory), relative) do |file|
+          file.read(SupervisionStatus::MAX_BYTES + 1)
+        end
         bytes if bytes && bytes.bytesize <= SupervisionStatus::MAX_BYTES
+      rescue IndexFile::Refused
+        nil
       end
       private_class_method :bounded_read
 

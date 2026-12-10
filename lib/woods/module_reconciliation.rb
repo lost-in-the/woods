@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'index_file'
+
 module Woods
   # Keeps callable app/models modules under one extractor owner as model
   # inclusions change. Partial runtime discovery cannot establish removals.
@@ -71,10 +73,11 @@ module Woods
     def standalone_module_identity?(identifier)
       return false unless @dependency_graph.node(identifier, type: :poro)
 
-      path = payload_dir.join('poros', collision_safe_filename(identifier))
-      return false unless path.file?
+      text = IndexFile.read_if_present(payload_dir, File.join('poros', collision_safe_filename(identifier)))
+      return false unless text
 
-      JSON.parse(AtomicFile.read(path)).fetch('metadata', {})['ruby_kind'] == 'module'
+      data = Woods::IndexFile.parse_json(text, File.join('poros', collision_safe_filename(identifier)), expect: Hash)
+      data.fetch('metadata', {})['ruby_kind'] == 'module'
     end
 
     # A missing includer during fallback boot does not transfer its previously

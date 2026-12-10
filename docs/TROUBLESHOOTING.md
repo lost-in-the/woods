@@ -139,6 +139,10 @@ can start immediately. The direct Ruby equivalent is `guard.reset!(:all)`.
 Scoped resets leave corrupt state untouched. Valid state keeps any unrelated
 operation entries, and missing state remains a no-op without creating a file.
 A permission failure must be corrected before repair can succeed.
+A guard whose state directory is a link, or not a directory, reports `cooldown_state_dir_refused`.
+Woods never reads or writes through that directory, so give the guard a real directory as its `state_dir`.
+On macOS `/tmp` is itself a link, so use a directory below it.
+A relative `state_dir` is resolved once, when the guard is built.
 
 This recovery is included in Woods `2.0.0`; check the installed version.
 Older versions report corrupt state as nothing to repair. Stop pipeline writers,

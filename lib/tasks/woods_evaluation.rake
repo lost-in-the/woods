@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'woods/rake_helpers'
+
 # lib/tasks/woods_evaluation.rake
 #
 # Rake tasks for evaluating retrieval quality.
@@ -197,3 +199,9 @@ module Woods
     end
   end
 end
+
+# Every task here that reads the index ends on one line, naming the error
+# class and the Woods source line, when a file of the wrong inner shape
+# trips Woods' own code (RakeHelpers#woods_abort_on_refused_index_file).
+index_tasks = %w[evaluate evaluate:baseline]
+Woods::RakeHelpers.woods_guard_index_tasks(*index_tasks.map { |name| "woods:#{name}" })

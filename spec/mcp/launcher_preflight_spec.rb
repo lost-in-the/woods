@@ -19,8 +19,9 @@ RSpec.describe 'woods-mcp-start payload preflight' do
   end
 
   # Observe the wrapper itself: eventual rejection by woods-mcp would hide a
-  # preflight probe outside the index. Intercept only exec and record file?
-  # calls; path resolution and filesystem reads still run against real files.
+  # preflight probe outside the index. Intercept only exec and record lstat
+  # calls (the probe IndexFile makes); path resolution and filesystem reads
+  # still run against real files.
   def preflight(root = @root)
     wrapper = File.expand_path('../../exe/woods-mcp-start', __dir__)
     log = File.join(@directory, 'probes.json')
@@ -29,8 +30,8 @@ RSpec.describe 'woods-mcp-start payload preflight' do
       wrapper, root, log = ARGV
       ARGV.replace([root])
       probes = []
-      original = File.method(:file?)
-      File.define_singleton_method(:file?) { |path| probes << path; original.call(path) }
+      original = File.method(:lstat)
+      File.define_singleton_method(:lstat) { |path| probes << path.to_s; original.call(path) }
       at_exit { File.write(log, JSON.generate(probes)) }
       Kernel.define_method(:exec) { |*| exit 42 }
       load wrapper

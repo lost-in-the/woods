@@ -4,6 +4,7 @@ require 'woods/atomic_file'
 require 'woods/change_set'
 require 'woods/generation'
 require 'woods/git_command'
+require 'woods/index_file'
 
 module Woods
   # Shared rake implementation, kept off the host application's Object.
@@ -69,6 +70,109 @@ module Woods
       exit 1
     end
 
+    # Run +block+ for an index task, ending the task with one operator line
+    # (exit 1, no backtrace) when the index read refuses a file in the index
+    # directory ({Woods::IndexFile}).
+    #
+    # A NoMethodError, TypeError or KeyError raised in Woods' own code ends
+    # the task the same way: an index file whose inner shape is wrong (a
+    # string where an object belongs) makes Woods call a method the value
+    # lacks, and before Ruby 3.3 that error's message quotes the value. The
+    # line names the class and the Woods source line instead. An error raised
+    # anywhere else (the task's own code, the application) and any error under
+    # rake --trace propagates as it is.
+    #
+    # @param task [String] the task name, for the message
+    # @return [Object] the block's value
+    def woods_abort_on_refused_index_file(task)
+      yield
+    rescue Woods::IndexFile::Refused => e
+      abort "#{task} refused a file in the index: #{e.message}. " \
+            'Replace the link or rebuild that directory inside the index, then run it again.'
+    rescue NoMethodError, TypeError, KeyError => e
+      site = woods_raise_site(e)
+      raise if site.nil? || woods_trace?
+
+      abort woods_unexpected_value_line(task, e, site)
+    end
+
+    # Tasks that rebuild the index themselves: telling their operator to run
+    # woods:extract again would be circular.
+    WOODS_REBUILDING_TASKS = %w[woods:extract woods:seed].freeze
+
+    # One line for an unexpected value met while reading the index: the
+    # class, for a NoMethodError the method and the receiver's class (never
+    # the receiver or the message), and the Woods source line.
+    #
+    # @return [String]
+    def woods_unexpected_value_line(task, error, site)
+      remedy = 'If the index may be damaged, run woods:extract again. Otherwise rerun with --trace and report it.'
+      remedy = 'Rerun with --trace and report it.' if WOODS_REBUILDING_TASKS.include?(task)
+      "#{task} stopped on an unexpected value while reading the index " \
+        "(#{woods_error_parts(error)} at #{site}). #{remedy}"
+    end
+
+    # @return [String] the class, and for a NoMethodError the parts the code chose
+    def woods_error_parts(error)
+      return error.class.name unless error.is_a?(NoMethodError)
+
+      receiver_class = begin
+        Kernel.instance_method(:class).bind_call(error.receiver).name
+      rescue StandardError
+        nil
+      end
+      parts = "#{error.class} for #{error.name}"
+      receiver_class ? "#{parts} on #{receiver_class}" : parts
+    end
+
+    # Wrap the actions of each named task in {#woods_abort_on_refused_index_file}.
+    #
+    # @param names [Array<String>] fully qualified task names, each one that reads the index
+    # @return [void]
+    def woods_guard_index_tasks(*names)
+      names.each do |name|
+        task = Rake::Task[name]
+        actions = task.actions.dup
+        task.clear_actions
+        task.enhance do |current, args|
+          woods_abort_on_refused_index_file(current.name) do
+            actions.each { |action| action.arity == 1 ? action.call(current) : action.call(current, args) }
+          end
+        end
+      end
+    end
+
+    # @param error [Exception]
+    # @return [String, nil] "lib/woods/<file>:<line>" when Woods' own code raised +error+
+    def woods_raise_site(error)
+      location = Array(error.backtrace_locations).find { |frame| !frame.path.to_s.start_with?('<internal:') }
+      path = location && (location.absolute_path || location.path).to_s
+      prefix = "#{File.expand_path('../..', __dir__)}/"
+      return unless path&.start_with?("#{prefix}lib/woods/")
+
+      "#{path.delete_prefix(prefix)}:#{location.lineno}"
+    end
+
+    # @return [Boolean] whether rake was asked for full errors (--trace)
+    def woods_trace?
+      defined?(Rake.application) && Rake.application.options.trace ? true : false
+    end
+
+    # Parse an index file a task reads, aborting the task on one that does
+    # not parse, or is not of the shape the task needs, with the file and the
+    # error class only: the parser's message can quote the file's bytes.
+    #
+    # @param text [String] the file's content
+    # @param task [String] the task name, for the message
+    # @param name [String] the index-relative file name, for the message
+    # @param expect [Class] Hash or Array, the top-level value the task needs
+    # @return [Object] the parsed JSON
+    def woods_parse_index_json(text, task, name, expect:)
+      Woods::IndexFile.parse_json(text, name, expect: expect)
+    rescue JSON::ParserError => e
+      abort "#{task} could not parse #{name} in the index (#{e.class}). Run woods:extract again, then retry."
+    end
+
     def woods_with_extraction_lock(output_dir, wait: nil, raise_on_timeout: false, &block)
       require 'woods/source_inputs/handoff'
       if ENV[Woods::SourceInputs::Handoff::ENV_KEY]
@@ -88,7 +192,8 @@ module Woods
       lock = Woods::Coordination::PipelineLock.new(
         lock_dir: output_dir.to_s,
         name: Woods::Watch::Daemon::LOCK_NAME,
-        stale_timeout: Woods::Watch::Daemon::LOCK_STALE_TIMEOUT
+        stale_timeout: Woods::Watch::Daemon::LOCK_STALE_TIMEOUT,
+        index_root: true
       )
 
       woods_abort_on_lock_timeout(wait, raise_error: raise_on_timeout) unless woods_acquire_within(lock, wait)

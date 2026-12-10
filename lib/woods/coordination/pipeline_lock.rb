@@ -9,6 +9,8 @@ require 'securerandom'
 # whole gem first).
 require 'woods'
 
+require 'woods/index_file'
+
 module Woods
   module Coordination
     class LockError < Woods::Error; end
@@ -19,7 +21,7 @@ module Woods
     # detection for crashed processes.
     #
     # @example
-    #   lock = PipelineLock.new(lock_dir: '/tmp', name: 'extraction')
+    #   lock = PipelineLock.new(lock_dir: 'tmp/woods-locks', name: 'extraction')
     #   lock.with_lock do
     #     # extraction runs here
     #   end
@@ -50,10 +52,15 @@ module Woods
       # @return [Numeric]
       attr_reader :stale_timeout
 
-      def initialize(lock_dir:, name:, stale_timeout: DEFAULT_STALE_TIMEOUT)
+      # @param index_root [Boolean] true when +lock_dir+ is an index root, which
+      #   may itself be a link, as every index path below it allows; otherwise
+      #   +lock_dir+ is the lock's own directory and must be a real directory,
+      #   never a link, wherever it is
+      def initialize(lock_dir:, name:, stale_timeout: DEFAULT_STALE_TIMEOUT, index_root: false)
         @lock_dir = lock_dir
         @name = name
         @stale_timeout = stale_timeout
+        @index_root = index_root
         @lock_path = File.join(lock_dir, "#{name}.lock")
         @held = false
       end
@@ -210,11 +217,23 @@ module Woods
         # that lived beside @lock_dir needed the parent writable too, which a
         # deployment that only grants write access to the lock directory
         # can't satisfy.
-        FileUtils.mkdir_p(@lock_dir)
-        File.open(guard_path, File::RDWR | File::CREAT, 0o600) do |guard|
+        lock_directory!
+        IndexFile.open_file(guard_path, File::RDWR | File::CREAT, 0o600) do |guard|
           guard.flock(File::LOCK_EX)
           yield
         end
+      end
+
+      # Create the lock directory when missing. An index root is the host's
+      # choice and may be a link; a lock directory of its own is judged like
+      # the guard's state directory: a real directory, never a link.
+      #
+      # @raise [IndexFile::Refused] when its own directory is a link or not a directory
+      def lock_directory!
+        return FileUtils.mkdir_p(@lock_dir) if @index_root
+
+        expanded = File.expand_path(@lock_dir.to_s)
+        IndexFile.writable_directory(File.dirname(expanded), File.basename(expanded))
       end
 
       # The transaction guard, kept inside the owned lock directory so it
@@ -351,7 +370,7 @@ module Woods
       def stale?
         return false unless File.exist?(@lock_path)
 
-        age = Time.now - File.mtime(@lock_path)
+        age = Time.now - File.lstat(@lock_path).mtime
         age > @stale_timeout
       rescue Errno::ENOENT
         true
@@ -369,8 +388,9 @@ module Woods
       #
       # @return [Symbol] `:ours`, `:foreign`, or `:unknown`
       def lock_ownership
-        JSON.parse(File.read(@lock_path))['token'] == @token ? :ours : :foreign
-      rescue JSON::ParserError, SystemCallError
+        record = IndexFile.parse_json(IndexFile.read_file(@lock_path), File.basename(@lock_path), expect: Hash)
+        record['token'] == @token ? :ours : :foreign
+      rescue JSON::ParserError, SystemCallError, IndexFile::Refused
         :unknown
       end
 
@@ -381,8 +401,8 @@ module Woods
       #   (an unparseable lock we already renamed aside is treated as ours to
       #   discard rather than restore).
       def own_lock?(path)
-        JSON.parse(File.read(path))['token'] == @token
-      rescue JSON::ParserError
+        IndexFile.parse_json(IndexFile.read_file(path), File.basename(path), expect: Hash)['token'] == @token
+      rescue JSON::ParserError, IndexFile::Refused
         true
       end
 
@@ -409,7 +429,7 @@ module Woods
       # @param path [String]
       # @return [Boolean]
       def stale_file?(path)
-        Time.now - File.mtime(path) > @stale_timeout
+        Time.now - File.lstat(path).mtime > @stale_timeout
       rescue Errno::ENOENT
         false
       end

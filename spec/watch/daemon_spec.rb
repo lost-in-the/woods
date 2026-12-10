@@ -1301,8 +1301,8 @@ RSpec.describe Woods::Watch::Daemon do
       daemon = build
       raced = false
       winner_content = JSON.generate(pid: Process.pid, host: Woods::Watch::Status.host_identity)
-      allow(File).to receive(:read).and_wrap_original do |original, path, *args|
-        result = original.call(path, *args)
+      allow(File).to receive(:open).and_wrap_original do |original, path, *args, &block|
+        result = original.call(path, *args, &block)
         if path == claim_path && !raced
           raced = true
           # Simulate a second starter's create_claim winning the race right
