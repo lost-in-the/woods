@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative '../safe_yaml'
 require_relative '../source_file'
 require_relative '../source_inputs/consumer_errors'
 require_relative '../source_references/runtime_lookup'
@@ -186,16 +187,9 @@ module Woods
       # @param format [Symbol] :solid_queue or :sidekiq_cron
       # @return [Array<ExtractedUnit>]
       def extract_yaml_schedule(file_path, format)
-        source = SourceFile.read(file_path)
-        data = if format == :solid_queue
-                 # Match Solid Queue's trusted Rails configuration loader: ERB
-                 # executes with its real filename (including require_relative).
-                 load_recurring_configuration(file_path, source)
-               else
-                 # Sidekiq remains safe-loaded; aliases allow shared defaults
-                 # without permitting additional deserialized classes (#203).
-                 YAML.safe_load(source, permitted_classes: [Symbol], aliases: true)
-               end
+        source = SourceFile.read_contained(file_path, root: Rails.root, max_bytes: SafeYaml::MAX_BYTES)
+        yaml_text = format == :solid_queue ? SafeYaml.neutralize_erb(source) : source
+        data = SafeYaml.load(yaml_text, permitted_classes: [Symbol], aliases: true)
 
         return [] unless data.is_a?(Hash) && data.any?
 
@@ -206,37 +200,6 @@ module Woods
           next unless config.is_a?(Hash)
 
           build_yaml_unit(task_name, config, file_path, source, format)
-        end
-      end
-
-      def load_recurring_configuration(file_path, source)
-        if defined?(ActiveSupport::ConfigurationFile)
-          utf8_configuration_file.parse(file_path)
-        else
-          # Rails 6.0: preserve the same filename-aware ERB evaluation while
-          # retaining the existing scalar/hash YAML policy.
-          require 'erb'
-          erb = ERB.new(source)
-          erb.filename = file_path
-          YAML.safe_load(erb.result, permitted_classes: [Symbol], aliases: true)
-        end
-      end
-
-      # ActiveSupport::ConfigurationFile with its private reader swapped for
-      # {SourceFile.read}. The stock reader is a bare File.read followed by an
-      # `include?(" ")` check, which raises on multibyte YAML under a
-      # US-ASCII default external encoding. ERB rendering and YAML loading
-      # stay Rails' own. The reader's signature is unchanged since Rails 6.1,
-      # the first version with ConfigurationFile.
-      #
-      # @return [Class] a ConfigurationFile subclass
-      def utf8_configuration_file
-        @utf8_configuration_file ||= Class.new(ActiveSupport::ConfigurationFile) do
-          private
-
-          def read(content_path)
-            SourceFile.read(content_path)
-          end
         end
       end
 
@@ -329,11 +292,11 @@ module Woods
       # @param format [Symbol] :sidekiq_schedule or :sidekiq_scheduler
       # @return [Array<ExtractedUnit>]
       def extract_scheduler_yaml(file_path, format)
-        source = SourceFile.read(file_path)
+        source = SourceFile.read_contained(file_path, root: Rails.root, max_bytes: SafeYaml::MAX_BYTES)
         # Most Sidekiq configs carry no schedule; skip the parse for them.
         return [] if format == :sidekiq_scheduler && !source.include?('schedule')
 
-        data = YAML.safe_load(source, permitted_classes: [Symbol], aliases: true)
+        data = SafeYaml.load(source, permitted_classes: [Symbol], aliases: true)
         return [] unless data.is_a?(Hash) && data.any?
 
         entries = format == :sidekiq_scheduler ? sidekiq_config_schedule(data) : unwrap_environment_nesting(data)
@@ -393,7 +356,7 @@ module Woods
       # @param file_path [String] Path to the schedule.rb file
       # @return [Array<ExtractedUnit>]
       def extract_whenever_schedule(file_path)
-        source = SourceFile.read(file_path)
+        source = SourceFile.read_contained(file_path, root: Rails.root)
         blocks = parse_whenever_blocks(source)
 
         blocks.each_with_index.map do |block, index|
@@ -511,7 +474,7 @@ module Woods
       # @param file_path [String] Path to a Ruby config source
       # @return [Array<ExtractedUnit>]
       def extract_ruby_schedule(file_path)
-        source = SourceFile.read(file_path)
+        source = SourceFile.read_contained(file_path, root: Rails.root)
         return [] unless source.match?(RUBY_SCHEDULE_HINT)
 
         program = ScheduleLiterals.parse(source)

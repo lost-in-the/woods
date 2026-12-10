@@ -311,10 +311,10 @@ RSpec.describe Woods::Extractors::ViewTemplateExtractor do
       end
 
       it 'skips the file and returns empty array' do
-        allow(File).to receive(:read).and_call_original
-        allow(File).to receive(:read).with(
+        allow(Woods::SourceFile).to receive(:read_contained).and_call_original
+        allow(Woods::SourceFile).to receive(:read_contained).with(
           a_string_matching(%r{app/views/broken/index\.html\.erb}),
-          encoding: Encoding::UTF_8
+          anything
         ).and_raise(Errno::EACCES)
 
         units = described_class.new.extract_all
