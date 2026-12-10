@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'pathname'
+require_relative 'diagnostic_redaction'
 
 module Woods
   # @api private

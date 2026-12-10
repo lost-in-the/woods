@@ -320,7 +320,9 @@ module Woods
       # as unmanaged. Deliberately conservative: the sweep deletes managed notes,
       # so when in doubt we must not claim a file as ours.
       def frontmatter_head(abs)
-        File.open(abs, 'r:UTF-8') do |file|
+        flags = File::RDONLY | File::NONBLOCK | File::NOFOLLOW
+        File.open(abs, flags, encoding: Encoding::UTF_8) do |file|
+          return nil unless file.stat.file?
           return nil unless file.gets == "---\n"
 
           lines = []
@@ -333,6 +335,8 @@ module Woods
           end
           nil
         end
+      rescue Errno::ELOOP, Errno::ENXIO
+        nil
       end
 
       def guard_blocks_purge?(stale, managed)

@@ -10,7 +10,11 @@ module Woods
     # resolved runtime secrets from Rails.application.middleware are not persisted
     # into the published index.
     module MiddlewareArgument
-      SENSITIVE_KEY_PATTERN = /password|passwd|pwd|secret|token|api_?key|access_?key|private_?key|auth|credential|dsn/i
+      SENSITIVE_KEY_PATTERN = /
+        password|passwd|pwd|secret|token|api_?key|access_?key|private_?key|
+        signing_?key|client_?key|encryption_?key|auth|credential|dsn|
+        cookie_?secret|session_?secret|hmac|bearer|oauth|jwt
+      /ix
       private_constant :SENSITIVE_KEY_PATTERN
 
       module_function

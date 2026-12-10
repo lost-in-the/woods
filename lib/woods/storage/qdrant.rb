@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
+require 'cgi'
 require 'ipaddr'
 require 'net/http'
 require 'json'
 require 'socket'
 require 'uri'
 require_relative 'vector_store'
+require_relative '../diagnostic_redaction'
 require_relative '../embedding/provider'
 require_relative '../util/host_guard'
 
@@ -70,7 +72,7 @@ module Woods
 
         # Hostnames that always map to loopback regardless of DNS.
         PRIVATE_HOSTNAMES = %w[localhost localhost. ip6-localhost ip6-loopback].freeze
-        COLLECTION_NAME_PATTERN = /\A[a-zA-Z0-9_-]{1,255}\z/
+        COLLECTION_NAME_PATTERN = %r{\A(?!.*\.\.)[^\s/\\?#%\x00-\x1f\x7f]{1,255}\z}
         private_constant :COLLECTION_NAME_PATTERN
 
         # @param url [String] Qdrant server URL
@@ -101,7 +103,7 @@ module Woods
         def self.validate_collection!(collection)
           name = collection.to_s
           unless COLLECTION_NAME_PATTERN.match?(name)
-            raise ArgumentError, "Invalid Qdrant collection name: #{name.inspect}"
+            raise Woods::ConfigurationError, "Invalid Qdrant collection name: #{name.inspect}"
           end
 
           name
@@ -117,7 +119,7 @@ module Woods
           validate_host_visibility!(uri.host.to_s, allow_private_hosts: allow_private_hosts)
           uri
         rescue URI::InvalidURIError => e
-          raise ArgumentError, "Qdrant URL is not a valid URI: #{e.message}"
+          raise ArgumentError, "Qdrant URL is not a valid URI: #{Woods::DiagnosticRedaction.redact(e.message)}"
         end
 
         def self.validate_scheme!(uri)
@@ -130,7 +132,7 @@ module Woods
         def self.validate_host_present!(uri, url)
           return unless uri.host.nil? || uri.host.empty?
 
-          raise ArgumentError, "Qdrant URL must include a host: #{url.inspect}"
+          raise ArgumentError, "Qdrant URL must include a host: #{Woods::DiagnosticRedaction.redact(url.to_s).inspect}"
         end
 
         def self.validate_host_visibility!(host, allow_private_hosts:)
@@ -209,7 +211,7 @@ module Woods
               distance: 'Cosine'
             }
           }
-          request(:put, "/collections/#{@collection}", body)
+          request(:put, collection_path, body)
         end
 
         # Store or update a vector with metadata payload.
@@ -229,7 +231,7 @@ module Woods
               }
             ]
           }
-          request(:put, "/collections/#{@collection}/points", body)
+          request(:put, collection_path('/points'), body)
         end
 
         # Store multiple vectors in a single batch upsert request.
@@ -257,7 +259,7 @@ module Woods
               { id: entry[:id], vector: entry[:vector], payload: entry[:metadata] || {} }
             end
           }
-          request(:put, "/collections/#{@collection}/points", body)
+          request(:put, collection_path('/points'), body)
         end
 
         # Search for similar vectors.
@@ -275,7 +277,7 @@ module Woods
           }
           body[:filter] = build_filter(filters) unless filters.empty?
 
-          response = request(:post, "/collections/#{@collection}/points/search", body)
+          response = request(:post, collection_path('/points/search'), body)
           results = response['result'] || []
 
           results.map do |hit|
@@ -290,22 +292,27 @@ module Woods
         # @see Interface#delete
         def delete(id)
           body = { points: [id] }
-          request(:post, "/collections/#{@collection}/points/delete", body)
+          request(:post, collection_path('/points/delete'), body)
         end
 
         # @see Interface#delete_by_filter
         def delete_by_filter(filters)
           body = { filter: build_filter(filters) }
-          request(:post, "/collections/#{@collection}/points/delete", body)
+          request(:post, collection_path('/points/delete'), body)
         end
 
         # @see Interface#count
         def count
-          response = request(:post, "/collections/#{@collection}/points/count", { exact: true })
+          response = request(:post, collection_path('/points/count'), { exact: true })
           response['result']['count']
         end
 
         private
+
+        def collection_path(suffix = '')
+          encoded = CGI.escape(@collection).gsub('+', '%20')
+          "/collections/#{encoded}#{suffix}"
+        end
 
         # Cap interpolated response bodies so misconfigured Qdrant responses
         # (e.g. proxied HTML error pages) don't unbounded-leak into logs or

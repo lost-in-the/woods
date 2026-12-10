@@ -3,6 +3,7 @@
 require 'net/http'
 require 'json'
 require 'fiber'
+require_relative '../diagnostic_redaction'
 
 module Woods
   # Standalone-load guard: the Qdrant store requires this file on its own.

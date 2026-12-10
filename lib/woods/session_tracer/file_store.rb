@@ -55,6 +55,7 @@ module Woods
         with_store_lock(create: true) do
           path = session_path(session_id)
           basename = File.basename(path)
+          refuse_hardlink!(path, basename)
           FileUtils.rm_f(path) if File.exist?(path) && expired?(path)
           text = Woods::IndexFile.read_if_present(@base_dir, basename)
           lines = text ? text.lines.last(@max_requests_per_session - 1) : []
@@ -62,6 +63,14 @@ module Woods
           prune_sessions!
         end
       end
+
+      def refuse_hardlink!(path, basename)
+        stat = File.lstat(path)
+        raise Woods::IndexFile::Refused.new(:hard_link, basename) if stat.file? && stat.nlink > 1
+      rescue Errno::ENOENT
+        nil
+      end
+      private :refuse_hardlink!
 
       # Read all request records for a session, ordered by file line order (timestamp).
       #

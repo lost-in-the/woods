@@ -26,14 +26,10 @@ module Woods
     #   hard-linked file opened for writing
     def open_file(path, flags, perm = nil)
       relative = File.basename(path.to_s)
-      truncate = (flags & File::TRUNC) != 0
       open_flags = (flags & ~File::TRUNC) | File::NOFOLLOW | File::NONBLOCK
       File.open(path.to_s, open_flags, *[perm].compact) do |file|
-        stat = file.stat
-        raise Refused.new(:non_regular, relative) unless stat.file?
-        raise Refused.new(:hard_link, relative) if stat.nlink > 1 && flags.anybits?(WRITE_FLAGS)
-
-        file.truncate(0) if truncate
+        validate_open_stat!(file.stat, flags, relative)
+        file.truncate(0) if flags.anybits?(File::TRUNC)
         yield file
       end
     rescue Errno::ELOOP
@@ -41,5 +37,11 @@ module Woods
     rescue Errno::ENXIO
       raise Refused.new(:non_regular, relative), cause: nil
     end
+
+    def validate_open_stat!(stat, flags, relative)
+      raise Refused.new(:non_regular, relative) unless stat.file?
+      raise Refused.new(:hard_link, relative) if stat.nlink > 1 && flags.anybits?(WRITE_FLAGS)
+    end
+    private_class_method :validate_open_stat!
   end
 end

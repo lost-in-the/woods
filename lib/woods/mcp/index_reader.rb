@@ -48,7 +48,7 @@ module Woods
       MAX_TRAVERSE_DEPTH = 10
       MAX_TRAVERSE_NODES = 10_000
       MAX_TRAVERSE_EDGES = 100_000
-      LEGACY_UNSAFE_REGEX = /[+*?{]|\\[1-9]/
+      LEGACY_UNSAFE_REGEX = /[+*?{]|\\[1-9]|\\k</
       private_constant :LEGACY_UNSAFE_REGEX
 
       # @param index_dir [String] Path to extraction output directory
@@ -220,7 +220,8 @@ module Woods
 
         # When only prefix/suffix are provided, the regex acts as a match-all
         # wildcard so the existing phase-1/phase-2 pipeline still works.
-        pattern = compile_search_pattern(query.to_s.empty? ? '.*' : query)
+        raw_query = query.to_s.empty? ? '.*' : query.to_s
+        pattern, literal_fallback = compile_search_pattern_with_mode(raw_query)
         max_scan_env = ENV.fetch('WOODS_SEARCH_MAX_SCAN', '').to_s.strip
         max_scan = max_scan_env.empty? ? DEFAULT_SEARCH_MAX_SCAN : max_scan_env.to_i
         max_scan = DEFAULT_SEARCH_MAX_SCAN if max_scan <= 0
@@ -229,6 +230,10 @@ module Woods
 
         results = []
         notes = []
+        if literal_fallback
+          notes << 'Query matched as literal text on Ruby < 3.2 ' \
+                   '(regex quantifiers/backreferences disabled for ReDoS safety)'
+        end
         phase2_scanned = 0
         partial = false
 
@@ -447,20 +452,28 @@ module Woods
       # @param query [String] Raw regex pattern
       # @return [Regexp] Compiled case-insensitive pattern
       def compile_search_pattern(query)
+        compile_search_pattern_with_mode(query).first
+      end
+
+      def compile_search_pattern_with_mode(query)
         raw = query.to_s
         if raw.length > MAX_SEARCH_PATTERN_LENGTH
-          return Regexp.new(Regexp.escape(raw[0, MAX_SEARCH_PATTERN_LENGTH]), Regexp::IGNORECASE)
+          return [Regexp.new(Regexp.escape(raw[0, MAX_SEARCH_PATTERN_LENGTH]), Regexp::IGNORECASE), false]
         end
 
         if Regexp.respond_to?(:timeout=)
-          Regexp.new(raw, Regexp::IGNORECASE, timeout: SEARCH_PATTERN_TIMEOUT)
-        elsif raw != '.*' && LEGACY_UNSAFE_REGEX.match?(raw)
-          Regexp.new(Regexp.escape(raw), Regexp::IGNORECASE)
+          [Regexp.new(raw, Regexp::IGNORECASE, timeout: SEARCH_PATTERN_TIMEOUT), false]
+        elsif unsafe_legacy_regex?(raw)
+          [Regexp.new(Regexp.escape(raw), Regexp::IGNORECASE), true]
         else
-          Regexp.new(raw, Regexp::IGNORECASE)
+          [Regexp.new(raw, Regexp::IGNORECASE), false]
         end
       rescue RegexpError
-        Regexp.new(Regexp.escape(raw), Regexp::IGNORECASE)
+        [Regexp.new(Regexp.escape(raw), Regexp::IGNORECASE), false]
+      end
+
+      def unsafe_legacy_regex?(raw)
+        raw != '.*' && LEGACY_UNSAFE_REGEX.match?(raw)
       end
 
       def safe_pattern_match?(pattern, text)

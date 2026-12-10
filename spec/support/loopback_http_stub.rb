@@ -15,7 +15,7 @@ require 'socket'
 #   stub.log                      # => [[label, connection_number], ...]
 #   stub.release!
 #   stub.close
-class LoopbackHttpStub
+class LoopbackHttpStub # rubocop:disable Metrics/ClassLength
   # @return [Integer]
   attr_reader :port
 
@@ -132,16 +132,28 @@ class LoopbackHttpStub
 
   def read_request(socket)
     line = socket.gets("\r\n") or return nil
+    headers = read_headers(socket)
+    verb, path = line.split(' ', 3)
+    length = headers.fetch('content-length', '0').to_i
+    body = read_body(socket, length)
+    return nil if body.nil?
+
+    [verb, path, body]
+  end
+
+  def read_headers(socket)
     headers = {}
     while (header = socket.gets("\r\n")) && header != "\r\n"
       key, value = header.split(':', 2)
       headers[key.downcase] = value.strip
     end
-    verb, path = line.split(' ', 3)
-    length = headers.fetch('content-length', '0').to_i
-    body = length.positive? ? socket.read(length) : ''
-    return nil if length.positive? && (body.nil? || body.bytesize < length)
+    headers
+  end
 
-    [verb, path, body]
+  def read_body(socket, length)
+    return '' unless length.positive?
+
+    body = socket.read(length)
+    body && body.bytesize == length ? body : nil
   end
 end

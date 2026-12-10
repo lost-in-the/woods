@@ -26,6 +26,10 @@ require 'woods/retrieval/context_assembler'
 require 'woods/mcp/index_reader'
 require 'woods/mcp/origin_policy'
 require 'woods/mcp/errors'
+require 'woods/console/sql_table_scanner'
+require 'woods/console/sql_validator'
+require 'woods/console/table_gate'
+require 'woods/console/server'
 require 'woods/ruby_analyzer/mermaid_renderer'
 require 'woods/session_tracer/file_store'
 
@@ -34,8 +38,9 @@ RSpec.describe 'Wave 2 non-Console security hardening (1.6.6)' do
     it 'disables untrusted git config hooks and fsmonitor' do
       argv = described_class.argv('/tmp', 'status')
       expect(argv).to include(
-        'core.fsmonitor=false', 'core.pager=cat', 'diff.external=',
-        'protocol.ext.allow=never', 'core.sshCommand=false'
+        'core.fsmonitor=false', 'core.hooksPath=/dev/null', 'core.pager=cat',
+        'diff.external=', 'protocol.file.allow=never', 'protocol.ext.allow=never',
+        'core.sshCommand=false'
       )
       expect(described_class::CHILD_ENV['GIT_OPTIONAL_LOCKS']).to eq('0')
       expect(described_class.safe_ref?('--upload-pack=sh')).to be(false)
@@ -140,11 +145,19 @@ RSpec.describe 'Wave 2 non-Console security hardening (1.6.6)' do
   end
 
   describe Woods::Storage::VectorStore::Qdrant do
-    it 'rejects traversal collection names and ::ffff:0.0.0.0' do
+    it 'accepts valid dotted/@ collection names and rejects traversal and ::ffff:0.0.0.0' do
+      %w[myapp.production app@prod woods_units].each do |valid|
+        expect { described_class.new(url: 'https://qdrant.example.com', collection: valid) }.not_to raise_error
+      end
       expect { described_class.new(url: 'https://qdrant.example.com', collection: '../cluster?x=1#') }
-        .to raise_error(ArgumentError, /Invalid Qdrant collection name/)
+        .to raise_error(Woods::ConfigurationError, /Invalid Qdrant collection name/)
       expect { described_class.validate_url!('http://[::ffff:0.0.0.0]:6333') }
         .to raise_error(ArgumentError, %r{private/loopback})
+    end
+
+    it 'redacts credentials in invalid URL errors' do
+      expect { described_class.validate_url!('http://user:s3cr3t@bad host:6333') }
+        .to raise_error(ArgumentError) { |err| expect(err.message).not_to include('s3cr3t') }
     end
 
     it 'redacts api_key and bearer tokens from error responses' do
@@ -205,6 +218,38 @@ RSpec.describe 'Wave 2 non-Console security hardening (1.6.6)' do
         end
 
         expect { store.record('x' * 181, { 'path' => '/long' }) }.to raise_error(ArgumentError, /180 bytes/)
+      end
+    end
+  end
+
+  describe 'Wave 2 review-follow-up guards (1.6.6)' do
+    it 'blocks sqlite_dbpage, dbstat, ts_stat, and MATERIALIZED writable CTEs' do
+      gate = Woods::Console::TableGate.new(blocked_tables: [], model_tables: {})
+      expect { gate.check_sql!('SELECT * FROM sqlite_dbpage') }.to raise_error(Woods::Console::TableGateError)
+      expect { gate.check_sql!('SELECT * FROM dbstat') }.to raise_error(Woods::Console::TableGateError)
+
+      validator = Woods::Console::SqlValidator.new
+      expect { validator.validate!("SELECT * FROM ts_stat('SELECT 1')") }
+        .to raise_error(Woods::Console::SqlValidationError)
+      expect { validator.validate!('WITH d AS MATERIALIZED (UPDATE users SET a = 1 RETURNING *) SELECT * FROM d') }
+        .to raise_error(Woods::Console::SqlValidationError)
+    end
+
+    it 'keeps FROM scanning past keyword-named columns and preserves benign production.rb' do
+      sql = 'SELECT * FROM users a JOIN blocked b ON a.where = b.id'
+      expect(Woods::Console::SqlTableScanner.identifiers_in(sql)).to include('users', 'blocked')
+
+      extractor = Woods::Extractors::ConfigurationExtractor.allocate
+      sample = "config.action_mailer.default_url_options = { host: 'example.com' }\n"
+      expect(extractor.send(:redact_source, sample)).to eq(sample)
+    end
+
+    it 'does not hang on FIFO .md entries when scanning Obsidian frontmatter' do
+      Dir.mktmpdir('woods-fifo-166') do |dir|
+        fifo = File.join(dir, 'trap.md')
+        File.mkfifo(fifo)
+        exporter = Woods::Obsidian::VaultExporter.allocate
+        expect(exporter.send(:frontmatter_head, fifo)).to be_nil
       end
     end
   end

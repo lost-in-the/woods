@@ -300,9 +300,8 @@ module Woods
       end
 
       def redact_source(text)
-        redacted = DiagnosticRedaction.redact(text.to_s)
         @credential_scanner ||= Woods::Console::CredentialScanner.new
-        @credential_scanner.scan(redacted).first
+        @credential_scanner.scan(text.to_s).first
       end
 
       # Build metadata hash for the unit.

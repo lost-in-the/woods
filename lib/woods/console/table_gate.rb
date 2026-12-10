@@ -29,6 +29,7 @@ module Woods
         pg_stats pg_stats_ext pg_stats_ext_exprs pg_statistic pg_statistic_ext_data
         pg_largeobject pg_largeobject_metadata pg_user_mappings pg_foreign_server
         sqlite_master sqlite_schema sqlite_temp_master sqlite_temp_schema
+        sqlite_dbpage sqlite_dbptr sqlite_stmt dbstat
       ].to_set.freeze
 
       # @param blocked_tables [Array<String>] case-insensitive; bare names match every schema.
@@ -110,7 +111,7 @@ module Woods
         schemas = parts[0...-1]
         schemas.any? { |s| SYSTEM_CATALOG_SCHEMAS.include?(s) } ||
           SYSTEM_CATALOG_TABLES.include?(table) ||
-          table.start_with?('pragma_')
+          table.start_with?('pragma_', 'sqlite_')
       end
 
       def system_catalog_message(name)

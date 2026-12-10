@@ -41,8 +41,10 @@ module Woods
     # external diff drivers, or transport helpers during read-only inspection.
     SAFE_CONFIG_ARGS = [
       '-c', 'core.fsmonitor=false',
+      '-c', 'core.hooksPath=/dev/null',
       '-c', 'core.pager=cat',
       '-c', 'diff.external=',
+      '-c', 'protocol.file.allow=never',
       '-c', 'protocol.ext.allow=never',
       '-c', 'core.sshCommand=false'
     ].freeze

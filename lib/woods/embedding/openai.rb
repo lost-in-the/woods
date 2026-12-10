@@ -2,6 +2,7 @@
 
 require 'net/http'
 require 'json'
+require_relative '../diagnostic_redaction'
 require_relative 'provider'
 
 module Woods

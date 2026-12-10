@@ -65,7 +65,7 @@ module Woods
         |\bLOCK\s+IN\s+SHARE\s+MODE\b
       /xi
       WITH_ATTACHED_DML_PATTERN = /\bWITH\b[\s\S]*?\)\s*(?:DELETE|UPDATE|INSERT|MERGE)\b/i
-      AS_BODY_PATTERN = /\bAS\s*\(/i
+      AS_BODY_PATTERN = /\bAS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(/i
       WRITABLE_CTE_BODY_PATTERN = /\A\s*\(?\s*(?:DELETE|UPDATE|INSERT)\b/i
 
       # Dangerous functions that can be used for DoS, file access, dynamic SQL
@@ -83,7 +83,7 @@ module Woods
         query_to_xml table_to_xml schema_to_xml database_to_xml
         query_to_xmlschema table_to_xmlschema query_to_xml_and_xmlschema cursor_to_xml
         dblink dblink_exec dblink_connect dblink_connect_u dblink_send_query
-        repeat lpad rpad
+        ts_stat repeat lpad rpad
       ].freeze
 
       # Matches attribute notation: a name selected with `.` from a

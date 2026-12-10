@@ -193,6 +193,18 @@ module Woods
       ].to_set.freeze
       private_constant :PG_ATTRIBUTE_FUNCTIONS
 
+      CTE_NAME_PATTERN = /
+        \b(?:WITH\s+(?:RECURSIVE\s+)?|,\s*)
+        ([A-Za-z_][A-Za-z0-9_$]*|"(?:""|[^"])+")
+        \s*(?:\([^)]*\))?\s+AS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(
+      /ix
+      private_constant :CTE_NAME_PATTERN
+
+      SQL_NON_CALL_KEYWORDS = %w[
+        FROM JOIN ON WHERE AND OR IN NOT AS SELECT WITH TABLE VALUES CASE WHEN THEN ELSE
+      ].to_set.freeze
+      private_constant :SQL_NON_CALL_KEYWORDS
+
       def refuse_parenthesized_join_factors!(stripped)
         SqlTableScanner.relation_factors(stripped).each do |factor|
           trimmed = factor.to_s.strip
@@ -207,15 +219,51 @@ module Woods
 
       def refuse_postgres_attribute_function_calls!(stripped)
         table_aliases = postgres_relation_table_map(stripped)
+        cte_names = postgres_cte_names(stripped)
         tokens = sql_policy_tokens(stripped)
         clauses = {}
         query_levels = {}
+        call_depths = postgres_function_call_depths(tokens)
         tokens.each_with_index do |token, index|
           clause = sql_clause_at_token(token, clauses, query_levels)
+          check_postgres_qualified_star_arg!(tokens, index, clause, call_depths)
           next unless postgres_qualified_member?(tokens, index, clause)
 
-          check_postgres_qualified_member!(tokens[index - 1], tokens[index + 1], table_aliases)
+          check_postgres_qualified_member!(tokens[index - 1], tokens[index + 1], table_aliases, cte_names)
         end
+      end
+
+      def postgres_cte_names(stripped)
+        names = Set.new
+        stripped.scan(CTE_NAME_PATTERN) do |match|
+          names << sql_unquote(match[0]).downcase
+        end
+        names
+      end
+
+      def postgres_function_call_depths(tokens)
+        depths = Set.new
+        tokens.each_with_index do |tok, idx|
+          next unless tok[:text] == '(' && idx.positive?
+
+          prev = tokens[idx - 1][:text]
+          next unless prev.match?(/\A[A-Za-z_"][A-Za-z0-9_$"']*\z/)
+          next if SQL_NON_CALL_KEYWORDS.include?(prev.upcase)
+
+          depths << (tok[:depth] + 1)
+        end
+        depths
+      end
+
+      def check_postgres_qualified_star_arg!(tokens, index, clause, call_depths)
+        return if [nil, 'FROM', 'JOIN', 'STRAIGHT_JOIN'].include?(clause)
+        return unless index.positive? && tokens[index][:text] == '.'
+        return unless sql_unquote(tokens.dig(index + 1, :text).to_s) == '*'
+        return unless call_depths.include?(tokens[index][:depth])
+
+        qualifier = sql_unquote(tokens[index - 1][:text])
+        raise ValidationError,
+              "Rejected: qualified wildcard '#{qualifier}.*' cannot be passed inside a function call in console_sql."
       end
 
       def postgres_qualified_member?(tokens, index, clause)
@@ -226,10 +274,23 @@ module Woods
         ident && sql_unquote(ident) != '*' && tokens.dig(index + 2, :text) != '('
       end
 
-      def check_postgres_qualified_member!(qual_tok, ident_tok, table_aliases)
+      def check_postgres_qualified_member!(qual_tok, ident_tok, table_aliases, cte_names)
         qualifier = sql_unquote(qual_tok[:text]).downcase
         ident = sql_unquote(ident_tok[:text]).downcase
-        table = table_aliases[qualifier] || qualifier
+        table = table_aliases.key?(qualifier) ? table_aliases[qualifier] : qualifier
+        refuse_derived_or_cte_member!(qualifier, ident, table, table_aliases, cte_names)
+        verify_postgres_table_column!(qualifier, ident, table)
+      end
+
+      def refuse_derived_or_cte_member!(qualifier, ident, table, table_aliases, cte_names)
+        return unless (table_aliases.key?(qualifier) && table.nil?) || cte_names.include?(table)
+
+        raise ValidationError,
+              "Rejected: qualified member '#{qualifier}.#{ident}' on derived table or CTE alias '#{qualifier}' " \
+              'is not allowed in console_sql (PostgreSQL attribute-notation function risk).'
+      end
+
+      def verify_postgres_table_column!(qualifier, ident, table)
         columns = known_columns_for_table(table)
         if columns
           return if columns.include?(ident)
@@ -246,12 +307,14 @@ module Woods
       def postgres_relation_table_map(stripped)
         SqlTableScanner.relation_factors(stripped).each_with_object({}) do |factor, map|
           ident = SqlTableScanner.send(:lead_identifier, factor)
-          next unless ident
-
-          table = ident.split('.').last.to_s.downcase
-          map[table] = table
           alias_name = sql_relation_alias(factor)
-          map[alias_name.downcase] = table if alias_name
+          if ident
+            table = ident.split('.').last.to_s.downcase
+            map[table] = table
+            map[alias_name.downcase] = table if alias_name
+          elsif alias_name
+            map[alias_name.downcase] = nil
+          end
         end
       end
 
@@ -542,13 +605,13 @@ module Woods
 
       def sql_relation_names(factor)
         identifier = /(?:[A-Za-z_\u0080-\u{10ffff}][A-Za-z0-9_$\u0080-\u{10ffff}]*|"(?:""|[^"])+"|`(?:``|[^`])+`)/u
-        source = /\A\s*(?:ONLY\b\s*\(?\s*)?(#{identifier})(?:\s*\.\s*(#{identifier}))?/i
+        source = /\A\s*(?:ONLY\b\s*\(?\s*)?(#{identifier})(?:\s*\.\s*(#{identifier}))?(?:\s*\.\s*(#{identifier}))?/i
         match = source.match(factor)
-        names = match ? [match[2] || match[1]] : []
+        names = match ? [match[3] || match[2] || match[1]] : []
         name = sql_relation_alias(factor)
         names << name if name
 
-        names.map { |name| sql_unquote(name) }
+        names.map { |n| sql_unquote(n) }
       end
 
       # Only the token immediately after the source can declare its alias.
