@@ -3325,8 +3325,10 @@ module Woods
           dir = index_dir.to_s
           return nil unless File.directory?(dir)
 
-          output, _stderr, status = Open3.capture3(Woods::GitCommand::CHILD_ENV,
-                                                   'git', '-C', dir, 'status', '--porcelain')
+          output, _stderr, status = Open3.capture3(
+            Woods::GitCommand::CHILD_ENV,
+            'git', *Woods::GitCommand::SAFE_CONFIG_ARGS, '-C', dir, 'status', '--porcelain'
+          )
           status.success? ? output : nil
         rescue StandardError
           nil
@@ -3348,8 +3350,6 @@ module Woods
         # @return [Hash]
         def watch_section(index_dir)
           return { state: 'absent' } unless index_dir
-
-          path = File.join(index_dir.to_s, Woods::Watch::Status::FILENAME)
 
           # `recorded_state` is whatever the daemon last wrote, and a `kill -9`'d
           # daemon leaves `running` behind forever. `state` is derived from the

@@ -28,8 +28,24 @@ module Woods
     # Environment variable naming the explicitly selected git directory.
     OVERRIDE_KEY = 'WOODS_GIT_DIR'
 
-    # Child environment that skips the optional index write a read can make.
-    CHILD_ENV = { 'GIT_OPTIONAL_LOCKS' => '0' }.freeze
+    # Child environment that skips optional index writes and blocks repo- or
+    # environment-configured external pagers and diff helpers.
+    CHILD_ENV = {
+      'GIT_OPTIONAL_LOCKS' => '0',
+      'GIT_PAGER' => 'cat',
+      'GIT_EXTERNAL_DIFF' => nil
+    }.freeze
+
+    # Config overrides prepended to every git invocation so an untrusted
+    # repository's `.git/config` cannot execute hooks, fsmonitors, pagers,
+    # external diff drivers, or transport helpers during read-only inspection.
+    SAFE_CONFIG_ARGS = [
+      '-c', 'core.fsmonitor=false',
+      '-c', 'core.pager=cat',
+      '-c', 'diff.external=',
+      '-c', 'protocol.ext.allow=never',
+      '-c', 'core.sshCommand=false'
+    ].freeze
 
     module_function
 
@@ -40,9 +56,19 @@ module Woods
     def argv(root, *args, env: ENV)
       root = root.to_s
       override = env[OVERRIDE_KEY]
-      return ['git', '-C', root, *args] if override.nil? || override.empty?
+      return ['git', *SAFE_CONFIG_ARGS, '-C', root, *args] if override.nil? || override.empty?
 
-      ['git', '--git-dir', override, '--work-tree', root, '-C', root, *args]
+      ['git', *SAFE_CONFIG_ARGS, '--git-dir', override, '--work-tree', root, '-C', root, *args]
+    end
+
+    # Whether +ref+ is safe to pass as a git revision or range argument (cannot
+    # be parsed as a leading option flag and carries no NUL or whitespace).
+    #
+    # @param ref [String, nil]
+    # @return [Boolean]
+    def safe_ref?(ref)
+      text = ref.to_s
+      !text.empty? && !text.start_with?('-') && !text.match?(/[\s\0]/)
     end
   end
 end

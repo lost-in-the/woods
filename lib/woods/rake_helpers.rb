@@ -410,11 +410,11 @@ module Woods
     #   predates the record
     def woods_schema_readability_warning(output_dir)
       require 'woods/schema_readability'
-      path = woods_payload_dir(output_dir).join('manifest.json')
-      manifest = path.exist? ? JSON.parse(Woods::AtomicFile.read(path)) : nil
+      text = Woods::IndexFile.read_file_if_present(woods_payload_dir(output_dir).join('manifest.json'))
+      manifest = text && Woods::IndexFile.parse_json(text, 'manifest.json', expect: Hash)
       warning = Woods::SchemaReadability.warning(Woods::SchemaReadability.from_manifest(manifest))
       "WARNING: #{warning}" if warning
-    rescue JSON::ParserError
+    rescue JSON::ParserError, Woods::IndexFile::Refused
       nil
     end
 
@@ -519,12 +519,14 @@ module Woods
     #   of any rename included), or nil paths plus a human-readable failure when
     #   the range could not be resolved
     def woods_changed_paths_for_range(range, root: Rails.root)
+      return [nil, 'invalid git range'] unless Woods::GitCommand.safe_ref?(range)
+
       require 'open3'
       output, error, status = Open3.capture3(
         Woods::GitCommand::CHILD_ENV,
         *Woods::GitCommand.argv(
           root, '-c', 'core.quotePath=false',
-          'diff', '--relative', '--name-status', '-z', '--no-renames', range, '--', '.'
+          'diff', '--no-ext-diff', '--relative', '--name-status', '-z', '--no-renames', range, '--', '.'
         )
       )
       return [woods_parse_git_diff_name_status(output), nil] if status.success?
