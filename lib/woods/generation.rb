@@ -6,6 +6,7 @@ require 'digest'
 require 'securerandom'
 
 require_relative 'atomic_file'
+require_relative 'index_file'
 
 module Woods
   # A monotonic marker for "which version of the index is on disk".
@@ -104,9 +105,20 @@ module Woods
     # A writer must use {#current!}: reading a corrupt marker as "nothing
     # published" would republish as generation 1 over a retained gen-1.
     #
+    # The leniency covers a missing, unreadable or unparseable marker only.
+    # A marker that parses to something other than an object (a JSON string,
+    # an array, a number, null) raises TypeError, as an array or a number
+    # always did, so a reader that judges the marker reports it invalid.
+    #
     # @return [Marker]
+    # @raise [TypeError] when the marker is not a JSON object
     def current
-      data = JSON.parse(AtomicFile.read_contained(@path, root: root))
+      text = IndexFile.read_file_if_present(@path)
+      return UNPUBLISHED unless text
+
+      data = IndexFile.parse_json(text, 'generation.json')
+      raise TypeError, 'generation.json is not a JSON object' unless data.is_a?(Hash)
+
       Marker.new(
         number: data['number'].to_i,
         token: data['token'],
@@ -114,7 +126,7 @@ module Woods
         reason: data['reason'],
         payload: data['payload']
       )
-    rescue JSON::ParserError, EncodingError, SystemCallError, IOError
+    rescue JSON::ParserError, SystemCallError, IndexFile::Refused
       UNPUBLISHED
     end
 
@@ -122,8 +134,13 @@ module Woods
     # markers still describe legacy flat indexes; malformed existing files do not.
     # @return [Marker]
     # @raise [InvalidMarker] if the existing marker cannot identify a generation
+    # The marker is read through {IndexFile}: one that is a symlink or not a
+    # regular file is invalid, never followed.
     def current!
-      data = JSON.parse(AtomicFile.read_contained(@path, root: root))
+      text = IndexFile.read_file_if_present(@path)
+      return UNPUBLISHED unless text
+
+      data = JSON.parse(text)
       raise InvalidMarker, 'Published generation marker has an invalid shape' unless valid_marker_data?(data)
       raise InvalidMarker, 'Published generation payload path is malformed' if data['payload']&.include?("\0")
 
@@ -131,8 +148,12 @@ module Woods
                  reason: data['reason'], payload: data['payload'])
     rescue Errno::ENOENT
       UNPUBLISHED
-    rescue JSON::ParserError, EncodingError, SystemCallError, IOError
-      raise InvalidMarker, 'Published generation marker is unreadable or malformed'
+    rescue IndexFile::Refused => e
+      return UNPUBLISHED if e.reason == :missing
+
+      raise InvalidMarker, "Published generation marker refused: #{e.message}", cause: nil
+    rescue JSON::ParserError, EncodingError, SystemCallError => e
+      raise InvalidMarker, 'Published generation marker is unreadable or malformed', cause: IndexFile.failure_cause(e)
     end
 
     # Advance to the next generation.

@@ -129,12 +129,12 @@ RSpec.describe 'Session context identity' do
 
   it 'refuses a missing listed sibling rather than choosing the surviving type' do
     File.unlink(unit_path('Shared', 'poros'))
-    expect { assembler.assemble('trace') }.to raise_error(Errno::ENOENT)
+    expect { assembler.assemble('trace') }.to raise_error(IOError, /missing unit file/)
   end
 
   it 'refuses a corrupt listed sibling rather than choosing the surviving type' do
     File.write(unit_path('Shared', 'poros'), '{broken')
-    expect { assembler.assemble('trace') }.to raise_error(JSON::ParserError)
+    expect { assembler.assemble('trace') }.to raise_error(IOError, /malformed unit file/)
   end
 
   it 'refuses a sibling whose body claims a different typed identity' do

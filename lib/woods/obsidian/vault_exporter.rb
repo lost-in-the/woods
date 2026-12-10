@@ -6,6 +6,7 @@ require 'yaml'
 require 'pathname'
 require 'woods'
 require 'woods/atomic_file'
+require 'woods/index_file'
 require_relative 'errors'
 require_relative 'name_mapper'
 require_relative 'note_builder'
@@ -64,6 +65,7 @@ module Woods
                      output: $stdout)
         @obsidian = obsidian
         @config = config
+        @index_dir = index_dir
         @vault = Pathname.new(vault_path.to_s)
         @reader = reader || build_reader(index_dir)
         @include_source = include_source
@@ -78,6 +80,7 @@ module Woods
       # @return [Hash] { exported:, indexes:, swept:, skipped:, errors: }
       def export_all
         with_pinned_index do
+          refuse_linked_vault!
           graph = @reader.raw_graph_data || {}
           prepare_graph(graph)
           @pagerank = graph['pagerank'] || {}
@@ -102,9 +105,9 @@ module Woods
           warn_foreign unless owned
           { exported: exported, indexes: indexes, swept: swept, skipped: skipped, errors: cap_errors(errors) }
         rescue StandardError => e
-          log "  Export stopped: #{e.class}: #{e.message}"
+          log "  Export stopped: #{Woods::IndexFile.reported_failure(e)}"
           { exported: 0, indexes: 0, swept: 0, skipped: skipped || 0,
-            errors: cap_errors(Array(errors) + ["#{e.class}: #{e.message}"]) }
+            errors: cap_errors(Array(errors) + [Woods::IndexFile.reported_failure(e)]) }
         ensure
           @planned_writes = nil
         end
@@ -189,7 +192,7 @@ module Woods
                end
         unit if unit && unit['identifier'] == id.first && unit['type'] == id.last
       rescue StandardError => e
-        log "  skipped #{id}: #{e.class}: #{e.message}"
+        log "  skipped #{id}: #{Woods::IndexFile.reported_failure(e)}"
         nil
       end
 
@@ -269,7 +272,7 @@ module Woods
           written << rel
           exported += 1
         rescue StandardError => e
-          errors << "#{id}: #{e.class}: #{e.message}"
+          errors << "#{id}: #{Woods::IndexFile.reported_failure(e)}"
         end
         exported
       end
@@ -379,7 +382,7 @@ module Woods
 
         stale.sort.count do |rel|
           path = @vault.join(rel)
-          next false unless safe_inside_vault?(path) && path.file?
+          next false unless safe_inside_vault?(path) && path.file? && regular_in_index?(rel)
 
           File.delete(path)
           true
@@ -417,7 +420,7 @@ module Woods
       # as unmanaged. Deliberately conservative: the sweep deletes managed notes,
       # so when in doubt we must not claim a file as ours.
       def frontmatter_head(abs)
-        File.open(abs, 'r:UTF-8') do |file|
+        open_note(abs) do |file|
           return nil unless file.gets == "---\n"
 
           lines = []
@@ -429,6 +432,48 @@ module Woods
             lines << line
           end
           nil
+        end
+      end
+
+      # A vault below an index directory (the index exported, or the
+      # configured output directory) is an index path: the vault root and
+      # every directory above it there must be real directories, judged
+      # before anything is planned, written or swept. A vault anywhere else
+      # is used as given, through a link included.
+      #
+      # @raise [IndexFile::Refused]
+      def refuse_linked_vault!
+        @vault_in_index = IndexFile.host_index_directory([@index_dir, IndexFile.configured_index_dir], @vault)
+        root, relative = @vault_in_index
+        IndexFile.writable_directory(root, relative, create: false) if root && relative != '.'
+      end
+
+      # @param rel [String] vault-relative
+      # @return [String, nil] the path below the index root, nil for a vault outside it
+      def index_relative(rel)
+        return nil unless @vault_in_index
+
+        relative = @vault_in_index.last
+        relative == '.' ? rel : File.join(relative, rel)
+      end
+
+      # Whether a note may be removed: below the index only a regular file
+      # reached through real directories ({IndexFile.regular_file?}).
+      def regular_in_index?(rel)
+        below = index_relative(rel)
+        below.nil? || IndexFile.regular_file?(@vault_in_index.first, below)
+      rescue IndexFile::Refused
+        false
+      end
+
+      # @yieldparam file [File] the note, read as UTF-8
+      def open_note(abs, &block)
+        below = index_relative(Pathname.new(abs.to_s).relative_path_from(@vault).to_s)
+        return File.open(abs, 'r:UTF-8', &block) unless below
+
+        IndexFile.open(@vault_in_index.first, below) do |file|
+          file.set_encoding(Encoding::UTF_8)
+          block.call(file)
         end
       end
 

@@ -6,6 +6,7 @@ require 'json'
 require 'pathname'
 require 'set'
 require_relative 'atomic_file'
+require_relative 'index_file'
 require_relative 'git_log'
 require_relative 'git_line_stats'
 
@@ -103,8 +104,8 @@ module Woods
     # @return [Hash, nil] the published table, or nil when the generation has none
     # @raise [JSON::ParserError] when the file does not parse
     def self.read(payload_dir)
-      path = Pathname(payload_dir).join(FILENAME)
-      path.file? ? JSON.parse(AtomicFile.read(path)) : nil
+      text = IndexFile.read_file_if_present(Pathname(payload_dir).join(FILENAME))
+      text && Woods::IndexFile.parse_json(text, FILENAME, expect: Hash)
     end
 
     # Remove the generation's table, if it has one.

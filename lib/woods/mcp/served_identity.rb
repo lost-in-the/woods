@@ -5,6 +5,7 @@ require 'pathname'
 require_relative '../atomic_file'
 require_relative '../build_identity'
 require_relative '../generation'
+require_relative '../index_file'
 
 module Woods
   module MCP
@@ -419,12 +420,13 @@ module Woods
         end
 
         def read_manifest(generation, marker)
-          payload_dir = generation.payload_dir(marker)
-          path = payload_dir.join('manifest.json')
-          stat = File.lstat(path.to_s)
-          return unless stat.file? && stat.size <= MAX_MANIFEST_BYTES
+          payload = generation.payload_dir(marker)
+          return unless IndexFile.present?(payload, 'manifest.json')
 
-          data = JSON.parse(AtomicFile.read_contained(path, root: payload_dir))
+          text = IndexFile.open(payload, 'manifest.json') { |file| file.read(MAX_MANIFEST_BYTES + 1) }.to_s
+          return if text.bytesize > MAX_MANIFEST_BYTES
+
+          data = JSON.parse(text.force_encoding(Encoding::UTF_8))
           data.is_a?(Hash) ? data : nil
         rescue StandardError
           nil

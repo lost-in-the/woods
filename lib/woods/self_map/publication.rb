@@ -5,6 +5,7 @@ require 'fileutils'
 require 'tmpdir'
 require_relative '../atomic_file'
 require_relative '../coordination/pipeline_lock'
+require_relative '../index_file'
 
 module Woods
   module SelfMap
@@ -20,8 +21,9 @@ module Woods
         key = Digest::SHA256.hexdigest(files.sort.map { |name, body| "#{name}\0#{body}" }.join("\0"))
         family = kind == 'guide' ? 'views' : 'reports'
         relative = File.join(family, key)
-        Coordination::PipelineLock.new(lock_dir: @output.to_s, name: 'self_context').with_lock do
-          directory = @output.join(relative)
+        Coordination::PipelineLock.new(lock_dir: @output.to_s, name: 'self_context', index_root: true).with_lock do
+          # Judged before a view is reused, built or pruned: retention lists and removes the family's children.
+          directory = IndexFile.writable_directory(@output, family).join(key)
           build(directory, files) unless directory.directory? && valid?(directory, files)
           verify.call
           pointer = kind == 'guide' ? 'current.json' : 'latest-impact.json'
@@ -34,11 +36,12 @@ module Woods
       private
 
       def valid?(directory, files)
-        files.all? { |name, body| directory.join(name).file? && AtomicFile.read(directory.join(name)) == body }
+        files.all? { |name, body| IndexFile.read_file_if_present(directory.join(name)) == body }
+      rescue IndexFile::Refused
+        false
       end
 
       def build(directory, files)
-        FileUtils.mkdir_p(directory.dirname)
         staging = Dir.mktmpdir('.staging-', directory.dirname.to_s)
         files.each { |name, body| AtomicFile.write(File.join(staging, name), body) }
         AtomicFile.sync_directory_tree(staging)

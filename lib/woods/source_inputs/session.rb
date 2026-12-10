@@ -8,6 +8,7 @@ require 'woods/source_inputs/manifest'
 require 'woods/source_inputs/handoff'
 require 'woods/source_inputs/consumer_errors'
 require 'woods/source_inputs/stable_reader'
+require 'woods/index_file'
 
 module Woods
   module SourceInputs
@@ -242,7 +243,7 @@ module Woods
       def read_baseline(path)
         return nil if path.nil? || !File.file?(path)
 
-        File.open(path, File::RDONLY | File::NONBLOCK) do |file|
+        IndexFile.open_file(path, File::RDONLY) do |file|
           raise Manifest::Invalid, 'source_manifest_too_large' if file.stat.size > Manifest::MAX_BYTES
 
           Manifest.parse(file.read(Manifest::MAX_BYTES + 1))

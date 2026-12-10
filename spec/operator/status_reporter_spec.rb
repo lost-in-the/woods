@@ -125,7 +125,7 @@ RSpec.describe Woods::Operator::StatusReporter do
     context 'when the manifest cannot be read' do
       it 'degrades to :not_extracted like a missing manifest' do
         File.write(File.join(output_dir, 'manifest.json'), '{}')
-        allow(Woods::AtomicFile).to receive(:read).and_raise(Errno::EACCES)
+        allow(Woods::IndexFile).to receive(:read).and_raise(Errno::EACCES)
 
         expect(reporter.report[:status]).to eq(:not_extracted)
       end

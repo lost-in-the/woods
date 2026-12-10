@@ -2,7 +2,7 @@
 
 require 'json'
 require 'set'
-require_relative '../atomic_file'
+require_relative '../index_file'
 
 module Woods
   module Extraction
@@ -90,15 +90,16 @@ module Woods
       end
 
       def inverse
-        path = @payload_dir.join('flows', 'by_unit.json')
-        return inverse_from_documents unless path.exist?
+        text = IndexFile.read_if_present(@payload_dir, 'flows/by_unit.json')
+        return inverse_from_documents unless text
 
-        data = JSON.parse(AtomicFile.read(path))
+        data = JSON.parse(text)
         raise ExtractionError, 'previous by_unit.json is not a typed membership map' unless membership_map?(data)
 
         data
-      rescue JSON::ParserError, SystemCallError => e
-        raise ExtractionError, "previous flow inverse cannot be read (by_unit.json): #{e.message}"
+      rescue JSON::ParserError, IOError => e
+        raise ExtractionError, "previous flow inverse cannot be read (by_unit.json): #{IndexFile.failure_detail(e)}",
+              cause: nil
       end
 
       def membership_map?(data)
@@ -125,13 +126,17 @@ module Woods
         step['unit'].split('#', 2).first
       end
 
+      # +relative+ is a value of the previous flow index, so it is read only
+      # where it stays inside the payload ({IndexFile}).
       def flow_document(relative)
-        document = JSON.parse(AtomicFile.read(@payload_dir.join(relative.to_s)))
+        document = JSON.parse(IndexFile.read(@payload_dir, relative.to_s))
         raise ExtractionError, "flow document #{relative} is not an object" unless document.is_a?(Hash)
 
         document
-      rescue JSON::ParserError, SystemCallError => e
-        raise ExtractionError, "previous flow document cannot be read (#{relative}): #{e.message}"
+      rescue IndexFile::Refused => e
+        raise ExtractionError, "previous flow document cannot be read: #{e.message}", cause: nil
+      rescue JSON::ParserError => e
+        raise ExtractionError, "previous flow document cannot be read (#{relative}): #{e.class}", cause: nil
       end
     end
   end

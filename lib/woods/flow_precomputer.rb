@@ -6,6 +6,7 @@ require 'woods'
 require_relative 'filename_utils'
 require_relative 'flow_assembler'
 require_relative 'atomic_file'
+require_relative 'index_file'
 
 module Woods
   # Orchestrates pre-computation of request flow maps for all controller actions.
@@ -74,7 +75,7 @@ module Woods
     #   flow file path (e.g. "flows/OrdersController_create.json")
     # @raise [Woods::ExtractionError] when any action fails to assemble
     def precompute
-      FileUtils.mkdir_p(@flows_dir)
+      flows_directory!
       @by_unit = {}
       @failures = {}
 
@@ -124,7 +125,7 @@ module Woods
     #   metadata; an empty hash means "no flows", which clears any
     #   annotation a previous run had written
     def recompute_delta(touched_units:, removed_identifiers: [], carried_identifiers: [], previous_failures: [])
-      FileUtils.mkdir_p(@flows_dir)
+      flows_directory!
 
       previous = previous_flow_index
       replaced = touched_units.map(&:identifier) + Array(removed_identifiers)
@@ -157,6 +158,15 @@ module Woods
     end
 
     private
+
+    # Create flows/ only where it stays inside the index ({IndexFile.writable_directory}).
+    #
+    # @raise [Woods::ExtractionError] when flows/ is a link out of the index
+    def flows_directory!
+      IndexFile.writable_directory(@output_dir, 'flows')
+    rescue IndexFile::Refused => e
+      raise Woods::ExtractionError, "flow precompute cannot write flows/: #{e.message}", cause: nil
+    end
 
     # An assembler over this run's graph, deciding #967's top-level shadowing
     # from this booted process rather than from the verdicts a previous
@@ -244,12 +254,14 @@ module Woods
     # @return [Hash{String => String}]
     # @raise [Woods::ExtractionError] when the index does not parse
     def previous_flow_index
-      path = File.join(@flows_dir, 'flow_index.json')
-      return {} unless File.exist?(path)
+      text = IndexFile.read_if_present(@output_dir, 'flows/flow_index.json')
+      return {} unless text
 
-      JSON.parse(Woods::AtomicFile.read(path))
+      IndexFile.parse_json(text, 'flows/flow_index.json', expect: Hash)
     rescue JSON::ParserError => e
-      raise Woods::ExtractionError, "previous flow_index.json does not parse: #{e.message}"
+      raise Woods::ExtractionError, "previous flow_index.json does not parse: #{e.class}", cause: nil
+    rescue IndexFile::Refused => e
+      raise Woods::ExtractionError, "previous flow_index.json cannot be read: #{e.message}", cause: nil
     end
 
     # Assemble the flow for one entry point. In best-effort mode a failure is
@@ -264,10 +276,13 @@ module Woods
     def assemble(assembler, entry_point, controller_id, action)
       assembler.assemble(entry_point, max_depth: @max_depth).to_h
     rescue StandardError => e
-      raise Woods::ExtractionError, "flow precompute failed for #{entry_point}: #{e.message}" unless @best_effort
+      unless @best_effort
+        raise Woods::ExtractionError, "flow precompute failed for #{entry_point}: #{IndexFile.failure_detail(e)}",
+              cause: IndexFile.failure_cause(e)
+      end
 
       @failures[entry_point] = { 'entry_point' => entry_point, 'controller' => controller_id, 'action' => action.to_s,
-                                 'reason' => FAILURE_REASON, 'error' => "#{e.class}: #{portable(e.message)}" }
+                                 'reason' => FAILURE_REASON, 'error' => portable(IndexFile.failure_summary(e)) }
       nil
     end
 
@@ -304,7 +319,8 @@ module Woods
       # metadata[:flow_paths]), so it must not carry this machine's root.
       File.join('flows', filename)
     rescue StandardError => e
-      raise Woods::ExtractionError, "flow precompute failed for #{entry_point}: #{e.message}"
+      raise Woods::ExtractionError, "flow precompute failed for #{entry_point}: #{IndexFile.failure_detail(e)}",
+            cause: IndexFile.failure_cause(e)
     end
 
     # Write the flow index mapping entry points to output_dir-relative file paths.
@@ -327,25 +343,27 @@ module Woods
     # @param carried [Hash{String => String}] retained entry points and paths
     # @return [Hash{String => Hash{String => Array<String>}}]
     def carried_inverse(carried)
-      path = File.join(@flows_dir, 'by_unit.json')
-      unless File.exist?(path)
+      text = IndexFile.read_if_present(@output_dir, 'flows/by_unit.json')
+      unless text
         @by_unit = {}
         carried.each do |entry_point, relative|
-          document = JSON.parse(Woods::AtomicFile.read(File.join(@output_dir, relative)))
+          # +relative+ is a value of the previous flow index: read only inside the payload.
+          document = IndexFile.parse_json(IndexFile.read(@output_dir, relative.to_s), relative.to_s, expect: Hash)
           index_flow_steps(document, entry_point)
         end
         return @by_unit
       end
 
-      inverse = JSON.parse(Woods::AtomicFile.read(path))
+      inverse = IndexFile.parse_json(text, 'flows/by_unit.json', expect: Hash)
       validate_inverse!(inverse)
       inverse.each_with_object({}) do |(identifier, types), result|
         retained = types.transform_values { |entries| entries.select { |entry| carried.key?(entry) } }
                         .reject { |_type, entries| entries.empty? }
         result[identifier] = retained unless retained.empty?
       end
-    rescue JSON::ParserError, SystemCallError => e
-      raise Woods::ExtractionError, "previous flow inverse cannot be read (by_unit.json): #{e.message}"
+    rescue JSON::ParserError, IOError => e
+      raise Woods::ExtractionError,
+            "previous flow inverse cannot be read (by_unit.json): #{IndexFile.failure_detail(e)}", cause: nil
     end
 
     # Reject a present but malformed inverse rather than losing memberships.

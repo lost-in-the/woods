@@ -49,7 +49,7 @@ module Woods
     # @example
     #   raise Woods::MCP::ConfigMismatch.new(
     #     "Stored config uses Ollama but host config specifies OpenAI",
-    #     details: { stored: "Ollama", host: "OpenAI" }
+    #     details: { host: "OpenAI/text-embedding-3-small", differs: ["class", "model"] }
     #   )
     class ConfigMismatch < BootstrapError; end
 

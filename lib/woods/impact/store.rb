@@ -25,7 +25,7 @@ module Woods
 
         json
       rescue JSON::ParserError
-        raise Store::Error, 'Saved impact report JSON is invalid'
+        raise Store::Error, 'Saved impact report JSON is invalid', cause: nil
       end
 
       def self.valid?(data)
@@ -46,10 +46,11 @@ module Woods
 
     # Guards every component beneath the caller-selected canonical index root.
     class StorePaths
-      # @param index_dir [String, Pathname] existing index root, never a symlink
+      # @param index_dir [String, Pathname] existing index root; it may be a
+      #   link, every component below it is checked
       def initialize(index_dir)
         root = Pathname.new(index_dir.to_s).expand_path
-        raise Store::Error, 'Impact index root is unsafe or unavailable' unless root.directory? && !root.symlink?
+        raise Store::Error, 'Impact index root is unsafe or unavailable' unless root.directory?
 
         @root = root.realpath
         @directory = @root.join('explorer', 'impacts')

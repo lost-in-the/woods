@@ -660,6 +660,8 @@ Woods.configure do |config|
 end
 ```
 
+A relative `base_dir` is resolved once, when the store is built.
+
 The Rails middleware records traces. Reading them with `session_trace` additionally
 requires a custom Index Server process configured with the same store; the
 packaged Index executable does not load application initializers. See

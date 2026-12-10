@@ -5,6 +5,7 @@ require 'json'
 require 'pathname'
 require 'set'
 require_relative '../atomic_file'
+require_relative '../index_file'
 require_relative '../javascript_paths'
 require_relative '../source_file'
 require_relative 'js_module_facts'
@@ -158,7 +159,7 @@ module Woods
         def published_names(path)
           return [] if path.basename.to_s == '_index.json'
 
-          unit = JSON.parse(AtomicFile.read(path))
+          unit = Woods::IndexFile.parse_json(IndexFile.read_file(path), path.basename.to_s, expect: Hash)
           return [] unless unit.is_a?(Hash) && unit['identifier'].is_a?(String)
 
           Array(unit.dig('metadata', 'registered_names')).filter_map do |entry|

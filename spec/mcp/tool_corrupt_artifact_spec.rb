@@ -62,6 +62,24 @@ RSpec.describe 'Index MCP corrupt artifact errors' do
     end
   end
 
+  it 'answers corrupt_artifact from a typed lookup whose listed unit file is missing or will not parse' do
+    aggregate_failures do
+      { 'missing' => ->(path) { File.unlink(path) }, 'unparseable' => ->(path) { File.binwrite(path, '{x') } }
+        .each do |form, damage|
+          FileUtils.rm_rf(index_dir)
+          FileUtils.mkdir_p(index_dir)
+          FileUtils.cp_r(File.join(fixture_dir, '.'), index_dir)
+          damage.call(File.join(index_dir, 'models/Post_a5554622.json'))
+          server = Woods::MCP::Server.build(index_dir: index_dir, response_format: :json, warmup: false)
+
+          result = call_tool(server, 'lookup', { 'identifier' => 'Post', 'type' => 'model' }).fetch('result')
+
+          expect(result['isError']).to be(true), form
+          expect(result.dig('_meta', 'error_code')).to eq('corrupt_artifact'), form
+        end
+    end
+  end
+
   it 'keeps woods_status available as a degraded diagnostic when the manifest is corrupt' do
     FileUtils.mkdir_p(index_dir)
     FileUtils.cp_r(File.join(fixture_dir, '.'), index_dir)

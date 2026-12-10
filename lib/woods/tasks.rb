@@ -5,6 +5,7 @@ require_relative 'embedding/indexer'
 require_relative 'embedding/text_preparer'
 require_relative 'resolved_config'
 require_relative 'atomic_file'
+require_relative 'index_file'
 
 module Woods
   # Small helpers invoked from `lib/tasks/woods.rake`.
@@ -151,10 +152,11 @@ module Woods
     # @param payload_dir [String, Pathname] published payload directory
     # @return [Hash{String => Integer}] caller unit type to edge count, sorted by type
     def code_reference_counts(payload_dir)
-      path = File.join(payload_dir.to_s, 'dependency_graph.json')
-      return {} unless File.file?(path)
+      text = IndexFile.read_if_present(payload_dir, 'dependency_graph.json')
+      return {} unless text
 
-      caller_edge_records(JSON.parse(AtomicFile.read(path))).each_with_object(Hash.new(0)) do |(type, edges), counts|
+      graph = Woods::IndexFile.parse_json(text, 'dependency_graph.json', expect: Hash)
+      caller_edge_records(graph).each_with_object(Hash.new(0)) do |(type, edges), counts|
         count = Array(edges).count { |edge| edge['via'] == 'code_reference' }
         counts[type.to_s] += count if count.positive?
       end.sort.to_h

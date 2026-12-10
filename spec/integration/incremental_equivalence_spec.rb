@@ -1941,7 +1941,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       expect(result.mode).to eq(:seeded), result.reason.to_s
       expect(observed.size).to eq(1)
       expect(observed.first.first).to be(false)
-      expect(Dir.glob("#{target}.seed-*")).to be_empty
+      expect(Dir.glob(File.join(target, '.seed-*')) + Dir.glob("#{target}.seed-*")).to be_empty
       expect(Woods::Generation.new(output_dir: target).current.number).to be_positive
       expect(differences(target, full_extraction)).to be_empty
     end
@@ -1957,12 +1957,12 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
 
       expect(result.mode).to eq(:full)
       expect(result.reason).to include('induced failure')
-      expect(Dir.glob("#{target}.seed-*")).to be_empty
+      expect(Dir.glob(File.join(target, '.seed-*')) + Dir.glob("#{target}.seed-*")).to be_empty
       expect(differences(target, full_extraction)).to be_empty
     end
 
     {
-      'a seed written by another Woods version' => [/written by Woods 1\.0\.0/, { 'woods_version' => '1.0.0' }],
+      'a seed written by another Woods version' => [/major version below 2/, { 'woods_version' => '1.0.0' }],
       'a seed that records no commit' => [/records no commit/, { 'git_sha' => 'unknown' }]
     }.each do |label, (reason, manifest_change)|
       it "falls back to a full extraction for #{label}" do

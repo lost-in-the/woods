@@ -159,6 +159,23 @@ RSpec.describe Woods::Impact::Store do
     end
   end
 
+  it 'saves and reads below an index root that is itself a link, and still refuses a link below it' do
+    real = @root.join('real-index')
+    real.mkdir
+    linked = @root.join('linked-index')
+    File.symlink(real, linked)
+    linked_store = described_class.new(linked)
+    id = linked_store.save(json)
+    expect(linked_store.read(id)).to eq(json)
+    expect(real.join('explorer', 'impacts', id, 'impact.json')).to exist
+    other = @root.join('elsewhere')
+    other.mkdir(0o700)
+    FileUtils.rm_rf(real.join('explorer'))
+    File.symlink(other, real.join('explorer'))
+    expect { described_class.new(linked).save(json) }.to raise_error(described_class::Error)
+    expect(other.children).to eq([])
+  end
+
   it 'refuses symlink components, ID directories, report files and lock files' do
     other = @root.join('outside')
     other.mkdir(0o700)

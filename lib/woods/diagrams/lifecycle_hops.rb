@@ -90,6 +90,8 @@ module Woods
         doc = JSON.parse(JSON.generate(@source.flow_assembler.assemble(entry, max_depth: 1).to_h))
         step = Array(doc['steps']).find { |s| s['unit'] == entry }
         flatten(Array(step&.dig('operations')))
+      rescue IOError
+        raise
       rescue StandardError
         []
       end

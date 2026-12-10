@@ -6,6 +6,7 @@ require 'securerandom'
 
 require 'woods/watch/status'
 require 'woods/coordination/liveness'
+require 'woods/index_file'
 
 module Woods
   # Defined here only when the entry point is not loaded, so this file loads
@@ -29,7 +30,7 @@ module Woods
     # by a process that no longer exists (a holder killed mid-run).
     #
     # @example
-    #   lock = PipelineLock.new(lock_dir: '/tmp', name: 'extraction')
+    #   lock = PipelineLock.new(lock_dir: '/srv/app/locks', name: 'extraction')
     #   lock.with_lock do
     #     # extraction runs here
     #   end
@@ -55,7 +56,8 @@ module Woods
       #   publishes into; the lock lives inside it
       # @return [PipelineLock]
       def self.for_index(output_dir)
-        new(lock_dir: output_dir.to_s, name: INDEX_WRITER_NAME, stale_timeout: INDEX_WRITER_STALE_TIMEOUT)
+        new(lock_dir: output_dir.to_s, name: INDEX_WRITER_NAME, stale_timeout: INDEX_WRITER_STALE_TIMEOUT,
+            index_root: true)
       end
 
       # The guard wait that keeps one {#acquire} attempt inside a caller's
@@ -157,8 +159,13 @@ module Woods
       # @return [Numeric]
       attr_reader :stale_timeout
 
-      def initialize(lock_dir:, name:, stale_timeout: DEFAULT_STALE_TIMEOUT)
+      # @param index_root [Boolean] true when +lock_dir+ is an index root,
+      #   which may itself be a link (as every index read allows); otherwise
+      #   the lock directory is the lock's own and must be a real directory,
+      #   not a link, wherever it is
+      def initialize(lock_dir:, name:, stale_timeout: DEFAULT_STALE_TIMEOUT, index_root: false)
         @lock_dir = lock_dir
+        @index_root = index_root
         @name = name
         @stale_timeout = stale_timeout
         @lock_path = File.join(lock_dir, "#{name}.lock")
@@ -362,9 +369,9 @@ module Woods
       #   (any may be missing from a lock an older version wrote), or nil
       #   when there is no readable lock
       def holder
-        record = JSON.parse(File.read(@lock_path))
+        record = JSON.parse(IndexFile.read_file(@lock_path))
         record.is_a?(Hash) ? record.slice('pid', 'host', 'locked_at') : nil
-      rescue JSON::ParserError, SystemCallError, EncodingError
+      rescue JSON::ParserError, SystemCallError, EncodingError, IndexFile::Refused
         nil
       end
 
@@ -454,11 +461,22 @@ module Woods
         # that lived beside @lock_dir needed the parent writable too, which a
         # deployment that only grants write access to the lock directory
         # can't satisfy.
-        FileUtils.mkdir_p(@lock_dir)
-        File.open(guard_path, File::RDWR | File::CREAT, 0o600) do |guard|
+        lock_directory!
+        IndexFile.open_file(guard_path, File::RDWR | File::CREAT, 0o600) do |guard|
           wait.nil? ? guard.flock(File::LOCK_EX) : poll_guard(guard, wait)
           yield
         end
+      end
+
+      # Create the lock directory when missing. An index root may be a link;
+      # a lock directory of the lock's own may not ({IndexFile.writable_directory}).
+      #
+      # @raise [IndexFile::Refused] when a lock directory of its own is a link
+      def lock_directory!
+        return FileUtils.mkdir_p(@lock_dir) if @index_root
+
+        expanded = File.expand_path(@lock_dir.to_s)
+        IndexFile.writable_directory(File.dirname(expanded), File.basename(expanded))
       end
 
       def poll_guard(guard, wait)
@@ -632,7 +650,7 @@ module Woods
       def stale?
         return false unless File.exist?(@lock_path)
 
-        age = Time.now - File.mtime(@lock_path)
+        age = Time.now - File.lstat(@lock_path).mtime
         age > @stale_timeout || abandoned?(@lock_path)
       rescue Errno::ENOENT
         true
@@ -659,11 +677,11 @@ module Woods
       # @param path [String]
       # @return [Boolean]
       def abandoned?(path)
-        record = JSON.parse(File.read(path))
+        record = JSON.parse(IndexFile.read_file(path))
         return false unless record.is_a?(Hash)
 
         Liveness.gone?(holder_liveness(record))
-      rescue JSON::ParserError, SystemCallError, EncodingError
+      rescue JSON::ParserError, SystemCallError, EncodingError, IndexFile::Refused
         false
       end
 
@@ -685,8 +703,9 @@ module Woods
       #
       # @return [Symbol] `:ours`, `:foreign`, or `:unknown`
       def lock_ownership
-        JSON.parse(File.read(@lock_path))['token'] == @token ? :ours : :foreign
-      rescue JSON::ParserError, SystemCallError
+        record = IndexFile.parse_json(IndexFile.read_file(@lock_path), File.basename(@lock_path), expect: Hash)
+        record['token'] == @token ? :ours : :foreign
+      rescue JSON::ParserError, SystemCallError, IndexFile::Refused
         :unknown
       end
 
@@ -697,8 +716,8 @@ module Woods
       #   (an unparseable lock we already renamed aside is treated as ours to
       #   discard rather than restore).
       def own_lock?(path)
-        JSON.parse(File.read(path))['token'] == @token
-      rescue JSON::ParserError
+        IndexFile.parse_json(IndexFile.read_file(path), File.basename(path), expect: Hash)['token'] == @token
+      rescue JSON::ParserError, IndexFile::Refused
         true
       end
 
@@ -726,7 +745,7 @@ module Woods
       # @param path [String]
       # @return [Boolean]
       def stale_file?(path)
-        Time.now - File.mtime(path) > @stale_timeout || abandoned?(path)
+        Time.now - File.lstat(path).mtime > @stale_timeout || abandoned?(path)
       rescue Errno::ENOENT
         false
       end

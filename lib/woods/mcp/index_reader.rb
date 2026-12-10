@@ -12,6 +12,7 @@ require_relative '../build_identity'
 require_relative '../generation'
 require_relative '../graph_analyzer'
 require_relative '../source_inputs/status'
+require_relative '../unit_file_read'
 require_relative '../resilience/incremental_readiness'
 require_relative 'identifier_suggestions'
 require_relative 'search_query'
@@ -475,10 +476,7 @@ module Woods
       # @return [String, nil] SUMMARY.md content, or nil if not present
       def summary
         ensure_fresh!
-        @summary ||= begin
-          path = current_payload_dir.join('SUMMARY.md')
-          path.exist? || path.symlink? ? read_utf8(path) : nil
-        end
+        @summary ||= IndexFile.read_if_present(current_payload_dir, 'SUMMARY.md')
       end
 
       # @return [Woods::DependencyGraph] Graph loaded from disk
@@ -521,8 +519,9 @@ module Woods
       def flow_failures
         ensure_fresh!
         @flow_failures ||= begin
-          path = current_payload_dir.join('skipped_files.json')
-          path.file? ? Array(JSON.parse(read_utf8(path))['flow_failures']).grep(Hash) : []
+          text = IndexFile.read_if_present(current_payload_dir, 'skipped_files.json')
+          report = text ? Woods::IndexFile.parse_json(text, 'skipped_files.json', expect: Hash) : {}
+          Array(report['flow_failures']).grep(Hash)
         end
       end
 
@@ -542,7 +541,8 @@ module Woods
       # @param identifier [String] Unit identifier (e.g. "Post", "Api::V1::HealthController")
       # @param type [String, nil] actual unit type or directory-family alias
       # @return [Hash, nil] Full unit data or nil if not found
-      # @raise [IOError] on a typed read of a payload that fails a guard
+      # @raise [IOError] on a typed read of a payload that fails a guard, or of a
+      #   listed unit file that is missing, cannot be opened or will not parse
       def find_unit(identifier, type: nil)
         if type
           return with_pinned_generation do
@@ -557,7 +557,12 @@ module Woods
         location = identifier_map[identifier]
         return nil unless location
 
-        load_unit(location[:type_dir], location[:filename])
+        unit = load_unit(location[:type_dir], location[:filename])
+        unless unit.is_a?(Hash) && unit['identifier'] == identifier
+          raise IOError, build_gap_message || "unit identity mismatch: #{location[:type_dir]}/"
+        end
+
+        unit
       end
 
       # The unit +identifier+ names in a directory family, whatever its member
@@ -723,6 +728,8 @@ module Woods
       #   a hard link of the earlier one, so a consumer reading generation
       #   after generation decodes only what changed.
       # @yieldparam unit [Hash]
+      # @raise [IOError] when a listed unit file is missing, cannot be opened,
+      #   will not parse or fails a guard
       def each_unit(decode: nil, reuse: nil)
         return enum_for(__method__, decode: decode, reuse: reuse) unless block_given?
 
@@ -1486,14 +1493,7 @@ module Woods
 
           # Intentionally outlives this method; the last overlapping pin
           # closes it in #release_payload_retention_pin.
-          manifest_path = expected_dir.join('manifest.json').to_s
-          flags = File::RDONLY | File::NONBLOCK
-          flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
-          file = File.open(manifest_path, flags) # rubocop:disable Style/FileOpen
-          unless file.stat.file?
-            file.close
-            raise IOError, "non-regular index artifact: #{manifest_path}"
-          end
+          file = IndexFile.open_file(expected_dir.join('manifest.json'), File::RDONLY)
           file.flock(File::LOCK_SH)
           marker = published_marker
           resolved = resolve_payload_dir(marker)
@@ -1965,10 +1965,10 @@ module Woods
         # scan, where Pathname#join was a third of the scan's allocations and
         # the separate symlink? and lstat calls two of its four syscalls.
         path = File.join(current_payload_dir.to_s, dir, filename)
-        stat = File.lstat(path)
-        raise IOError, "symlink unit file: #{dir}/#{filename}" if stat.symlink?
+        stat = UnitFileRead.guard(dir, filename) { File.lstat(path) }
+        raise IOError, "symlink unit file: #{dir}/" if stat.symlink?
 
-        raise IOError, "non-regular unit file: #{dir}/#{filename}" unless stat.file?
+        raise IOError, "non-regular unit file: #{dir}/" unless stat.file?
 
         if reuse
           identity = unit_file_identity(stat)
@@ -1976,25 +1976,16 @@ module Woods
           return reused if reused
         end
 
-        flags = File::RDONLY | File::NONBLOCK
-        flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
-        data = begin
-          File.open(path, flags) do |file|
-            raise IOError, "non-regular unit file: #{dir}/#{filename}" unless file.stat.file?
+        data = UnitFileRead.guard(dir, filename) do
+          File.open(path, UnitFileRead::OPEN_FLAGS) do |file|
+            raise IOError, "non-regular unit file: #{dir}/" unless file.stat.file?
 
-            # Decode the checked descriptor's bytes as UTF-8, independent of the
-            # process locale. JSON parsers may accept invalid UTF-8 verbatim, so
-            # validate before parsing instead of replacing malformed source bytes.
-            content = file.binmode.read.force_encoding(Encoding::UTF_8)
-            raise JSON::ParserError, "invalid UTF-8 in unit file: #{dir}/#{filename}" unless content.valid_encoding?
-
-            decode ? decode.call(content) : JSON.parse(content)
+            content = UnitFileRead.content(file, dir, filename)
+            decode ? decode.call(content) : Woods::IndexFile.parse_json(content, "#{dir}/#{filename}", expect: Hash)
           end
-        rescue Errno::ELOOP
-          raise IOError, "symlink unit file: #{dir}/#{filename}"
         end
         unless valid_published_unit?(data, dir, identifier)
-          raise IOError, build_gap_message || "typed unit identity mismatch: #{dir}/#{filename}"
+          raise IOError, build_gap_message || "typed unit identity mismatch: #{dir}/"
         end
 
         reuse&.store([dir, filename], identity, data)
@@ -2024,17 +2015,18 @@ module Woods
         types.size == 1 ? types.first : dir
       end
 
-      # Read and cache an _index.json file for a type directory.
+      # Read and cache an _index.json file for a type directory. Read through
+      # {IndexFile}, so a symlinked type directory or index file, or one that
+      # is not a regular file, raises instead of being listed.
       def read_index(dir)
         @index_cache ||= {}
         @index_cache[dir] ||= begin
-          dir_path = current_payload_dir.join(dir)
-          raise IOError, "symlink unit directory: #{dir}" if dir_path.symlink?
+          text = IndexFile.read_if_present(current_payload_dir, File.join(dir, '_index.json'))
+          text ? Woods::IndexFile.parse_json(text, File.join(dir, '_index.json'), expect: Array) : []
+        rescue IndexFile::Refused => e
+          raise IOError, "symlink unit directory: #{dir}", cause: nil if e.reason == :symlink && e.relative == dir
 
-          path = dir_path.join('_index.json')
-          raise IOError, "symlink unit index: #{dir}" if path.symlink?
-
-          path.file? ? JSON.parse(read_utf8(path)) : []
+          raise
         end
       end
 
@@ -2052,15 +2044,27 @@ module Woods
       # wrong answer, but a leak.
       #
       # Values are unaffected either way: both threads parse the same file.
-      def load_unit(type_dir, filename)
+      #
+      # The file is opened once without following a symlink and judged by
+      # its own descriptor, so the cache never answers for a path that is now
+      # a symlink, and the guards match {#read_published_unit}'s.
+      #
+      # @raise [IOError] when the type directory or unit file is a symlink, the
+      #   file is not a regular file, or it is missing, unreadable, not UTF-8
+      #   or will not parse
+      def load_unit(type_dir, filename, &block)
         raise IOError, "symlink unit directory: #{type_dir}" if current_payload_dir.join(type_dir).symlink?
 
-        cache_key = "#{type_dir}/#{filename}"
-        path = File.join(current_payload_dir.to_s, type_dir, filename)
-        raise IOError, "symlink unit file: #{type_dir}/#{filename}" if File.lstat(path).symlink?
+        UnitFileRead.guard(type_dir, filename) { load_unit_file(type_dir, filename, &block) }
+      end
 
-        open_unit(path) do |file|
+      def load_unit_file(type_dir, filename)
+        cache_key = "#{type_dir}/#{filename}"
+        path = current_payload_dir.join(type_dir, filename)
+        open_unit(path.to_s) do |file|
           stat = file.stat
+          raise IOError, "non-regular unit file: #{type_dir}/" unless stat.file?
+
           yield stat.size if block_given?
           signature = unit_file_signature(stat)
           cached = @cache_mutex.synchronize do
@@ -2076,7 +2080,8 @@ module Woods
           end
           return cached if cached
 
-          data = JSON.parse(file.read)
+          data = Woods::IndexFile.parse_json(UnitFileRead.content(file, type_dir, filename), "#{type_dir}/#{filename}",
+                                             expect: Hash)
 
           @cache_mutex.synchronize do
             @unit_cache.delete(cache_key)
@@ -2097,32 +2102,14 @@ module Woods
       end
 
       def open_unit(path, &block)
-        flags = File::RDONLY | File::NONBLOCK
-        flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
-        File.open(path, flags) do |file|
-          raise IOError, "non-regular unit file: #{path}" unless file.stat.file?
-
-          file.binmode
-          yield file
-        end
-      rescue Errno::ELOOP
-        raise IOError, "symlink unit file: #{path}"
-      end
-
-      # Read an index artifact as UTF-8, whatever the host locale, refusing
-      # symlinks and non-regular files at the opened file descriptor.
-      #
-      # @param path [Pathname] Artifact path inside the loaded generation
-      # @return [String] Contents, tagged UTF-8
-      def read_utf8(path)
-        Woods::AtomicFile.read_contained(path, root: current_payload_dir)
+        File.open(path, UnitFileRead::OPEN_FLAGS, &block)
       end
 
       # Parse a JSON payload file (manifest, graph, analysis) resolved through
-      # the loaded generation's {#payload_dir}.
+      # the loaded generation's {#payload_dir}, read through {IndexFile} (as
+      # UTF-8 whatever the host locale, never through a symlink).
       def parse_json(filename)
-        path = current_payload_dir.join(filename)
-        JSON.parse(read_utf8(path))
+        Woods::IndexFile.parse_json(IndexFile.read(current_payload_dir, filename), filename, expect: Hash)
       end
 
       # Deep-freeze a parsed JSON structure (hashes, arrays, and the strings

@@ -54,6 +54,13 @@ RSpec.describe 'payload durability' do
     ).tap { |built| built.source_code = "class #{identifier}; end" }
   end
 
+  # A precompute reads the unit files an extraction has already written.
+  def write_unit_file(unit)
+    path = File.join(output_dir, "#{unit.type}s", extractor.send(:collision_safe_filename, unit.identifier))
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, JSON.generate(unit.to_h))
+  end
+
   def payload_writes
     root = extractor.send(:payload_dir).to_s
     writes.select { |write| write[:path].start_with?(root) }
@@ -115,7 +122,7 @@ RSpec.describe 'payload durability' do
       controller = unit(:controller, 'OrdersController')
       controller.metadata = { actions: ['index'] }
       graph.register(controller)
-      FileUtils.mkdir_p(File.join(output_dir, 'controllers'))
+      write_unit_file(controller)
 
       Woods::FlowPrecomputer.new(units: [controller], graph: graph, output_dir: output_dir).precompute
 
@@ -191,6 +198,7 @@ RSpec.describe 'payload durability' do
       controller = unit(:controller, 'OrdersController')
       controller.metadata = { actions: ['index'] }
       graph.register(controller)
+      write_unit_file(controller)
 
       Woods::FlowPrecomputer.new(units: [controller], graph: graph, output_dir: output_dir).precompute
 

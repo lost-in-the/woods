@@ -254,7 +254,7 @@ module Woods
 
         record
       rescue JSON::ParserError
-        raise Unavailable, "legacy or unverifiable claim; #{MANUAL_STEP}"
+        raise Unavailable, "legacy or unverifiable claim; #{MANUAL_STEP}", cause: nil
       end
 
       def valid_record?(record)

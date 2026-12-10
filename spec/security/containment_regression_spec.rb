@@ -65,7 +65,7 @@ RSpec.describe 'Output-directory and source-root symlink containment' do
       File.symlink(File.join(outside_dir, 'outside_index.json'),
                    File.join(index_dir, 'models', '_index.json'))
 
-      expect { reader.find_unit('Post') }.to raise_error(IOError, /symlink unit index/)
+      expect { reader.find_unit('Post') }.to raise_error(Woods::IndexFile::Refused, /symlink/)
     end
 
     it 'refuses a symlinked type directory on untyped find_unit' do
@@ -80,7 +80,7 @@ RSpec.describe 'Output-directory and source-root symlink containment' do
       File.write(secret, 'TOP_SECRET_SUMMARY')
       File.symlink(secret, File.join(index_dir, 'SUMMARY.md'))
 
-      expect { reader.summary }.to raise_error(IOError, /symlink index artifact/)
+      expect { reader.summary }.to raise_error(Woods::IndexFile::Refused, /symlink/)
     end
 
     it 'refuses a symlinked dependency_graph.json escaping the index root' do
@@ -88,7 +88,7 @@ RSpec.describe 'Output-directory and source-root symlink containment' do
       File.write(secret, JSON.generate(nodes: { 'Secret' => {} }, reverse: {}))
       File.symlink(secret, File.join(index_dir, 'dependency_graph.json'))
 
-      expect { reader.raw_graph_data }.to raise_error(IOError, /symlink index artifact/)
+      expect { reader.raw_graph_data }.to raise_error(Woods::IndexFile::Refused, /symlink/)
     end
 
     it 'refuses a FIFO at payload manifest.json during retention pin without blocking' do
@@ -102,7 +102,8 @@ RSpec.describe 'Output-directory and source-root symlink containment' do
       FileUtils.rm(File.join(payload_dir, 'manifest.json'))
       File.mkfifo(File.join(payload_dir, 'manifest.json'))
 
-      expect { pinned_reader.with_pinned_generation { pinned_reader.manifest } }.to raise_error(IOError, /non-regular/)
+      expect { pinned_reader.with_pinned_generation { pinned_reader.manifest } }
+        .to raise_error(Woods::IndexFile::Refused, /not a regular file/)
     end
 
     it 'refuses symlinked precomputed flow files in MCP Server' do
@@ -112,9 +113,7 @@ RSpec.describe 'Output-directory and source-root symlink containment' do
       File.write(secret_flow, JSON.generate(entry_point: 'PostsController#create', steps: []))
       File.symlink(secret_flow, File.join(flows_dir, Woods::FilenameUtils.flow_filename('PostsController', 'create')))
 
-      expect do
-        Woods::MCP::Server.send(:load_precomputed_flow, index_dir, 'PostsController#create')
-      end.to raise_error(IOError, /symlink index artifact/)
+      expect(Woods::MCP::Server.send(:load_precomputed_flow, index_dir, 'PostsController#create')).to be_nil
     end
 
     it 'refuses symlinked artifacts in FlowAssembler' do
@@ -125,11 +124,11 @@ RSpec.describe 'Output-directory and source-root symlink containment' do
       File.symlink(outside_constants, File.join(flows_dir, 'top_level_constants.json'))
 
       assembler = Woods::FlowAssembler.new(graph: Woods::DependencyGraph.new, extracted_dir: index_dir)
-      expect { assembler.send(:published_top_level_constants) }.to raise_error(IOError, /symlink index artifact/)
+      expect { assembler.send(:published_top_level_constants) }.to raise_error(Woods::IndexFile::Refused, /symlink/)
 
       File.symlink(File.join(outside_dir, 'secret.json'),
                    File.join(index_dir, 'models', collision_safe_filename('Post')))
-      expect { assembler.send(:read_unit, 'Post') }.to raise_error(IOError, /symlink index artifact/)
+      expect { assembler.send(:read_unit, 'Post') }.to raise_error(IOError, /symlink/)
     end
 
     it 'degrades cleanly when dependency_graph.json is valid non-Hash JSON during search' do
@@ -242,7 +241,7 @@ RSpec.describe 'Output-directory and source-root symlink containment' do
       marker = Woods::Generation::Marker.new(number: 1, token: 't', updated_at: nil, payload: '../outside_payload')
 
       expect { extractor.send(:seed_payload, marker, strict: true) }
-        .to raise_error(Woods::ExtractionError, /missing or outside the index root/)
+        .to raise_error(Woods::IndexFile::Refused, /leaves the index root/)
     end
 
     it 'refuses a .git/HEAD ref traversing outside .git and strips newlines from summary' do

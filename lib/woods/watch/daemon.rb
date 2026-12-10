@@ -5,6 +5,7 @@ require_relative '../dependency_graph'
 require_relative '../coordination/pipeline_lock'
 require_relative '../atomic_file'
 require_relative '../generation'
+require_relative '../index_file'
 require_relative '../reload_policy'
 require_relative '../input_rules'
 require_relative 'status'
@@ -700,15 +701,17 @@ module Woods
         @logger.info("[Woods] watch: persisting #{paths.size} unindexed path(s) for the next run")
         AtomicFile.write(pending_path, JSON.generate(paths))
       rescue StandardError => e
-        @logger.warn("[Woods] watch: could not persist pending paths — #{e.message}")
+        detail = IndexFile.failure_detail(e, on: 'watch_pending.json')
+        @logger.warn("[Woods] watch: could not persist pending paths — #{detail}")
       end
 
       # Paths a previous run owed, reloaded at startup so catch-up covers them
       # regardless of what the watermark says.
       def restore_pending
-        return [] unless File.exist?(pending_path)
+        text = IndexFile.read_file_if_present(pending_path)
+        return [] unless text
 
-        paths = JSON.parse(AtomicFile.read(pending_path))
+        paths = JSON.parse(text)
         return [] unless paths.is_a?(Array) && paths.any?
 
         @logger.info("[Woods] watch: #{paths.size} path(s) carried over from the previous run")
@@ -840,12 +843,12 @@ module Woods
       # that the caller's prefix check is there to exclude.
       def persisted_registered_paths
         payload = Woods::Generation.new(output_dir: @output_dir).payload_dir
-        graph = File.join(payload.to_s, 'dependency_graph.json')
-        file_map = JSON.parse(AtomicFile.read(graph))['file_map']
+        text = IndexFile.read(payload, 'dependency_graph.json')
+        file_map = IndexFile.parse_json(text, 'dependency_graph.json', expect: Hash)['file_map']
         return [] unless file_map.is_a?(Hash)
 
         file_map.keys.map { |path| Woods::DependencyGraph.absolutize(path, @root) }
-      rescue SystemCallError, JSON::ParserError
+      rescue SystemCallError, JSON::ParserError, IndexFile::Refused
         []
       end
 
@@ -946,7 +949,7 @@ module Woods
           # #run_extraction rescues its own failures, so reaching here means
           # something outside it broke. Log rather than let `join` re-raise it
           # into the shutdown path.
-          @logger.error("[Woods] watch: retry cycle failed — #{e.class}: #{e.message}")
+          @logger.error("[Woods] watch: retry cycle failed — #{IndexFile.failure_summary(e)}")
         end
         thread.report_on_exception = false
         thread
@@ -995,7 +998,7 @@ module Woods
 
         @status.write(**record)
       rescue StandardError => e
-        @logger.warn("[Woods] watch: could not refresh status — #{e.message}")
+        @logger.warn("[Woods] watch: could not refresh status — #{IndexFile.failure_detail(e, on: Status::FILENAME)}")
       end
 
       # Start the watcher, falling back to polling if the native backend cannot
@@ -1049,7 +1052,7 @@ module Woods
         # A syntax error mid-edit lands here and is completely routine. Note
         # ScriptError: SyntaxError is not a StandardError, so rescuing only
         # StandardError would let a half-typed file kill the daemon.
-        @reload_error = "#{e.class}: #{e.message}"
+        @reload_error = IndexFile.failure_summary(e)
         @logger.warn("[Woods] watch: reload failed — #{@reload_error}")
         false
       end
@@ -1138,7 +1141,7 @@ module Woods
         @lock.acquire
       rescue ScriptError, StandardError => e
         carry_forward(change_set)
-        reason = "could not take the extraction lock: #{e.class}: #{e.message}"
+        reason = "could not take the extraction lock: #{IndexFile.failure_summary(e)}"
         @logger.error("[Woods] watch: #{reason}")
         outcome(:extract, :degraded, reason: reason, count: change_set.size,
                                      duration_ms: elapsed_ms(started))
@@ -1148,7 +1151,7 @@ module Woods
       def release_lock_quietly
         @lock.release
       rescue ScriptError, StandardError => e
-        @logger.warn("[Woods] watch: could not release the extraction lock — #{e.message}")
+        @logger.warn("[Woods] watch: could not release the extraction lock — #{IndexFile.failure_detail(e)}")
       end
 
       # Another writer holds the extraction lock — a manual `woods:extract`,
@@ -1193,7 +1196,7 @@ module Woods
 
         # Extraction failed, so nothing landed — the generation stays where it
         # was and the index keeps serving its last good state.
-        reason = "extraction failed: #{error.class}: #{error.message}"
+        reason = "extraction failed: #{IndexFile.failure_summary(error)}"
         @logger.error("[Woods] watch: #{reason}")
         # The paths really did change; a later event will not mention them
         # again, so carry them forward and try once the cause clears.
@@ -1214,8 +1217,8 @@ module Woods
       end
 
       def escalate_to_full(change_set, started, error)
-        @logger.warn("[Woods] watch: configuration changed since the baseline index (#{error.message}); " \
-                     'running one full extraction')
+        @logger.warn('[Woods] watch: configuration changed since the baseline index ' \
+                     "(#{IndexFile.failure_detail(error)}); running one full extraction")
         @pending_mutex.synchronize { @startup_full = true }
         run_extraction(change_set, started)
       end
@@ -1443,7 +1446,7 @@ module Woods
         @last_status = record
         @status.write(**record)
       rescue StandardError => e
-        @logger.warn("[Woods] watch: could not write status — #{e.message}")
+        @logger.warn("[Woods] watch: could not write status — #{IndexFile.failure_detail(e, on: Status::FILENAME)}")
       end
 
       # Is a *different* live daemon already maintaining this index?
@@ -1554,10 +1557,10 @@ module Woods
         FileUtils.mkdir_p(@output_dir)
         # Held open on purpose: the descriptor is the lock; closed in
         # with_claim_lock's ensure.
-        file = File.open(claim_lock_path, File::RDWR | File::CREAT, 0o644) # rubocop:disable Style/FileOpen
+        file = IndexFile.open_file(claim_lock_path, File::RDWR | File::CREAT, 0o644)
         file.flock(File::LOCK_EX)
         file
-      rescue SystemCallError => e
+      rescue SystemCallError, IndexFile::Refused => e
         file&.close
         @logger.warn("[Woods] watch: claim lock unavailable on #{@output_dir} (#{e.class}: #{e.message}); " \
                      'startup claims are not serialized here, so two simultaneous starters can both win')
@@ -1583,7 +1586,7 @@ module Woods
         FileUtils.mkdir_p(@output_dir)
         content = JSON.generate(pid: Process.pid, host: Status.host_identity, **(@claim_lease&.fields || {}))
         tmp_path = "#{claim_path}.tmp.#{Process.pid}.#{SecureRandom.hex(4)}"
-        File.write(tmp_path, content)
+        IndexFile.open_file(tmp_path, File::WRONLY | File::CREAT | File::EXCL, 0o644) { |file| file.write(content) }
         begin
           File.link(tmp_path, claim_path)
         rescue Errno::EPERM, Errno::ENOTSUP
@@ -1643,9 +1646,13 @@ module Woods
       # @return [String, nil] the claim file's current bytes, or nil if it
       #   doesn't exist
       def claim_bytes
-        @claim_lease ? @claim_lease.snapshot : File.binread(claim_path)
+        return @claim_lease.snapshot if @claim_lease
+
+        IndexFile.binread(File.dirname(claim_path), File.basename(claim_path))
       rescue Errno::ENOENT
         nil
+      rescue IndexFile::Refused => e
+        raise unless e.reason == :missing
       end
 
       # @return [Boolean] whether the current claim's pid evidence can be
@@ -1655,7 +1662,7 @@ module Woods
       #   is stale unless a daemon in this process holds it: a restarted
       #   container reuses both its hostname and its pids.
       def stale_claim?
-        record = JSON.parse(claim_bytes)
+        record = IndexFile.parse_json(claim_bytes, File.basename(claim_path), expect: Hash)
         return false if @conservative_claims && !verifiable_managed_claim?(record)
         return false if @claim_lease && !@claim_lease.names_this_lease?(record)
         return true unless same_claim_host?(record['host'])
