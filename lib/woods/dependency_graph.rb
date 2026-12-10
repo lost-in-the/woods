@@ -2,6 +2,7 @@
 
 require 'set'
 require 'json'
+require_relative 'index_file'
 
 module Woods
   # DependencyGraph tracks relationships between code units for:
@@ -21,6 +22,9 @@ module Woods
   #   affected = graph.affected_by(["app/models/user.rb"])
   #
   class DependencyGraph
+    # The file the graph is persisted to, named in a shape error.
+    GRAPH_FILE = 'dependency_graph.json'
+
     def initialize
       @nodes = {}      # identifier => { type:, file_path: }
       @edges = {}      # identifier => [{ target:, via: }]
@@ -251,18 +255,18 @@ module Woods
     def self.from_h(data)
       graph = new
 
-      raw_nodes = data[:nodes] || data['nodes'] || {}
+      raw_nodes = section(data, :nodes, Hash)
       graph.instance_variable_set(:@nodes, raw_nodes.transform_values { |v| symbolize_node(v) })
 
-      raw_edges = data[:edges] || data['edges'] || {}
+      raw_edges = section(data, :edges, Array)
       graph.instance_variable_set(:@edges, raw_edges.transform_values { |edges| normalize_edges(edges) })
 
-      raw_reverse = data[:reverse] || data['reverse'] || {}
+      raw_reverse = section(data, :reverse, Array, Set)
       graph.instance_variable_set(:@reverse, raw_reverse.transform_values { |v| v.is_a?(Set) ? v : Set.new(v) })
 
-      graph.instance_variable_set(:@file_map, data[:file_map] || data['file_map'] || {})
+      graph.instance_variable_set(:@file_map, section(data, :file_map, String))
 
-      raw_type_index = data[:type_index] || data['type_index'] || {}
+      raw_type_index = section(data, :type_index, Array, Set)
       graph.instance_variable_set(:@type_index, raw_type_index.transform_keys(&:to_sym).transform_values do |v|
         v.is_a?(Set) ? v : Set.new(v)
       end)
@@ -278,6 +282,26 @@ module Woods
 
       graph
     end
+
+    # One section of persisted graph data, checked as Woods writes it: an
+    # object whose values each have one of +value_types+. Every task and the
+    # Index Server load the graph through here, so the check covers them all.
+    #
+    # @raise [JSON::ParserError] the helper's named shape error, never the value
+    def self.section(data, key, *value_types)
+      raise IndexFile.shape_error(GRAPH_FILE, Hash) unless data.is_a?(Hash)
+
+      value = data[key] || data[key.to_s] || {}
+      raise IndexFile.shape_error("#{GRAPH_FILE} #{key}", Hash) unless value.is_a?(Hash)
+
+      # The entry's key is a value read from the file, so it is not named.
+      unless value.each_value.all? { |entry| value_types.any? { |type| entry.is_a?(type) } }
+        raise IndexFile.shape_error("#{GRAPH_FILE} #{key} entry", value_types.first)
+      end
+
+      value
+    end
+    private_class_method :section
 
     # Normalize a node hash to use symbol keys
     #

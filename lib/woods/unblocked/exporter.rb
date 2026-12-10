@@ -4,6 +4,7 @@ require 'set'
 require 'digest'
 require 'uri'
 require 'woods'
+require 'woods/index_file'
 require_relative 'client'
 require_relative 'rate_limiter'
 require_relative 'document_builder'
@@ -197,7 +198,7 @@ module Woods
         rescue StandardError => e
           # Include the class — "undefined method for nil" without it is
           # unactionable in CI logs.
-          errors << "#{entry['identifier']}: #{e.class}: #{e.message}"
+          errors << "#{entry['identifier']}: #{IndexFile.failure_summary(e)}"
         end
 
         { synced: synced, skipped: skipped, errors: errors }
@@ -221,7 +222,7 @@ module Woods
         rescue StandardError => e
           # Include the class — "undefined method for nil" without it is
           # unactionable in CI logs.
-          errors << "#{entry['identifier']}: #{e.class}: #{e.message}"
+          errors << "#{entry['identifier']}: #{IndexFile.failure_summary(e)}"
         end
 
         { synced: synced, skipped: skipped, errors: errors }
@@ -300,7 +301,7 @@ module Woods
         rescue StandardError => e
           # Entry stays in the manifest so a later run retries the delete —
           # but surface the failure so systematic breakage is visible.
-          errors << "delete #{uri}: #{e.class}: #{e.message}"
+          errors << "delete #{uri}: #{IndexFile.failure_summary(e)}"
         end
         deleted
       end
@@ -320,7 +321,7 @@ module Woods
           @manifest.record(uri: uri, hash: nil, document_id: id) if id
         end
       rescue StandardError => e
-        log "  id resolution skipped (#{e.message})"
+        log "  id resolution skipped (#{IndexFile.failure_detail(e)})"
       end
 
       # True when purging +stale+ would delete too large a fraction of the
@@ -361,7 +362,7 @@ module Woods
 
         log "  reconcile skipped (#{e.message}) — proceeding with full sync"
       rescue StandardError => e
-        log "  reconcile skipped (#{e.message}) — proceeding with full sync"
+        log "  reconcile skipped (#{IndexFile.failure_detail(e)}) — proceeding with full sync"
       end
 
       def track_uri(unit_data)
@@ -439,7 +440,9 @@ module Woods
       def save_manifest
         @manifest.save
       rescue StandardError => e
-        log "  WARNING: sync manifest not persisted (#{e.message}) — next run will re-push all documents"
+        detail = IndexFile.failure_detail(e, file: 'unblocked_sync_manifest.json')
+        log "  WARNING: sync manifest not persisted (#{detail}) — " \
+            'next run will re-push all documents'
       end
 
       def build_manifest(index_dir)

@@ -5,6 +5,8 @@ require 'digest'
 require 'fileutils'
 
 require_relative '../extracted_unit'
+require_relative '../index_file'
+require_relative '../index_write'
 require_relative '../chunking/semantic_chunker'
 
 module Woods
@@ -71,17 +73,32 @@ module Woods
 
       private
 
+      # Each match is read through {IndexFile}, so a symlink or a non-regular
+      # file raises instead of being embedded or passed over. The +**+ walk
+      # does not descend into a linked directory, so one that resolves
+      # outside the index stops the embed instead of being skipped.
       def load_units
-        Dir.glob(File.join(@output_dir, '**', '*.json')).filter_map do |path|
-          next if File.basename(path) == 'checkpoint.json'
+        refuse_escaping_directory_links!
+        Dir.glob(File.join('**', '*.json'), base: @output_dir.to_s).filter_map do |relative|
+          next if File.basename(relative) == 'checkpoint.json'
 
-          data = JSON.parse(File.read(path))
+          data = IndexFile.parse_json(IndexFile.read(@output_dir, relative), relative, expect: nil)
           # Extraction output also contains index listings (_index.json arrays) and
           # summary files (manifest.json, dependency_graph.json, graph_analysis.json)
           # that live alongside per-unit JSON. Filter to the unit shape.
           data if data.is_a?(Hash) && data.key?('type') && data.key?('identifier')
         rescue JSON::ParserError
           nil
+        end
+      end
+
+      # @raise [IndexFile::Refused] for a directory link below the index that
+      #   resolves outside it; a link resolving inside names a directory the
+      #   walk reads anyway
+      def refuse_escaping_directory_links!
+        Dir.glob(File.join('**', '*'), base: @output_dir.to_s).each do |relative|
+          path = File.join(@output_dir.to_s, relative)
+          IndexFile.contained_directory(@output_dir, relative) if File.symlink?(path) && File.directory?(path)
         end
       end
 
@@ -235,7 +252,7 @@ module Woods
         store_vectors(items, vectors, checkpoint, stats)
       rescue StandardError => e
         stats[:errors] += items.size
-        raise Woods::Error, "Embedding failed: #{e.message}"
+        raise Woods::Error, "Embedding failed: #{IndexFile.failure_detail(e)}", cause: IndexFile.failure_cause(e)
       end
 
       def store_vectors(items, vectors, checkpoint, stats)
@@ -254,16 +271,14 @@ module Woods
       end
 
       def load_checkpoint
-        path = File.join(@output_dir, 'checkpoint.json')
-        return {} unless File.exist?(path)
-
-        JSON.parse(File.read(path))
-      rescue JSON::ParserError
+        text = IndexFile.read_if_present(@output_dir, 'checkpoint.json')
+        text ? IndexFile.parse_json(text, 'checkpoint.json', expect: Hash) : {}
+      rescue JSON::ParserError, IndexFile::Refused
         {}
       end
 
       def save_checkpoint(checkpoint)
-        File.write(File.join(@output_dir, 'checkpoint.json'), JSON.generate(checkpoint))
+        IndexWrite.write(@output_dir, 'checkpoint.json', JSON.generate(checkpoint))
       end
 
       # Returns true when the vector store is an in-memory adapter that supports
@@ -305,7 +320,9 @@ module Woods
       def prune_old_dumps(artifact)
         return if @dump_retention_count.nil? || @dump_retention_count <= 0
 
-        dumps_root = artifact.dumps_root
+        # dumps/ is judged before anything there is listed or removed: a link
+        # resolving outside the index is refused, as its read refuses it.
+        dumps_root = IndexFile.writable_directory(artifact.output_dir, 'dumps', contained: true, create: false)
         return unless dumps_root.exist?
 
         dirs = sorted_dump_dirs(dumps_root)

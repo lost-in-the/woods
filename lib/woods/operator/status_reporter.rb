@@ -2,6 +2,7 @@
 
 require 'json'
 require 'time'
+require_relative '../index_file'
 
 module Woods
   module Operator
@@ -45,11 +46,9 @@ module Woods
 
       # @return [Hash, nil]
       def read_manifest
-        path = File.join(@output_dir, 'manifest.json')
-        return nil unless File.exist?(path)
-
-        JSON.parse(File.read(path))
-      rescue JSON::ParserError
+        text = Woods::IndexFile.read_if_present(@output_dir, 'manifest.json')
+        text && Woods::IndexFile.parse_json(text, 'manifest.json', expect: Hash)
+      rescue JSON::ParserError, Woods::IndexFile::Refused
         nil
       end
 

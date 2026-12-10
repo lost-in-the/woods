@@ -220,7 +220,7 @@ RSpec.describe Woods::Storage::Snapshotter::Vector do
         .to raise_error(Woods::MCP::UnsupportedArtifact, /invalid magic/)
     end
 
-    it 'includes found bytes in the error details' do
+    it 'includes the size of the found magic, never its bytes, in the error details' do
       bad_magic = 'XXXX'
       header = "#{bad_magic}#{[1, 0, 0].pack('L<L<L<')}#{[0].pack('Q<')}" \
                "#{[5].pack('L<')}1.2.0#{[0].pack('L<')}"
@@ -230,7 +230,8 @@ RSpec.describe Woods::Storage::Snapshotter::Vector do
       begin
         described_class.load_or_empty(artifact)
       rescue Woods::MCP::UnsupportedArtifact => e
-        expect(e.details[:found]).to eq('XXXX')
+        expect(e.details).not_to have_key(:found)
+        expect(e.details[:found_bytes]).to eq(4)
       end
     end
 
@@ -487,7 +488,7 @@ RSpec.describe Woods::Storage::Snapshotter::Vector do
 
     before { artifact.promote(dump_dir) }
 
-    it 'UnsupportedArtifact from bad magic includes :found in details' do
+    it 'UnsupportedArtifact from bad magic includes :found_bytes in details' do
       write_bin("NOPE#{[1, 4, 0].pack('L<L<L<')}#{[0].pack('Q<')}#{[5].pack('L<')}1.0.0#{[0].pack('L<')}")
       write_idx
 
@@ -500,7 +501,7 @@ RSpec.describe Woods::Storage::Snapshotter::Vector do
         end
 
       expect(error).not_to be_nil
-      expect(error.details[:found]).to eq('NOPE')
+      expect(error.details[:found_bytes]).to eq(4)
     end
 
     it 'UnsupportedArtifact from unsupported schema_version includes :artifact_version in details' do

@@ -2,6 +2,7 @@
 
 require 'json'
 require 'time'
+require_relative '../index_file'
 
 module Woods
   # Same conditional-define pattern used elsewhere in the gem so this
@@ -229,10 +230,33 @@ module Woods
                   "Add `gem 'sqlite3'` and re-bundle, or set " \
                   "`config.metadata_store = :in_memory` if you don't need cross-process persistence."
           end
+          refuse_unsafe_database!(db_path)
           @db = ::SQLite3::Database.new(db_path)
           @db.results_as_hash = true
           create_table
         end
+
+        # Journal files SQLite keeps beside a database and writes by name.
+        DATABASE_SUFFIXES = ['', '-wal', '-shm', '-journal'].freeze
+
+        # A database below the index directory (+Woods.configuration.output_dir+)
+        # and its journal files must each be a regular file or absent, with
+        # no link in the directories above them, as for the snapshot
+        # database: SQLite opens them by name and writes to them. A database
+        # elsewhere is opened as configured.
+        #
+        # @raise [Woods::IndexFile::Refused]
+        def refuse_unsafe_database!(db_path)
+          path = db_path.to_s
+          return if path.empty? || path == ':memory:'
+
+          require 'woods/index_file'
+          root, relative = Woods::IndexFile.host_index_path(Woods::IndexFile.configured_index_dir, path)
+          return unless root
+
+          DATABASE_SUFFIXES.each { |suffix| Woods::IndexFile.regular_file?(root, "#{relative}#{suffix}", writable: true) }
+        end
+        private :refuse_unsafe_database!
 
         # @see Interface#store
         def store(id, metadata)
@@ -251,7 +275,7 @@ module Woods
           row = @db.get_first_row('SELECT data FROM units WHERE id = ?', [id])
           return nil unless row
 
-          JSON.parse(row['data'])
+          parse_data(row['data'])
         end
 
         # @see Interface#find_batch
@@ -261,7 +285,7 @@ module Woods
           placeholders = Array.new(ids.size, '?').join(', ')
           rows = @db.execute("SELECT id, data FROM units WHERE id IN (#{placeholders})", ids)
           rows.to_h do |row|
-            [row['id'], JSON.parse(row['data'])]
+            [row['id'], parse_data(row['data'])]
           end
         end
 
@@ -301,9 +325,16 @@ module Woods
         # @param row [Hash] Database row with 'id' and 'data' keys
         # @return [Hash] Parsed metadata with 'id' key set
         def parse_row(row)
-          parsed = JSON.parse(row['data'])
+          parsed = parse_data(row['data'])
           parsed['id'] = row['id']
           parsed
+        end
+
+        # A row's JSON, parsed like an index file: the database can live in
+        # the index directory, and a parse error names the store, never the
+        # row's bytes.
+        def parse_data(text)
+          Woods::IndexFile.parse_json(text, 'metadata store row', expect: Hash)
         end
 
         # Create the units table if it doesn't exist.

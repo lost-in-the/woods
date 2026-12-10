@@ -3,6 +3,8 @@
 require 'json'
 require 'time'
 require 'digest'
+require_relative '../index_file'
+require_relative '../index_write'
 
 module Woods
   module Temporal
@@ -24,7 +26,7 @@ module Woods
     class JsonSnapshotStore # rubocop:disable Metrics/ClassLength
       def initialize(dir:)
         @dir = File.join(dir, 'snapshots')
-        FileUtils.mkdir_p(@dir)
+        Woods::IndexFile.writable_directory(dir, 'snapshots')
       end
 
       def capture(manifest, unit_hashes)
@@ -56,9 +58,9 @@ module Woods
 
       def find(git_sha)
         path = snapshot_path(git_sha)
-        return nil unless File.exist?(path)
+        return nil unless snapshot_present?(path)
 
-        data = JSON.parse(File.read(path))
+        data = Woods::IndexFile.parse_json(read_snapshot(path), snapshot_relative(path), expect: Hash)
         symbolize_snapshot(data).except(:units)
       end
 
@@ -170,39 +172,69 @@ module Woods
       end
 
       def snapshot_path(git_sha)
-        raise ArgumentError, "Invalid git SHA: #{git_sha}" unless git_sha.match?(/\A[0-9a-f]+\z/i)
+        raise ArgumentError, 'Invalid git SHA (expected hexadecimal)' unless git_sha.match?(/\A[0-9a-f]+\z/i)
 
         File.join(@dir, "#{git_sha}.json")
       end
 
       def write_snapshot(git_sha, data)
-        File.write(snapshot_path(git_sha), JSON.pretty_generate(data))
+        path = snapshot_path(git_sha)
+        Woods::IndexWrite.write(File.dirname(@dir), File.join(File.basename(@dir), File.basename(path)),
+                                JSON.pretty_generate(data))
       end
 
       def load_snapshot_with_units(git_sha)
         path = snapshot_path(git_sha)
-        return nil unless File.exist?(path)
+        return nil unless snapshot_present?(path)
 
-        symbolize_snapshot(JSON.parse(File.read(path)))
+        symbolize_snapshot(Woods::IndexFile.parse_json(read_snapshot(path), snapshot_relative(path), expect: Hash))
       end
 
+      # A listing skips a snapshot the index read refuses (a symlink or a
+      # non-regular file, see {Woods::IndexFile}) with a warning, as it skips
+      # a corrupt one.
       def load_all_summaries
         Dir.glob(File.join(@dir, '*.json')).filter_map do |path|
-          data = JSON.parse(File.read(path))
+          data = Woods::IndexFile.parse_json(read_snapshot(path), snapshot_relative(path), expect: Hash)
           symbolize_snapshot(data).except(:units)
-        rescue JSON::ParserError => e
-          warn "[Woods] Skipping corrupt snapshot #{File.basename(path)}: #{e.message}"
+        rescue JSON::ParserError, Woods::IndexFile::Refused => e
+          warn "[Woods] Skipping corrupt snapshot #{File.basename(path)}: #{skip_reason(e)}"
           nil
         end
       end
 
       def load_all_with_units
         Dir.glob(File.join(@dir, '*.json')).filter_map do |path|
-          symbolize_snapshot(JSON.parse(File.read(path)))
-        rescue JSON::ParserError => e
-          warn "[Woods] Skipping corrupt snapshot #{File.basename(path)}: #{e.message}"
+          symbolize_snapshot(Woods::IndexFile.parse_json(read_snapshot(path), snapshot_relative(path), expect: Hash))
+        rescue JSON::ParserError, Woods::IndexFile::Refused => e
+          warn "[Woods] Skipping corrupt snapshot #{File.basename(path)}: #{skip_reason(e)}"
           nil
         end
+      end
+
+      # @return [String] why a listing skips a snapshot: the refusal's text,
+      #   or only the parser's class, as its message quotes the file's bytes
+      def skip_reason(error)
+        error.is_a?(JSON::ParserError) ? error.class.name : error.message
+      end
+
+      # @param path [String] a snapshot file in the snapshots directory
+      # @return [String] its content, read relative to the index directory
+      # @raise [Woods::IndexFile::Refused] when it or the snapshots directory
+      #   is a symlink, or it is not a regular file
+      def read_snapshot(path)
+        Woods::IndexFile.read(File.dirname(@dir), snapshot_relative(path))
+      end
+
+      # @return [String] a snapshot file's path relative to the index directory
+      def snapshot_relative(path)
+        File.join(File.basename(@dir), File.basename(path))
+      end
+
+      # Whether anything, even a dangling link, is at a snapshot's path, so a
+      # link is refused by the read instead of being taken for absence.
+      def snapshot_present?(path)
+        Woods::IndexFile.present?(File.dirname(@dir), File.join(File.basename(@dir), File.basename(path)))
       end
 
       def find_latest

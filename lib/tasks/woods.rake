@@ -26,8 +26,9 @@ namespace :woods do
     puts "Output directory: #{output_dir}"
     puts
 
+    require 'woods/tasks'
     extractor = Woods::Extractor.new(output_dir: output_dir)
-    results = extractor.extract_all
+    results = Woods::Tasks.abort_on_refused_index_file('woods:extract') { extractor.extract_all }
 
     puts
     puts 'Extraction complete!'
@@ -110,8 +111,11 @@ namespace :woods do
     changed_files.each { |f| puts "  - #{f}" }
     puts
 
+    require 'woods/tasks'
     extractor = Woods::Extractor.new(output_dir: output_dir)
-    affected = extractor.extract_changed(changed_files)
+    affected = Woods::Tasks.abort_on_refused_index_file('woods:incremental') do
+      extractor.extract_changed(changed_files)
+    end
 
     puts
     puts "Re-extracted #{affected.size} affected units."
@@ -133,20 +137,18 @@ namespace :woods do
     extractor = Woods::Extractors::RailsSourceExtractor.new
     units = extractor.extract_all
 
-    # Write output
-    framework_dir = Pathname.new(output_dir).join('rails_source')
-    FileUtils.mkdir_p(framework_dir)
-
-    units.each do |unit|
-      file_name = "#{unit.identifier.gsub('/', '__').gsub('::', '__')}.json"
-      File.write(
-        framework_dir.join(file_name),
-        JSON.pretty_generate(unit.to_h)
-      )
+    # Write output, never through a link below the index (Woods::IndexWrite)
+    require 'woods/tasks'
+    require 'woods/index_write'
+    Woods::Tasks.abort_on_refused_index_file('woods:extract_framework') do
+      units.each do |unit|
+        file_name = "#{unit.identifier.gsub('/', '__').gsub('::', '__')}.json"
+        Woods::IndexWrite.write(output_dir, File.join('rails_source', file_name), JSON.pretty_generate(unit.to_h))
+      end
     end
 
     puts "Extracted #{units.size} framework source units."
-    puts "Output: #{framework_dir}"
+    puts "Output: #{File.join(output_dir.to_s, 'rails_source')}"
   end
 
   desc 'Validate extracted index integrity'
@@ -158,78 +160,88 @@ namespace :woods do
       exit 1
     end
 
-    manifest_path = output_dir.join('manifest.json')
-    unless manifest_path.exist?
+    require 'woods/tasks'
+    present = lambda do |relative|
+      Woods::Tasks.abort_on_refused_index_file('woods:validate') { Woods::IndexFile.present?(output_dir, relative) }
+    end
+    unless present.call('manifest.json')
       puts 'ERROR: Manifest not found. Run extraction first.'
       exit 1
     end
 
-    manifest = JSON.parse(File.read(manifest_path))
+    Woods::Tasks.reading_index('woods:validate') do
+      manifest = Woods::Tasks.read_index_json(output_dir, 'manifest.json', task: 'woods:validate', expect: Hash)
 
-    puts 'Validating index...'
-    puts "  Extracted at: #{manifest['extracted_at']}"
-    puts "  Git SHA: #{manifest['git_sha']}"
-    puts
+      puts 'Validating index...'
+      puts "  Extracted at: #{manifest['extracted_at']}"
+      puts "  Git SHA: #{manifest['git_sha']}"
+      puts
 
-    errors = []
-    warnings = []
+      errors = []
+      warnings = []
 
-    # Check each type directory
-    manifest['counts'].each do |type, expected_count|
-      type_dir = output_dir.join(type)
-      unless type_dir.exist?
-        errors << "Missing directory: #{type}"
-        next
-      end
+      # Check each type directory
+      manifest['counts'].each do |type, expected_count|
+        type_dir = output_dir.join(type)
+        unless type_dir.exist?
+          errors << "Missing directory: #{type}"
+          next
+        end
 
-      actual_count = Dir[type_dir.join('*.json')].reject { |f| f.end_with?('_index.json') }.size
+        actual_count = Dir[type_dir.join('*.json')].reject { |f| f.end_with?('_index.json') }.size
 
-      warnings << "#{type}: expected #{expected_count}, found #{actual_count}" if actual_count != expected_count
+        warnings << "#{type}: expected #{expected_count}, found #{actual_count}" if actual_count != expected_count
 
-      # Validate each unit file is valid JSON
-      Dir[type_dir.join('*.json')].each do |file|
-        next if file.end_with?('_index.json')
+        # Validate each unit file is valid JSON
+        Dir[type_dir.join('*.json')].each do |file|
+          next if file.end_with?('_index.json')
 
-        begin
-          data = JSON.parse(File.read(file))
-          errors << "#{file}: missing identifier" unless data['identifier']
-          errors << "#{file}: missing source_code" unless data['source_code']
-        rescue JSON::ParserError => e
-          errors << "#{file}: invalid JSON - #{e.message}"
+          relative = File.join(type, File.basename(file))
+          begin
+            data = Woods::IndexFile.parse_json(Woods::IndexFile.read(output_dir, relative), relative, expect: Hash)
+            errors << "#{relative}: missing identifier" unless data['identifier']
+            errors << "#{relative}: missing source_code" unless data['source_code']
+          rescue JSON::ParserError => e
+            errors << "#{relative}: invalid JSON (#{e.class})"
+          rescue Woods::IndexFile::Refused => e
+            errors << e.message
+          end
         end
       end
-    end
 
-    # Check dependency graph
-    graph_path = output_dir.join('dependency_graph.json')
-    if graph_path.exist?
-      begin
-        JSON.parse(File.read(graph_path))
-      rescue JSON::ParserError
-        errors << 'dependency_graph.json: invalid JSON'
+      # Check dependency graph
+      if present.call('dependency_graph.json')
+        begin
+          Woods::IndexFile.parse_json(Woods::IndexFile.read(output_dir, 'dependency_graph.json'), 'dependency_graph.json',
+                                      expect: Hash)
+        rescue JSON::ParserError
+          errors << 'dependency_graph.json: invalid JSON'
+        rescue Woods::IndexFile::Refused => e
+          errors << e.message
+        end
+      else
+        errors << 'Missing dependency_graph.json'
       end
-    else
-      errors << 'Missing dependency_graph.json'
-    end
 
-    # Report
-    if errors.any?
-      puts 'ERRORS:'
-      errors.each { |e| puts "  ✗ #{e}" }
-    end
+      # Report
+      if errors.any?
+        puts 'ERRORS:'
+        errors.each { |e| puts "  ✗ #{e}" }
+      end
 
-    if warnings.any?
-      puts 'WARNINGS:'
-      warnings.each { |w| puts "  ⚠ #{w}" }
-    end
+      if warnings.any?
+        puts 'WARNINGS:'
+        warnings.each { |w| puts "  ⚠ #{w}" }
+      end
 
-    if errors.empty? && warnings.empty?
-      puts '✓ Index is valid.'
-    elsif errors.empty?
-      puts "\n✓ Index is valid with #{warnings.size} warning(s)."
-    else
-      puts "\n✗ Index has #{errors.size} error(s)."
-      exit 1
+      if errors.empty? && warnings.empty?
+        puts '✓ Index is valid.'
+      elsif errors.empty?
+        puts "\n✓ Index is valid with #{warnings.size} warning(s)."
+      else
+        puts "\n✗ Index has #{errors.size} error(s)."
+        exit 1
+      end
     end
   end
 
@@ -245,58 +257,65 @@ namespace :woods do
       exit 1
     end
 
-    manifest_path = output_dir.join('manifest.json')
-    manifest = manifest_path.exist? ? JSON.parse(File.read(manifest_path)) : {}
+    require 'woods/tasks'
+    read_json = lambda do |relative, expect|
+      Woods::Tasks.read_index_json(output_dir, relative, task: 'woods:stats', expect: expect)
+    end
+    present = lambda do |relative|
+      Woods::Tasks.abort_on_refused_index_file('woods:stats') { Woods::IndexFile.present?(output_dir, relative) }
+    end
+    Woods::Tasks.reading_index('woods:stats') do
+      manifest = present.call('manifest.json') ? read_json.call('manifest.json', Hash) : {}
 
-    puts 'Woods Index Statistics'
-    puts '=' * 50
-    puts "  Extracted at:  #{manifest['extracted_at'] || 'unknown'}"
-    puts "  Rails version: #{manifest['rails_version'] || 'unknown'}"
-    puts "  Ruby version:  #{manifest['ruby_version'] || 'unknown'}"
-    puts "  Git SHA:       #{manifest['git_sha'] || 'unknown'}"
-    puts "  Git branch:    #{manifest['git_branch'] || 'unknown'}"
-    puts
+      puts 'Woods Index Statistics'
+      puts '=' * 50
+      puts "  Extracted at:  #{manifest['extracted_at'] || 'unknown'}"
+      puts "  Rails version: #{manifest['rails_version'] || 'unknown'}"
+      puts "  Ruby version:  #{manifest['ruby_version'] || 'unknown'}"
+      puts "  Git SHA:       #{manifest['git_sha'] || 'unknown'}"
+      puts "  Git branch:    #{manifest['git_branch'] || 'unknown'}"
+      puts
 
-    puts 'Units by Type'
-    puts '-' * 50
+      puts 'Units by Type'
+      puts '-' * 50
 
-    total_size = 0
-    total_units = 0
-    total_chunks = 0
+      total_size = 0
+      total_units = 0
+      total_chunks = 0
 
-    (manifest['counts'] || {}).each do |type, count|
-      type_dir = output_dir.join(type)
-      next unless type_dir.exist?
+      (manifest['counts'] || {}).each do |type, count|
+        type_dir = output_dir.join(type)
+        next unless type_dir.exist?
 
-      type_size = Dir[type_dir.join('*.json')].sum { |f| File.size(f) }
-      total_size += type_size
-      total_units += count
+        # lstat: a link is sized as itself, never as the file it points at
+        type_size = Dir[type_dir.join('*.json')].sum { |f| File.lstat(f).size }
+        total_size += type_size
+        total_units += count
 
-      # Count chunks from index
-      index_path = type_dir.join('_index.json')
-      type_chunks = 0
-      if index_path.exist?
-        index = JSON.parse(File.read(index_path))
-        type_chunks = index.sum { |u| u['chunk_count'] || 0 }
-        total_chunks += type_chunks
+        # Count chunks from index
+        type_chunks = 0
+        if present.call(File.join(type, '_index.json'))
+          index = read_json.call(File.join(type, '_index.json'), Array)
+          type_chunks = index.sum { |u| u['chunk_count'] || 0 }
+          total_chunks += type_chunks
+        end
+
+        puts "  #{type.ljust(15)}: #{count.to_s.rjust(4)} units, #{type_chunks.to_s.rjust(4)} chunks, #{(type_size / 1024.0).round(1).to_s.rjust(8)} KB"
       end
 
-      puts "  #{type.ljust(15)}: #{count.to_s.rjust(4)} units, #{type_chunks.to_s.rjust(4)} chunks, #{(type_size / 1024.0).round(1).to_s.rjust(8)} KB"
-    end
-
-    puts '-' * 50
-    puts "  #{'Total'.ljust(15)}: #{total_units.to_s.rjust(4)} units, #{total_chunks.to_s.rjust(4)} chunks, #{(total_size / 1024.0).round(1).to_s.rjust(8)} KB"
-    puts
-
-    # Dependency graph stats
-    graph_path = output_dir.join('dependency_graph.json')
-    if graph_path.exist?
-      graph = JSON.parse(File.read(graph_path))
-      stats = graph['stats'] || {}
-      puts 'Dependency Graph'
       puts '-' * 50
-      puts "  Nodes: #{stats['node_count'] || 'unknown'}"
-      puts "  Edges: #{stats['edge_count'] || 'unknown'}"
+      puts "  #{'Total'.ljust(15)}: #{total_units.to_s.rjust(4)} units, #{total_chunks.to_s.rjust(4)} chunks, #{(total_size / 1024.0).round(1).to_s.rjust(8)} KB"
+      puts
+
+      # Dependency graph stats
+      if present.call('dependency_graph.json')
+        graph = read_json.call('dependency_graph.json', Hash)
+        stats = graph['stats'] || {}
+        puts 'Dependency Graph'
+        puts '-' * 50
+        puts "  Nodes: #{stats['node_count'] || 'unknown'}"
+        puts "  Edges: #{stats['edge_count'] || 'unknown'}"
+      end
     end
   end
 
@@ -358,7 +377,8 @@ namespace :woods do
 
     indexer = Woods::Tasks.build_embed_indexer
     puts 'Embedding all extracted units...'
-    Woods::Tasks.print_embed_stats(indexer.index_all, mode: :full)
+    stats = Woods::Tasks.reading_index('woods:embed') { indexer.index_all }
+    Woods::Tasks.print_embed_stats(stats, mode: :full)
   end
 
   desc 'Nest the data — embed all units (alias for embed)'
@@ -371,7 +391,8 @@ namespace :woods do
 
     indexer = Woods::Tasks.build_embed_indexer
     puts 'Embedding changed units (incremental)...'
-    Woods::Tasks.print_embed_stats(indexer.index_incremental, mode: :incremental)
+    stats = Woods::Tasks.reading_index('woods:embed_incremental') { indexer.index_incremental }
+    Woods::Tasks.print_embed_stats(stats, mode: :incremental)
   end
 
   desc 'Hone the blade — incremental embedding (alias for embed_incremental)'
@@ -489,29 +510,35 @@ namespace :woods do
       exit 1
     end
 
+    require 'woods/tasks'
     output_dir = ENV.fetch('WOODS_OUTPUT', Rails.root.join('tmp/woods'))
     graph_path = File.join(output_dir, 'dependency_graph.json')
 
-    unless File.exist?(graph_path)
+    graph_present = Woods::Tasks.abort_on_refused_index_file('woods:flow') do
+      Woods::IndexFile.present?(output_dir, 'dependency_graph.json')
+    end
+    unless graph_present
       puts "ERROR: Dependency graph not found at #{graph_path}"
       puts 'Run woods:extract first.'
       exit 1
     end
 
-    graph_data = JSON.parse(File.read(graph_path))
-    graph = Woods::DependencyGraph.from_h(graph_data)
+    graph_data = Woods::Tasks.read_index_json(output_dir, 'dependency_graph.json', task: 'woods:flow', expect: Hash)
+    Woods::Tasks.reading_index('woods:flow') do
+      graph = Woods::DependencyGraph.from_h(graph_data)
 
-    max_depth = ENV.fetch('MAX_DEPTH', 5).to_i
-    assembler = Woods::FlowAssembler.new(graph: graph, extracted_dir: output_dir)
-    flow = assembler.assemble(entry_point, max_depth: max_depth)
+      max_depth = ENV.fetch('MAX_DEPTH', 5).to_i
+      assembler = Woods::FlowAssembler.new(graph: graph, extracted_dir: output_dir)
+      flow = assembler.assemble(entry_point, max_depth: max_depth)
 
-    format = ENV.fetch('FORMAT', 'markdown').downcase
+      format = ENV.fetch('FORMAT', 'markdown').downcase
 
-    case format
-    when 'json'
-      puts JSON.pretty_generate(flow.to_h)
-    else
-      puts flow.to_markdown
+      case format
+      when 'json'
+        puts JSON.pretty_generate(flow.to_h)
+      else
+        puts flow.to_markdown
+      end
     end
   end
 
@@ -560,8 +587,9 @@ namespace :woods do
     puts "  Databases:  #{db_ids.keys.join(', ')}"
     puts
 
+    require 'woods/tasks'
     exporter = Woods::Notion::Exporter.new(index_dir: output_dir)
-    stats = exporter.sync_all
+    stats = Woods::Tasks.reading_index('woods:notion_sync') { exporter.sync_all }
 
     puts 'Sync complete!'
     puts "  Data Models: #{stats[:data_models]} synced"
@@ -623,7 +651,8 @@ namespace :woods do
       force_full: force_full,
       force_purge: force_purge
     )
-    stats = exporter.sync_all
+    require 'woods/tasks'
+    stats = Woods::Tasks.reading_index('woods:unblocked_sync') { exporter.sync_all }
 
     puts
     puts 'Sync complete!'
@@ -675,7 +704,8 @@ namespace :woods do
         include_framework: env_flag.call('WOODS_OBSIDIAN_INCLUDE_FRAMEWORK'),
         force_purge: env_flag.call('WOODS_OBSIDIAN_FORCE_PURGE')
       )
-      stats = exporter.export_all
+      require 'woods/tasks'
+      stats = Woods::Tasks.reading_index('woods:obsidian') { exporter.export_all }
     rescue Woods::Obsidian::ExportError => e
       puts "ERROR: #{e.message}"
       exit 1

@@ -12,6 +12,8 @@ require_relative 'token_utils'
 require_relative 'extracted_unit'
 require_relative 'dependency_graph'
 require_relative 'git_provenance'
+require_relative 'index_file'
+require_relative 'index_write'
 require_relative 'extractors/model_extractor'
 require_relative 'extractors/controller_extractor'
 require_relative 'extractors/phlex_extractor'
@@ -294,8 +296,11 @@ module Woods
     # @return [Array<String>] List of re-extracted unit identifiers
     def extract_changed(changed_files)
       # Load existing graph
-      graph_path = @output_dir.join('dependency_graph.json')
-      @dependency_graph = DependencyGraph.from_h(JSON.parse(File.read(graph_path))) if graph_path.exist?
+      if IndexFile.present?(@output_dir, 'dependency_graph.json')
+        graph = IndexFile.parse_json(IndexFile.read(@output_dir, 'dependency_graph.json'), 'dependency_graph.json',
+                                     expect: Hash)
+        @dependency_graph = DependencyGraph.from_h(graph)
+      end
 
       ModelNameCache.reset!
 
@@ -444,7 +449,7 @@ module Woods
             @results[type] = units
           end
         rescue StandardError => e
-          Rails.logger.error "[Woods] [Thread] #{type} failed: #{e.message}"
+          Rails.logger.error "[Woods] [Thread] #{type} failed: #{IndexFile.failure_detail(e)}"
           results_mutex.synchronize { @results[type] = [] }
         end
       end
@@ -464,8 +469,19 @@ module Woods
     def setup_output_directory
       FileUtils.mkdir_p(@output_dir)
       EXTRACTORS.each_key do |type|
-        FileUtils.mkdir_p(@output_dir.join(type.to_s))
+        IndexFile.writable_directory(@output_dir, type.to_s)
       end
+    end
+
+    # Write a file below the output directory through {IndexWrite}: a link
+    # at the file, or a directory linked outside the index, refuses the write
+    # and leaves what is there as it was.
+    #
+    # @param path [Pathname] a path below +@output_dir+
+    # @param content [String]
+    # @raise [IndexFile::Refused]
+    def write_output(path, content)
+      IndexWrite.write(@output_dir, Pathname.new(path).relative_path_from(@output_dir), content)
     end
 
     # ──────────────────────────────────────────────────────────────────────
@@ -521,7 +537,7 @@ module Woods
       rewrite_flow_annotated_units
       Rails.logger.info "[Woods] Precomputed #{flow_map.size} request flows"
     rescue StandardError => e
-      Rails.logger.error "[Woods] Flow precomputation failed: #{e.message}"
+      Rails.logger.error "[Woods] Flow precomputation failed: #{IndexFile.failure_detail(e)}"
     end
 
     # Precompute runs after write_results (FlowAssembler reads unit JSON
@@ -542,12 +558,12 @@ module Woods
 
         type_dir = @output_dir.join(type.to_s)
         annotated.each do |unit|
-          File.write(
+          write_output(
             type_dir.join(collision_safe_filename(unit.identifier)),
             json_serialize(unit.to_h)
           )
         end
-        File.write(
+        write_output(
           type_dir.join('_index.json'),
           json_serialize(type_index_entries(units))
         )
@@ -738,14 +754,14 @@ module Woods
         type_dir = @output_dir.join(type.to_s)
 
         units.each do |unit|
-          File.write(
+          write_output(
             type_dir.join(collision_safe_filename(unit.identifier)),
             json_serialize(unit.to_h)
           )
         end
 
         # Also write a type index for fast lookups
-        File.write(
+        write_output(
           type_dir.join('_index.json'),
           json_serialize(type_index_entries(units))
         )
@@ -775,7 +791,7 @@ module Woods
       graph_data = @dependency_graph.to_h
       graph_data[:pagerank] = @dependency_graph.pagerank
 
-      File.write(
+      write_output(
         @output_dir.join('dependency_graph.json'),
         json_serialize(graph_data)
       )
@@ -787,11 +803,11 @@ module Woods
       enriched = @graph_analysis.merge(
         generated_at: Time.current.iso8601,
         graph_sha: Digest::SHA256.hexdigest(
-          File.read(@output_dir.join('dependency_graph.json'))
+          IndexFile.read(@output_dir, 'dependency_graph.json')
         )
       )
 
-      File.write(
+      write_output(
         @output_dir.join('graph_analysis.json'),
         json_serialize(enriched)
       )
@@ -836,7 +852,7 @@ module Woods
         schema_sha: schema_sha
       }
 
-      File.write(
+      write_output(
         @output_dir.join('manifest.json'),
         json_serialize(manifest)
       )
@@ -851,15 +867,18 @@ module Woods
       counts = {}
       chunks = 0
 
-      Dir[@output_dir.join('*/_index.json').to_s].each do |index_path|
-        entries = JSON.parse(File.read(index_path))
-        counts[File.basename(File.dirname(index_path)).to_sym] = entries.size
-        chunks += entries.sum { |e| e['chunk_count'].to_i }
+      Dir.glob('*/_index.json', base: @output_dir.to_s).each do |index_path|
+        entries = IndexFile.parse_json(IndexFile.read(@output_dir, index_path), index_path, expect: Array)
+        IndexFile.reading(index_path) do
+          counts[File.basename(File.dirname(index_path)).to_sym] = entries.size
+          chunks += entries.sum { |e| e['chunk_count'].to_i }
+        end
       rescue JSON::ParserError => e
         # An unreadable index silently drops that whole type from the manifest
-        # counts — warn rather than undercount without a trace.
+        # counts — warn rather than undercount without a trace. The parser's
+        # message quotes the file's bytes, so only its class is named.
         type = File.basename(File.dirname(index_path))
-        Rails.logger.warn("[Woods] Skipping unreadable #{type}/_index.json in manifest counts: #{e.message}")
+        Rails.logger.warn("[Woods] Skipping unreadable #{type}/_index.json in manifest counts: #{e.class}")
         next
       end
 
@@ -876,10 +895,9 @@ module Woods
     def capture_snapshot
       return unless Woods.configuration.enable_snapshots
 
-      manifest_path = @output_dir.join('manifest.json')
-      return unless manifest_path.exist?
+      return unless IndexFile.present?(@output_dir, 'manifest.json')
 
-      manifest = JSON.parse(File.read(manifest_path))
+      manifest = IndexFile.parse_json(IndexFile.read(@output_dir, 'manifest.json'), 'manifest.json', expect: Hash)
       # Snapshots are keyed on the commit SHA — an unresolvable provenance
       # ("unknown", see GitProvenance/#137) must not key or collide a snapshot.
       git_sha = manifest['git_sha']
@@ -903,7 +921,7 @@ module Woods
       store.capture(manifest, unit_hashes)
       Rails.logger.info "[Woods] Snapshot captured for #{manifest['git_sha'][0..7]}"
     rescue StandardError => e
-      Rails.logger.error "[Woods] Snapshot capture failed (#{e.class}): #{e.message}"
+      Rails.logger.error "[Woods] Snapshot capture failed (#{e.class}): #{IndexFile.failure_detail(e)}"
     end
 
     # Build a snapshot store, preferring SQLite with JSON file fallback.
@@ -914,6 +932,7 @@ module Woods
       require_relative 'db/migrator'
       require_relative 'temporal/snapshot_store'
 
+      Temporal::SnapshotStore::DATABASE_FILES.each { |name| IndexFile.regular_file?(@output_dir, name, writable: true) }
       db_path = @output_dir.join('woods.sqlite3')
       db = SQLite3::Database.new(db_path.to_s)
       db.results_as_hash = true
@@ -983,7 +1002,7 @@ module Woods
 
       summary << ''
 
-      File.write(
+      write_output(
         @output_dir.join('SUMMARY.md'),
         summary.join("\n")
       )
@@ -997,20 +1016,23 @@ module Woods
       index = Dir[type_dir.join('*.json')].filter_map do |file|
         next if File.basename(file) == '_index.json'
 
-        data = JSON.parse(File.read(file))
-        {
-          identifier: data['identifier'],
-          file_path: data['file_path'],
-          namespace: data['namespace'],
-          # Unit JSON has no estimated_tokens field (ExtractedUnit#to_h
-          # doesn't emit one) — recompute it, or every unit of a type
-          # touched by an incremental run would index as null.
-          estimated_tokens: estimated_tokens_from(data),
-          chunk_count: (data['chunks'] || []).size
-        }
+        relative = File.join(type_key.to_s, File.basename(file))
+        data = IndexFile.parse_json(IndexFile.read(@output_dir, relative), relative, expect: Hash)
+        IndexFile.reading(relative) do
+          {
+            identifier: data['identifier'],
+            file_path: data['file_path'],
+            namespace: data['namespace'],
+            # Unit JSON has no estimated_tokens field (ExtractedUnit#to_h
+            # doesn't emit one) — recompute it, or every unit of a type
+            # touched by an incremental run would index as null.
+            estimated_tokens: estimated_tokens_from(data),
+            chunk_count: (data['chunks'] || []).size
+          }
+        end
       end
 
-      File.write(
+      write_output(
         type_dir.join('_index.json'),
         json_serialize(index)
       )
@@ -1152,7 +1174,7 @@ module Woods
         extracted.file_path = normalize_file_path(extracted.file_path)
 
         # Write updated unit
-        File.write(
+        write_output(
           type_dir.join(collision_safe_filename(extracted.identifier)),
           json_serialize(extracted.to_h)
         )

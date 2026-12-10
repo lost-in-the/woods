@@ -3,6 +3,8 @@
 require 'json'
 require 'fileutils'
 require_relative 'store'
+require_relative '../index_file'
+require_relative '../index_write'
 
 module Woods
   module SessionTracer
@@ -19,11 +21,14 @@ module Woods
     #   store.read("abc123") # => [{ "controller" => "PostsController", ... }]
     #
     class FileStore < Store
-      # @param base_dir [String] Directory for session JSONL files
+      # @param base_dir [String] Directory for session JSONL files. A relative
+      #   path is resolved once, here, so a later chdir does not move it.
       def initialize(base_dir:)
         super()
-        @base_dir = base_dir
-        FileUtils.mkdir_p(@base_dir)
+        @base_dir = File.expand_path(base_dir.to_s)
+        # Woods' own directory, judged wherever it is: a real directory, not a
+        # link, and never against the configured output directory.
+        own_directory!
       end
 
       # Append a request record to a session's JSONL file.
@@ -34,10 +39,11 @@ module Woods
       # @param request_data [Hash] Request metadata to store
       # @return [void]
       def record(session_id, request_data)
+        own_directory!
         path = session_path(session_id)
         line = "#{JSON.generate(request_data)}\n"
 
-        File.open(path, 'a') do |f|
+        Woods::IndexFile.open_file(path, File::WRONLY | File::APPEND | File::CREAT) do |f|
           f.flock(File::LOCK_EX)
           f.write(line)
         end
@@ -47,15 +53,18 @@ module Woods
       #
       # @param session_id [String] The session identifier
       # @return [Array<Hash>] Request records, oldest first
+      # @raise [Woods::IndexFile::Refused] when the session file is a symlink
+      #   or not a regular file
       def read(session_id)
-        path = session_path(session_id)
-        return [] unless File.exist?(path)
+        own_directory!(create: false)
+        text = Woods::IndexFile.read_if_present(@base_dir, File.basename(session_path(session_id)))
+        return [] unless text
 
-        File.readlines(path).filter_map do |line|
+        text.lines.filter_map do |line|
           stripped = line.strip
           next if stripped.empty?
 
-          JSON.parse(stripped)
+          Woods::IndexFile.parse_json(stripped, File.basename(session_path(session_id)), expect: Hash)
         rescue JSON::ParserError
           nil
         end
@@ -66,6 +75,7 @@ module Woods
       # @param limit [Integer] Maximum number of sessions to return
       # @return [Array<Hash>] Session summaries
       def sessions(limit: 20)
+        own_directory!(create: false)
         pattern = File.join(@base_dir, '*.jsonl')
         files = Dir.glob(pattern).sort_by { |f| -File.mtime(f).to_f }
 
@@ -80,6 +90,7 @@ module Woods
       # @param session_id [String] The session identifier
       # @return [void]
       def clear(session_id)
+        own_directory!(create: false)
         path = session_path(session_id)
         FileUtils.rm_f(path)
       end
@@ -88,11 +99,17 @@ module Woods
       #
       # @return [void]
       def clear_all
+        own_directory!(create: false)
         pattern = File.join(@base_dir, '*.jsonl')
         Dir.glob(pattern).each { |f| File.delete(f) }
       end
 
       private
+
+      # @raise [Woods::IndexFile::Refused] when +base_dir+ is a link or not a directory
+      def own_directory!(create: true)
+        Woods::IndexFile.own_directory(@base_dir, create: create)
+      end
 
       # @param session_id [String]
       # @return [String] Full path to the session's JSONL file

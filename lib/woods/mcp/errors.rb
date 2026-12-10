@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../storage/inapplicable_backend'
+require_relative '../index_file'
 
 module Woods
   module MCP
@@ -70,7 +71,12 @@ module Woods
     #     "woods.json schema_version 3 > supported max 1",
     #     details: { artifact_version: 3, max_supported: 1, path: config_path.to_s }
     #   )
-    class UnsupportedArtifact < BootstrapError; end
+    #
+    # Its message is Woods' own: it names the artifact and the field, never a
+    # value read from it.
+    class UnsupportedArtifact < BootstrapError
+      include Woods::IndexFile::OwnMessage
+    end
 
     # Raised when +woods.json+ is absent from +output_dir+ and the operator has
     # opted into strict mode with +WOODS_REQUIRE_INDEX=1+. By default an absent
@@ -84,6 +90,12 @@ module Woods
     #     details: { output_dir: "/app/tmp/woods" }
     #   )
     class MissingArtifact < BootstrapError; end
+
+    # A tool argument the client sent that the tool cannot use. Its message
+    # quotes only the client's own argument, so it reaches the client.
+    class InvalidToolArgument < ArgumentError
+      include Woods::IndexFile::OwnMessage
+    end
 
     # Raised when the configured embedding provider cannot be reached at boot.
     # This is a **recoverable** sibling of {BootstrapError} — it is deliberately

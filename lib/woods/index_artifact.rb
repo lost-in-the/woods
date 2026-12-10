@@ -4,7 +4,8 @@ require 'pathname'
 require 'json'
 require 'fileutils'
 require 'tempfile'
-require_relative 'atomic_file'
+require_relative 'index_file'
+require_relative 'index_write'
 
 module Woods
   # Whole Value for the on-disk artifact layout under +output_dir+.
@@ -72,15 +73,25 @@ module Woods
     # Returns +nil+ if the pointer file does not exist, if the pointer content
     # is blank, or if the directory it names no longer exists (stale pointer).
     #
+    # The name must be one directory entry of +dumps/+ (what {#promote}
+    # writes). +dumps/+ and that entry may be symlinks only when they resolve
+    # inside the index root, the rule {#promote} applies; the pointer file
+    # itself, and every file read below the dump directory, go through
+    # {IndexFile}.
+    #
     # @return [Pathname, nil]
+    # @raise [Woods::IndexFile::Refused] when the pointer or the directory it
+    #   names breaks those rules
     def latest_dump_path
-      return nil unless latest_pointer_path.exist? || latest_pointer_path.symlink?
+      dumps = IndexFile.contained_directory(@root, 'dumps')
+      text = dumps && IndexFile.read_if_present(dumps, 'latest')
+      return nil unless text
 
-      dirname = Woods::AtomicFile.read_contained(latest_pointer_path, root: @root).strip
+      dirname = text.strip
       return nil if dirname.empty?
+      raise IndexFile::Refused, :invalid unless dirname == File.basename(dirname) && !%w[. ..].include?(dirname)
 
-      dir = dumps_root.join(dirname)
-      dir.exist? ? dir : nil
+      IndexFile.contained_directory(@root, File.join('dumps', dirname))
     end
 
     # Reads and parses +woods.json+, returning the raw hash.
@@ -89,10 +100,10 @@ module Woods
     # is the caller's responsibility (typically {Woods::ResolvedConfig.from_hash}).
     #
     # @return [Hash, nil]
+    # @raise [Woods::IndexFile::Refused] when it is a symlink or not a regular file
     def read_config
-      return nil unless config_path.exist? || config_path.symlink?
-
-      JSON.parse(Woods::AtomicFile.read_contained(config_path, root: @root))
+      text = IndexFile.read_if_present(@root, 'woods.json')
+      text && IndexFile.parse_json(text, 'woods.json', expect: Hash)
     end
 
     # Creates a new timestamped dump directory and returns its path.
@@ -108,7 +119,7 @@ module Woods
     def new_dump_dir(now: Time.now.utc)
       dirname = now.strftime('%Y-%m-%dT%H-%M-%SZ')
       dir = dumps_root.join(dirname)
-      FileUtils.mkdir_p(dumps_root)
+      IndexFile.writable_directory(@root, 'dumps', contained: true)
       Dir.mkdir(dir.to_s)
       dir
     end
@@ -161,18 +172,12 @@ module Woods
 
     private
 
+    # A temp file renamed into place through {IndexWrite}, so a link at the
+    # pointer or woods.json, or a dumps/ linked outside the index, refuses
+    # the write and leaves the previous file as it was. dumps/ may be a link
+    # resolving inside the index, as its read ({#latest_dump_path}) allows.
     def atomic_write(path, content)
-      FileUtils.mkdir_p(path.dirname)
-      tmp = Tempfile.new('.woods-', path.dirname.to_s)
-      tmp.write(content)
-      tmp.flush
-      tmp.fsync
-      tmp.close
-      File.rename(tmp.path, path.to_s)
-    rescue StandardError
-      tmp&.close
-      tmp&.unlink
-      raise
+      IndexWrite.write(@root, path.relative_path_from(@root), content, contained: true, mode: 0o600, durable: true)
     end
   end
 end

@@ -3,6 +3,8 @@
 require 'json'
 require 'fileutils'
 require_relative 'filename_utils'
+require_relative 'index_file'
+require_relative 'index_write'
 require_relative 'flow_assembler'
 
 module Woods
@@ -36,7 +38,7 @@ module Woods
     #
     # @return [Hash{String => String}] Map of entry_point to flow file path
     def precompute
-      FileUtils.mkdir_p(@flows_dir)
+      IndexFile.writable_directory(@output_dir, 'flows')
 
       assembler = FlowAssembler.new(graph: @graph, extracted_dir: @output_dir)
       flow_map = {}
@@ -84,11 +86,11 @@ module Woods
       filename = Woods::FilenameUtils.flow_filename(controller_id, action)
       flow_path = File.join(@flows_dir, filename)
 
-      File.write(flow_path, canonical_json(flow.to_h))
+      IndexWrite.write(@output_dir, File.join('flows', filename), canonical_json(flow.to_h))
 
       flow_path
     rescue StandardError => e
-      Rails.logger.error("[Woods] Flow precompute failed for #{entry_point}: #{e.message}")
+      Rails.logger.error("[Woods] Flow precompute failed for #{entry_point}: #{IndexFile.failure_detail(e)}")
       nil
     end
 
@@ -96,8 +98,7 @@ module Woods
     #
     # @param flow_map [Hash{String => String}]
     def write_flow_index(flow_map)
-      index_path = File.join(@flows_dir, 'flow_index.json')
-      File.write(index_path, canonical_json(flow_map))
+      IndexWrite.write(@output_dir, File.join('flows', 'flow_index.json'), canonical_json(flow_map))
     end
 
     # Emit deterministic pretty JSON — keys recursively sorted so two runs

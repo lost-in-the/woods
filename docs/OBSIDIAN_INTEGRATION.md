@@ -150,6 +150,10 @@ your code propagate. Several guards make the sweep safe to point at a real vault
 - It refuses to delete more than 30% of managed notes at once (the signature of a partial extraction)
   unless `WOODS_OBSIDIAN_FORCE_PURGE=1` is set.
 - It resolves symlinks and confirms every deletion target is inside the vault root.
+- It never writes through a symlink. A link at a note is refused and counted as a note error, a vault
+  directory that is a link stops the export in one line naming the vault-relative path, and a linked
+  note is never read. A vault inside the index directory (the default) must not itself be a link; a vault
+  you configure elsewhere may be.
 - It is skipped entirely if any note failed to write that run (a stale note is harmless; a deleted
   reviewed note is not).
 

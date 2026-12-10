@@ -3,6 +3,7 @@
 require 'fileutils'
 require 'json'
 require 'securerandom'
+require_relative '../index_file'
 
 module Woods
   module Coordination
@@ -14,7 +15,7 @@ module Woods
     # detection for crashed processes.
     #
     # @example
-    #   lock = PipelineLock.new(lock_dir: '/tmp', name: 'extraction')
+    #   lock = PipelineLock.new(lock_dir: 'tmp/woods-locks', name: 'extraction')
     #   lock.with_lock do
     #     # extraction runs here
     #   end
@@ -37,7 +38,8 @@ module Woods
       #
       # @return [Boolean] true if lock acquired, false if already held
       def acquire
-        FileUtils.mkdir_p(@lock_dir)
+        # The lock directory is not a link, wherever it is ({IndexFile.own_directory}).
+        IndexFile.own_directory(@lock_dir)
 
         if File.exist?(@lock_path)
           return false unless stale?
@@ -49,7 +51,7 @@ module Woods
         end
 
         # Atomic lock creation: File::EXCL ensures this fails if file already exists
-        File.open(@lock_path, File::WRONLY | File::CREAT | File::EXCL) do |f|
+        File.open(@lock_path, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW) do |f|
           f.write(lock_content)
         end
         @held = true
@@ -170,8 +172,12 @@ module Woods
       #   (an unparseable lock we already renamed aside is treated as ours to
       #   discard rather than restore).
       def own_lock?(path)
-        JSON.parse(File.read(path))['token'] == @token
-      rescue JSON::ParserError
+        # Judged against the lock's own directory wherever it is: a link or
+        # other non-regular entry renamed aside is discarded like a corrupt
+        # lock, never read through.
+        text = IndexFile.read(File.dirname(path), File.basename(path))
+        IndexFile.parse_json(text, File.basename(path), expect: Hash)['token'] == @token
+      rescue JSON::ParserError, IndexFile::Refused
         true
       end
 

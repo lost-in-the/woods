@@ -8,6 +8,7 @@ require_relative 'ast/parser'
 require_relative 'ast/method_extractor'
 require_relative 'flow_analysis/operation_extractor'
 require_relative 'flow_document'
+require_relative 'index_file'
 
 module Woods
   # Orchestrates execution flow tracing from an entry point through the dependency graph.
@@ -261,6 +262,15 @@ module Woods
     # Falls back to legacy {Extractor#safe_filename} for older indexes.
     # Searches across type subdirectories since the extractor writes to
     # `<output_dir>/<type>/<filename>.json`.
+    #
+    # Each match is read through {IndexFile}, so a symlinked unit file or type
+    # directory, or a match that is not a regular file, raises instead of
+    # being passed over. A body under the digest name must name +unit_id+;
+    # the legacy name can legitimately hold another identifier that
+    # sanitizes to the same name, so a mismatch there is passed over.
+    #
+    # @raise [IOError] when a match is refused or its digest-named body names
+    #   another identifier
     def load_unit(unit_id)
       base = unit_id.gsub('::', '__').gsub(/[^a-zA-Z0-9_-]/, '_')
       digest = Digest::SHA256.hexdigest(unit_id)[0, 8]
@@ -269,20 +279,17 @@ module Woods
         "#{base}.json"
       ]
 
-      filenames.each do |filename|
-        Dir.children(@extracted_dir).sort.each do |directory|
-          dir_path = File.join(@extracted_dir, directory)
-          next unless File.lstat(dir_path).directory?
-
-          path = File.join(dir_path, filename)
-          begin
-            File.lstat(path)
-          rescue Errno::ENOENT
-            next
-          end
-
-          return JSON.parse(AtomicFile.read_contained(path, root: @extracted_dir), symbolize_names: true)
-        rescue Errno::ENOENT, JSON::ParserError
+      filenames.each_with_index do |filename, index|
+        Dir.glob(File.join('*', filename), base: @extracted_dir.to_s).each do |relative|
+          # Force UTF-8: the extractor writes the routes-comment header in
+          # source_code using Unicode box-drawing characters; reading under
+          # the platform default (US-ASCII on some CIs) raises
+          # InvalidByteSequenceError before JSON parsing.
+          data = IndexFile.parse_json(IndexFile.read(@extracted_dir, relative, encoding: 'UTF-8'), relative,
+                                      expect: nil, symbolize_names: true)
+          return data if data.is_a?(Hash) && data[:identifier] == unit_id
+          raise IndexFile::Refused.new(:identity, relative) if index.zero?
+        rescue JSON::ParserError
           next
         end
       end

@@ -310,6 +310,7 @@ Tool failures return `isError: true` with machine-readable `_meta.error_code` so
 | `:not_configured` | A required config value is missing | Read `_meta.config_key` and `_meta.doc_link` |
 | `:not_found` | Unit, snapshot, or other entity doesn't exist | Check `_meta.identifier` / `_meta.git_sha`; use `search` or `list_snapshots` |
 | `:rate_limited` | PipelineGuard cooldown in effect | Wait `_meta.retry_after_seconds` and retry |
+| `:cooldown_state_dir_refused` | The PipelineGuard state directory is a link or not a directory | Give the guard a real directory as its `state_dir` |
 | `:unsupported_argument` | Enum value not allowed | See `_meta.allowed` for valid values |
 | `:internal_error` | Assembly or rendering raised an exception | Inspect the text message |
 | `:api_error` | External API (e.g. Notion) failed | Inspect the text message |

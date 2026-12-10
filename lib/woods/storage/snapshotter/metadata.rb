@@ -5,6 +5,8 @@ require 'tempfile'
 require 'time'
 require 'msgpack'
 require 'woods/version'
+require 'woods/index_file'
+require 'woods/index_write'
 require 'woods/storage/metadata_store'
 require 'woods/mcp/errors'
 
@@ -60,10 +62,11 @@ module Woods
         #   exceeds {MAX_SUPPORTED_SCHEMA_VERSION}
         def self.load_or_empty(artifact, resolved_config: nil) # rubocop:disable Lint/UnusedMethodArgument
           dump_path = dump_file_path(artifact)
-          return MetadataStore::InMemory.new unless dump_path&.exist?
+          return MetadataStore::InMemory.new unless dump_path && Woods::IndexFile.present?(dump_path.dirname, FILENAME)
 
           store = MetadataStore::InMemory.new
-          File.open(dump_path.to_s, 'rb') do |io|
+          Woods::IndexFile.open(dump_path.dirname, FILENAME) do |io|
+            io.binmode
             unpacker = MessagePack::Unpacker.new(io)
             header = unpacker.read
             validate_header!(header, dump_path)
@@ -90,9 +93,8 @@ module Woods
         def self.dump(store, artifact, dump_dir, resolved_config: nil) # rubocop:disable Lint/UnusedMethodArgument
           validate_store!(store)
           validate_dump_dir!(artifact, dump_dir)
-          target = Pathname.new(dump_dir.to_s).join(FILENAME)
-          target.dirname.mkpath
-          write_atomic(target, store)
+          root = artifact.output_dir.expand_path
+          write_atomic(root, Pathname.new(dump_dir.to_s).expand_path.join(FILENAME).relative_path_from(root), store)
           nil
         end
 
@@ -107,18 +109,18 @@ module Woods
           end
 
           def validate_header!(header, path)
+            label = File.join('dumps', path.dirname.basename.to_s, path.basename.to_s)
             unless header.is_a?(Hash) && header['magic'] == MAGIC
               raise Woods::MCP::UnsupportedArtifact,
-                    "metadata.msgpack at #{path} has invalid magic " \
-                    "(got #{header.is_a?(Hash) ? header['magic'].inspect : 'non-hash'}; " \
-                    "expected #{MAGIC.inspect}). The file may be corrupt or from an incompatible tool."
+                    "metadata.msgpack at #{label} has invalid magic " \
+                    "(expected #{MAGIC.inspect}). The file may be corrupt or from an incompatible tool."
             end
 
             version = header['schema_version']
             return if version <= MAX_SUPPORTED_SCHEMA_VERSION
 
             raise Woods::MCP::UnsupportedArtifact,
-                  "metadata.msgpack at #{path} has schema_version #{version}; " \
+                  "metadata.msgpack at #{label} has schema_version #{version}; " \
                   "this gem supports up to #{MAX_SUPPORTED_SCHEMA_VERSION}. " \
                   'Upgrade the woods gem or re-run woods:embed to regenerate.'
           end
@@ -126,26 +128,21 @@ module Woods
           # Write +store+ contents to +target+ atomically via a sibling Tempfile + rename.
           # Streams header then one record hash per entry.
           #
-          # @param target [Pathname] final destination
+          # Streamed into a temp file renamed into place through
+          # {Woods::IndexWrite}, so a link at the file or a dump directory
+          # linked outside the index refuses the write.
+          #
+          # @param root [Pathname] the index root
+          # @param relative [Pathname] final destination, relative to +root+
           # @param store [#count, #each_entry] populated metadata store
-          def write_atomic(target, store)
-            tmp = Tempfile.new([FILENAME, '.tmp'], target.dirname.to_s)
-            begin
-              tmp.binmode
-              packer = MessagePack::Packer.new(tmp)
+          def write_atomic(root, relative, store)
+            Woods::IndexWrite.write(root, relative, contained: true, mode: 0o600, durable: true) do |io|
+              packer = MessagePack::Packer.new(io)
               packer.write('magic' => MAGIC, 'schema_version' => SCHEMA_VERSION,
                            'record_count' => store.count, 'gem_version' => Woods::VERSION,
                            'created_at' => Time.now.utc.iso8601)
               store.each_entry { |id, metadata| packer.write('id' => id, 'metadata' => metadata) }
               packer.flush
-              tmp.flush
-              tmp.fsync
-              tmp.close
-              File.rename(tmp.path, target.to_s)
-            rescue StandardError
-              tmp.close
-              tmp.unlink
-              raise
             end
           end
 

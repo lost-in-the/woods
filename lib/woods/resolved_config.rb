@@ -48,17 +48,20 @@ module Woods
     #
     # @param raw [Hash] Parsed JSON hash (string or symbol keys)
     # @return [ResolvedConfig]
-    # @raise [Woods::MCP::UnsupportedArtifact] if schema_version is not supported
+    # @raise [Woods::MCP::UnsupportedArtifact] if schema_version is not
+    #   supported, or a field has the wrong shape (named by the field, never
+    #   by the value read)
     def self.from_hash(raw)
-      data = normalize_keys(raw)
-      validate_schema_version!(data[:schema_version].to_i)
+      data = normalize_keys(shaped!(raw, 'woods.json', Hash))
+      version = shaped!(data[:schema_version], 'schema_version', Integer, String).to_i
+      validate_schema_version!(version)
 
       new(
-        schema_version: data[:schema_version].to_i,
+        schema_version: version,
         gem_version: data[:gem_version].to_s,
-        created_at: parse_time(data[:created_at]),
-        embedding_provider: parse_provider(data[:embedding_provider] || {}),
-        stores: parse_stores(data[:stores] || {})
+        created_at: parse_time(shaped!(data[:created_at], 'created_at', String)),
+        embedding_provider: parse_provider(shaped!(data[:embedding_provider], 'embedding_provider', Hash) || {}),
+        stores: parse_stores(shaped!(data[:stores], 'stores', Hash) || {})
       )
     end
 
@@ -227,20 +230,27 @@ module Woods
       )
     end
 
+    # Names the fields that differ and the host's own configuration, never
+    # the values woods.json holds.
     def assert_provider_matches!(stored_config)
-      return if embedding_provider[:class] == stored_config.embedding_provider[:class] &&
-                embedding_provider[:model] == stored_config.embedding_provider[:model]
+      differing = %i[class model].reject { |key| embedding_provider[key] == stored_config.embedding_provider[key] }
+      return if differing.empty?
 
       raise Woods::MCP::ConfigMismatch.new(
-        "Host provider #{provider_signature} does not match stored provider #{stored_config.provider_signature}. " \
-        'Re-run `rake woods:embed` or align host configuration.',
+        "Host provider #{provider_signature} does not match the provider woods.json records " \
+        "(#{differing.join(' and ')} differ). Re-run `rake woods:embed` or align host configuration.",
         details: {
           host: provider_signature,
-          stored: stored_config.provider_signature,
+          differing_fields: differing.map(&:to_s),
           stored_at: stored_config.created_at.iso8601
         }
       )
     end
+
+    # How a field's expected shape is named in a refusal.
+    SHAPE_NAMES = { Hash => 'a JSON object', Integer => 'an integer', String => 'a string', Symbol => 'a string',
+                    Numeric => 'a number' }.freeze
+    private_constant :SHAPE_NAMES
 
     class << self
       private
@@ -261,28 +271,43 @@ module Woods
 
       def parse_provider(raw)
         data = normalize_keys(raw)
+        field = ->(key, *types) { shaped!(data[key], "embedding_provider.#{key}", *types) }
         {
-          class: data[:class].to_s,
-          model: data[:model].to_s,
-          dimension: data[:dimension].to_i,
-          host: data[:host],
-          num_ctx: data[:num_ctx],
-          read_timeout: data[:read_timeout],
-          connection_wait_timeout: data[:connection_wait_timeout]
+          class: field.call(:class, String).to_s,
+          model: field.call(:model, String).to_s,
+          dimension: field.call(:dimension, Integer, String).to_i,
+          host: field.call(:host, String),
+          num_ctx: field.call(:num_ctx, Integer),
+          read_timeout: field.call(:read_timeout, Numeric)
         }.compact
       end
 
       def parse_stores(raw)
         data = normalize_keys(raw)
+        store = ->(key) { shaped!(data[key], "stores.#{key}", String, Symbol)&.to_sym }
         {
-          vector_store: data[:vector_store]&.to_sym,
-          metadata_store: data[:metadata_store]&.to_sym,
-          graph_store: data[:graph_store]&.to_sym
+          vector_store: store.call(:vector_store),
+          metadata_store: store.call(:metadata_store),
+          graph_store: store.call(:graph_store)
         }
       end
 
       def parse_time(value)
         value ? Time.parse(value.to_s) : Time.now.utc
+      rescue ArgumentError
+        raise Woods::MCP::UnsupportedArtifact, 'woods.json created_at is not a time; run woods:embed again',
+              cause: nil
+      end
+
+      # @return [Object] +value+ when it is nil or one of +types+
+      # @raise [Woods::MCP::UnsupportedArtifact] naming the field and the
+      #   shapes it may have, never the value read
+      def shaped!(value, field, *types)
+        return value if value.nil? || types.any? { |type| value.is_a?(type) }
+
+        expected = types.map { |type| SHAPE_NAMES.fetch(type) }.uniq.join(' or ')
+        name = field == 'woods.json' ? field : "woods.json #{field}"
+        raise Woods::MCP::UnsupportedArtifact, "#{name} is not #{expected}; run woods:embed again", cause: nil
       end
 
       def normalize_keys(hash)

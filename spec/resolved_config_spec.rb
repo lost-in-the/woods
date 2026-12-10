@@ -200,7 +200,7 @@ RSpec.describe Woods::ResolvedConfig do
       expect { config.assert_compatible!(stored) }
         .to raise_error(Woods::MCP::ConfigMismatch) do |e|
           expect(e.details[:host]).to include('Ollama')
-          expect(e.details[:stored]).to include('OpenAI')
+          expect(e.details[:differing_fields]).to eq(['class'])
         end
     end
 

@@ -109,10 +109,7 @@ RSpec.describe 'woods_status tool' do
         bootstrap_state: state
       )
       expect(s[:bootstrap][:status]).to eq(:degraded)
-      # BootstrapState.to_h formats reason as "<ClassName>: <message>"
-      # — a single human-readable line that's grep-friendly for operators.
-      expect(s[:bootstrap][:reason]).to include('Woods::MCP::ProviderUnreachable')
-      expect(s[:bootstrap][:reason]).to include('connection_refused')
+      expect(s[:bootstrap][:reason]).to eq('Woods::MCP::ProviderUnreachable (connection_refused)')
       expect(s[:bootstrap][:degraded_since]).not_to be_nil
     end
   end

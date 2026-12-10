@@ -479,7 +479,7 @@ RSpec.describe Woods::MCP::Server do
       response = call_tool(server_with_reloader, 'reload')
       data = parse_response(response)
       expect(data['reloaded']).to be true
-      expect(data['retriever']['error']).to include('dump missing')
+      expect(data['retriever']['error']).to eq('StandardError')
     end
   end
 
@@ -904,8 +904,13 @@ RSpec.describe Woods::MCP::Server do
       allow(mock_assembler).to receive(:assemble).and_raise(StandardError, 'unit not found')
       response = call_tool(server, 'trace_flow', entry_point: 'Unknown#action')
       expect(response.error?).to be(true)
-      expect(response_text(response)).to include('trace_flow failed')
-      expect(response_text(response)).to include('unit not found')
+      expect(response_text(response)).to eq('trace_flow failed: StandardError')
+    end
+
+    it 'keeps the text of a refusal Woods wrote when assembly raises one' do
+      allow(mock_assembler).to receive(:assemble).and_raise(Woods::IndexFile::Refused.new(:symlink, 'models'))
+      response = call_tool(server, 'trace_flow', entry_point: 'Unknown#action')
+      expect(response_text(response)).to eq('trace_flow failed: symlink below the index root: models')
     end
 
     context 'with a precomputed flow JSON on disk' do
@@ -1182,7 +1187,7 @@ RSpec.describe Woods::MCP::Server do
       it 'returns a structured internal error when assembly raises' do
         allow(mock_assembler).to receive(:assemble).and_raise(StandardError, 'store unavailable')
         response = call_tool(server, 'session_trace', session_id: 'sess1')
-        expect(response_text(response)).to include('store unavailable')
+        expect(response_text(response)).to eq('Session trace failed: StandardError')
         expect(response.error?).to be(true)
         expect(response.meta[:error_code]).to eq(:internal_error)
       end

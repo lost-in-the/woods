@@ -234,8 +234,7 @@ RSpec.describe 'MCP Retrieval Tools Integration', :integration do
       response = call_tool(server, 'trace_flow', entry_point: 'Unknown#action')
 
       expect(response.error?).to be(true)
-      expect(response_text(response)).to include('trace_flow failed')
-      expect(response_text(response)).to include('unit not found')
+      expect(response_text(response)).to eq('trace_flow failed: StandardError')
     end
   end
 

@@ -7,6 +7,7 @@ require 'json'
 require_relative '../atomic_file'
 require 'pathname'
 require 'set'
+require_relative '../index_file'
 
 module Woods
   module MCP
@@ -115,11 +116,9 @@ module Woods
       end
 
       # @return [String, nil] SUMMARY.md content, or nil if not present
+      # @raise [Woods::IndexFile::Refused] when it is a symlink or not a regular file
       def summary
-        @summary ||= begin
-          path = @index_dir.join('SUMMARY.md')
-          path.exist? || path.symlink? ? read_contained_file(path) : nil
-        end
+        @summary ||= Woods::IndexFile.read_if_present(@index_dir, 'SUMMARY.md')
       end
 
       # @return [Woods::DependencyGraph] Graph loaded from disk
@@ -139,11 +138,18 @@ module Woods
       #
       # @param identifier [String] Unit identifier (e.g. "Post", "Api::V1::HealthController")
       # @return [Hash, nil] Full unit data or nil if not found
+      # @raise [IOError] when the unit file or its type directory is a symlink,
+      #   the file is not a regular file, or its body names another identifier
       def find_unit(identifier)
         location = identifier_map[identifier]
         return nil unless location
 
-        load_unit(location[:type_dir], location[:filename])
+        unit = load_unit(location[:type_dir], location[:filename])
+        if unit && !(unit.is_a?(Hash) && unit['identifier'] == identifier)
+          raise Woods::IndexFile::Refused.new(:identity, "#{location[:type_dir]}/#{location[:filename]}")
+        end
+
+        unit
       end
 
       # List units, optionally filtered by type.
@@ -479,19 +485,16 @@ module Woods
 
       # Read and cache an _index.json file for a type directory.
       def read_index(dir)
-        path = checked_index_path(dir)
         @index_cache ||= {}
-        @index_cache[dir] ||= path.file? ? JSON.parse(read_contained_file(path)) : []
+        @index_cache[dir] ||= begin
+          text = Woods::IndexFile.read_if_present(@index_dir, File.join(dir, '_index.json'))
+          text ? Woods::IndexFile.parse_json(text, File.join(dir, '_index.json'), expect: Array) : []
+        end
       end
 
       # Load a unit JSON file with LRU cache eviction.
-      #
-      # @raise [IOError] when the type directory or unit file is a symlink
       def load_unit(type_dir, filename)
         cache_key = "#{type_dir}/#{filename}"
-        checked_index_path(type_dir)
-        path = checked_unit_directory(type_dir).join(filename)
-        raise IOError, "symlink unit file: #{type_dir}/#{filename}" if path.symlink?
 
         if @unit_cache.key?(cache_key)
           # Move to end (most recently used)
@@ -500,9 +503,11 @@ module Woods
           return @unit_cache[cache_key]
         end
 
-        return nil unless path.file?
+        text = read_unit_text(type_dir, filename)
+        return nil unless text
 
-        data = JSON.parse(read_contained_file(path))
+        # find_unit refuses a body that is not this unit's object as an identity mismatch.
+        data = Woods::IndexFile.parse_json(text, File.join(type_dir, filename), expect: nil)
 
         # Evict oldest if at capacity
         if @unit_cache.size >= MAX_UNIT_CACHE
@@ -515,30 +520,21 @@ module Woods
         data
       end
 
-      def checked_index_path(dir)
-        path = checked_unit_directory(dir).join('_index.json')
-        raise IOError, "symlink unit index: #{dir}" if path.symlink?
-
-        path
-      end
-
-      def checked_unit_directory(dir)
-        directory = @index_dir.join(dir)
-        raise IOError, "symlink unit directory: #{dir}" if directory.symlink?
-
-        directory
-      end
-
-      # Read a regular file without following a link swapped in after the
-      # caller's symlink check.
-      def read_contained_file(path)
-        Woods::AtomicFile.read_contained(path, root: @index_dir)
+      # A unit file's content, or nil when it is absent. Its file name is
+      # built from an identifier in the type's _index.json, so a system error
+      # reading it names that index, never the path.
+      #
+      # @raise [IOError] marked {Woods::IndexFile::OwnMessage}
+      def read_unit_text(type_dir, filename)
+        Woods::IndexFile.read_if_present(@index_dir, File.join(type_dir, filename))
+      rescue SystemCallError => e
+        error = IOError.new("#{type_dir}/_index.json lists a unit file that cannot be read (#{e.class})")
+        raise error.extend(Woods::IndexFile::OwnMessage), cause: nil
       end
 
       # Parse a JSON file relative to the index directory.
       def parse_json(filename)
-        path = @index_dir.join(filename)
-        JSON.parse(read_contained_file(path))
+        Woods::IndexFile.parse_json(Woods::IndexFile.read(@index_dir, filename), filename, expect: Hash)
       end
 
       # BFS traversal in either direction.
