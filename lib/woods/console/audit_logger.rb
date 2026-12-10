@@ -50,9 +50,9 @@ module Woods
 
         entry = {
           tool: tool,
-          params: redact(truncate_deep(params)),
+          params: truncate_deep(redact(params)),
           confirmed: confirmed,
-          result_summary: redact(truncate_value(result_summary)),
+          result_summary: truncate_value(redact(result_summary)),
           timestamp: Time.now.utc.iso8601
         }
 
@@ -62,7 +62,7 @@ module Woods
         # Below the index directory, never through a link ({IndexFile.open_host_file});
         # elsewhere (/dev/stdout, a device, a link) opened as configured.
         IndexFile.open_host_file(judged_index_dirs, @path, File::WRONLY | File::APPEND | File::CREAT,
-                                 0o644) do |f|
+                                 0o600) do |f|
           f.flock(File::LOCK_EX)
           f.puts(JSON.generate(sanitize_controls(entry)))
         end

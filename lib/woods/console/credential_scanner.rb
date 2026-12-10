@@ -194,7 +194,7 @@ module Woods
 
       def scan_string(str, counts, index)
         result = redact_indexed_secrets(str, counts, index)
-        result = scan_encoded_forms(result, counts)
+        result = scan_encoded_forms(result, counts, index)
         @active_patterns.inject(result) do |acc, (name, pattern)|
           acc.gsub(pattern) do
             counts[name] = (counts[name] || 0) + 1
@@ -210,9 +210,9 @@ module Woods
       # encoded substring in the original string. This is a defense-in-depth
       # layer — the literal patterns remain the primary guarantee and the
       # decoded scan runs only over substrings whose shape suggests encoding.
-      def scan_encoded_forms(str, counts)
-        str = scan_url_encoded(str, counts) if str.include?('%')
-        scan_base64(str, counts)
+      def scan_encoded_forms(str, counts, index = nil)
+        str = scan_url_encoded(str, counts, index) if str.include?('%')
+        scan_base64(str, counts, index)
       end
 
       URL_ENCODED_CANDIDATE = %r{[A-Za-z0-9%_.~+/=-]{24,}}
@@ -222,11 +222,15 @@ module Woods
       BASE64_CANDIDATE = %r{\b[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/])}
       private_constant :URL_ENCODED_CANDIDATE, :BASE64_CANDIDATE
 
-      def scan_url_encoded(str, counts)
+      def scan_url_encoded(str, counts, index = nil)
         str.gsub(URL_ENCODED_CANDIDATE) do |candidate|
           next candidate unless candidate.include?('%')
 
           decoded = safely_unescape(candidate)
+          if index&.match?(decoded)
+            counts[INDEX_HIT] = (counts[INDEX_HIT] || 0) + 1
+            next REDACTED
+          end
           credential_name = first_matching_pattern(decoded)
           if credential_name
             counts[credential_name] = (counts[credential_name] || 0) + 1
@@ -237,11 +241,15 @@ module Woods
         end
       end
 
-      def scan_base64(str, counts)
+      def scan_base64(str, counts, index = nil)
         str.gsub(BASE64_CANDIDATE) do |candidate|
           decoded = safely_base64_decode(candidate)
           next candidate unless decoded
 
+          if index&.match?(decoded)
+            counts[INDEX_HIT] = (counts[INDEX_HIT] || 0) + 1
+            next REDACTED
+          end
           credential_name = first_matching_pattern(decoded)
           if credential_name
             counts[credential_name] = (counts[credential_name] || 0) + 1

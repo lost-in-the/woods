@@ -59,11 +59,31 @@ module Woods
       # contexts.
       BODY_FORBIDDEN_KEYWORDS = %w[UNION INTERSECT EXCEPT INTO COPY].freeze
 
-      # Dangerous functions that can be used for DoS or file access, and
-      # sequence functions that change database state (`nextval`, `setval`).
+      # Row-lock clauses that hold live locks against writers even under rollback.
+      LOCK_CLAUSE_PATTERN = /
+        \bFOR\s+(?:NO\s+KEY\s+UPDATE|UPDATE|KEY\s+SHARE|SHARE)\b
+        |\bLOCK\s+IN\s+SHARE\s+MODE\b
+      /xi
+      WITH_ATTACHED_DML_PATTERN = /\bWITH\b[\s\S]*?\)\s*(?:DELETE|UPDATE|INSERT|MERGE)\b/i
+      AS_BODY_PATTERN = /\bAS\s*\(/i
+      WRITABLE_CTE_BODY_PATTERN = /\A\s*\(?\s*(?:DELETE|UPDATE|INSERT)\b/i
+
+      # Dangerous functions that can be used for DoS, file access, dynamic SQL
+      # execution, outbound connections, session/sequence mutation, or memory
+      # amplification.
       DANGEROUS_FUNCTIONS = %w[
-        pg_sleep lo_import lo_export pg_read_file pg_write_file
-        load_file sleep benchmark nextval setval
+        pg_sleep lo_import lo_export lo_from_bytea lo_put lo_unlink lo_create lo_open lo_write
+        pg_read_file pg_read_binary_file pg_write_file pg_ls_dir pg_ls_logdir pg_ls_waldir pg_stat_file
+        load_file sleep benchmark nextval setval set_config
+        pg_terminate_backend pg_cancel_backend pg_reload_conf pg_rotate_logfile pg_notify
+        pg_advisory_lock pg_advisory_lock_shared pg_try_advisory_lock pg_try_advisory_lock_shared
+        pg_advisory_xact_lock pg_advisory_unlock pg_advisory_unlock_all
+        pg_copy_logical_replication_slot pg_create_logical_replication_slot
+        pg_create_physical_replication_slot pg_drop_replication_slot pg_logical_emit_message
+        query_to_xml table_to_xml schema_to_xml database_to_xml
+        query_to_xmlschema table_to_xmlschema query_to_xml_and_xmlschema cursor_to_xml
+        dblink dblink_exec dblink_connect dblink_connect_u dblink_send_query
+        repeat lpad rpad
       ].freeze
 
       # Matches attribute notation: a name selected with `.` from a
@@ -95,7 +115,13 @@ module Woods
       # "we're just planning, not running" for what is a side-effectful
       # execution. `EXPLAIN (…)` without `ANALYZE` is still permitted
       # (e.g. `EXPLAIN (FORMAT JSON) SELECT 1`).
-      ALLOWED_PREFIXES = /\A\s*(SELECT|WITH|EXPLAIN(?!\s+ANALYZE)(?!\s*\([^)]*\bANALYZE\b))\b/i
+      ALLOWED_PREFIXES = /
+        \A\s*(?:
+          SELECT |
+          WITH |
+          EXPLAIN(?!\s+ANALY[SZ]E\b)(?!\s*\([^)]*\bANALY[SZ]E\b)(?!\s+FOR\s+CONNECTION\b)
+        )\b
+      /xi
 
       # Frozen map of forbidden keyword => regex matching the keyword at statement start.
       # Used by {#check_forbidden_keywords!} and {#check_forbidden_keywords_in_body!}.
@@ -143,6 +169,9 @@ module Woods
         # Check for writable CTEs (before body keywords to give better error messages)
         check_writable_ctes!(normalized)
 
+        # Check for row-lock clauses (FOR UPDATE / FOR SHARE / LOCK IN SHARE MODE)
+        check_lock_clauses!(normalized)
+
         # Check for forbidden keywords anywhere in the SQL body
         check_body_forbidden_keywords!(normalized)
 
@@ -152,10 +181,8 @@ module Woods
         # After stripping comments, check again for forbidden keywords that might have been hidden
         check_forbidden_keywords_in_body!(normalized)
 
-        # Must start with an allowed prefix
-        return if normalized.match?(ALLOWED_PREFIXES)
-
-        raise SqlValidationError, 'Rejected: SQL must start with SELECT, WITH, or EXPLAIN'
+        # Must start with an allowed prefix across noise-stripped views
+        check_allowed_prefix!(normalized)
       end
 
       # Check if SQL is valid without raising.
@@ -246,14 +273,65 @@ module Woods
         end
       end
 
-      # Check if the SQL contains writable CTEs (WITH...DELETE/UPDATE/INSERT).
+      # Check if the SQL contains writable CTEs (WITH...DELETE/UPDATE/INSERT) in
+      # any CTE position or attached to top-level DML.
       #
       # @param sql [String]
       # @raise [SqlValidationError] if a writable CTE is found
       def check_writable_ctes!(sql)
-        return unless sql.match?(/WITH\s+\w+\s+AS\s*\(\s*(DELETE|UPDATE|INSERT)\b/i)
+        validation_views(sql).each do |stripped|
+          if stripped.match?(WITH_ATTACHED_DML_PATTERN)
+            raise SqlValidationError, 'Rejected: writable CTEs are not allowed'
+          end
 
-        raise SqlValidationError, 'Rejected: writable CTEs are not allowed'
+          pos = 0
+          while (match = stripped.match(AS_BODY_PATTERN, pos))
+            body = balanced_paren_body(stripped, match.end(0) - 1)
+            if body.match?(WRITABLE_CTE_BODY_PATTERN)
+              raise SqlValidationError, 'Rejected: writable CTEs are not allowed'
+            end
+
+            pos = match.end(0)
+          end
+        end
+      end
+
+      def balanced_paren_body(text, open_index)
+        depth = 0
+        open_index.upto(text.length - 1) do |i|
+          depth += 1 if text[i] == '('
+          next unless text[i] == ')'
+
+          depth -= 1
+          return text[(open_index + 1)...i] if depth.zero?
+        end
+        text[(open_index + 1)..]
+      end
+
+      def check_lock_clauses!(sql)
+        return unless expanded_validation_views(sql).any? { |view| view.match?(LOCK_CLAUSE_PATTERN) }
+
+        raise SqlValidationError,
+              'Rejected: row-lock clauses (FOR UPDATE / FOR SHARE / LOCK IN SHARE MODE) are not allowed'
+      end
+
+      def check_allowed_prefix!(sql)
+        views = [sql] + expanded_validation_views(sql)
+        unless views.all? { |view| view.match?(ALLOWED_PREFIXES) }
+          raise SqlValidationError, 'Rejected: SQL must start with SELECT, WITH, or EXPLAIN'
+        end
+
+        return unless sql.match?(/\A\s*EXPLAIN\b/i) &&
+                      validation_views(sql).any? { |view| view.match?(EXECUTABLE_COMMENT_PATTERN) }
+
+        raise SqlValidationError, 'Rejected: executable comments are not allowed in EXPLAIN statements'
+      end
+
+      def expanded_validation_views(sql)
+        validation_views(sql).flat_map do |view|
+          [view.gsub(EXECUTABLE_COMMENT_PATTERN, ' '),
+           view.gsub(EXECUTABLE_COMMENT_PATTERN) { ::Regexp.last_match(1) }]
+        end
       end
 
       # Check if the SQL calls dangerous functions.
@@ -265,6 +343,7 @@ module Woods
           check_attribute_notation!(view)
           check_dangerous_functions_in_view!(view)
         end
+        expanded_validation_views(sql).each { |view| check_dangerous_functions_in_view!(view) }
       end
 
       # Refuse attribute notation ({ATTRIBUTE_NOTATION_PATTERN}) in one

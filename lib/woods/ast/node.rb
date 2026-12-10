@@ -26,6 +26,8 @@ module Woods
       :arguments,   # Array<String>: argument representations (for :send)
       :source,      # String | nil: raw source text of this node
       :end_line,    # Integer | nil: 1-based end line number (when available)
+      :start_byte,  # Integer | nil: 0-based start byte offset
+      :end_byte,    # Integer | nil: 0-based exclusive end byte offset
       keyword_init: true
     ) do
       # Find all descendant nodes matching a type.

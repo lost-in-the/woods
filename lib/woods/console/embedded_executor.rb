@@ -551,6 +551,7 @@ module Woods
       def handle_pluck(params)
         columns = params['columns']
         validate_select_columns!(params)
+        refuse_protected_distinct_pluck!(Array(columns)) if params['distinct'] && columns
         model = resolve_model(params['model'])
         limit = [params.fetch('limit', 100).to_i, 1000].min
         scope = apply_scope(model, params['scope'], model_name: params['model'])
@@ -584,20 +585,17 @@ module Woods
 
       def handle_association_count(params)
         model = resolve_model(params['model'])
-        record = checked_relation(model).find(params['id'])
         association_name = params['association']
 
         unless model.reflect_on_association(association_name.to_sym)
           raise ValidationError, "Unknown association '#{association_name}' on #{params['model']}"
         end
 
-        # Defense-in-depth: the parent model passed validate_model!'s
-        # gate_model! check, but the association may target a different
-        # table that's on console_blocked_tables (e.g. `Post belongs_to
-        # :user` where `users` is blocked). Gate the association target
-        # explicitly before reading any rows from it.
+        # Gate the association target BEFORE loading the parent record so a
+        # blocked association cannot be used as an ID-existence oracle.
         gate_association!(params['model'], association_name)
 
+        record = checked_relation(model).find(params['id'])
         scope = record.public_send(association_name)
         scope = apply_scope(scope, params['scope'])
         { 'count' => checked_relation(scope).count }
@@ -633,6 +631,7 @@ module Woods
         raise ValidationError, 'Missing required parameter: model' unless model_name
 
         @model_validator.validate_model!(model_name)
+        gate_model!(model_name)
         model = resolve_model(model_name)
 
         columns = model.columns_hash.transform_values do |col|
@@ -725,7 +724,11 @@ module Woods
       def validate_sql_policy!(sql)
         # Alias-list identity is its own policy, even when an alias also
         # looks like a function name to the SQL validator.
-        sql_security_views(sql).each { |stripped| refuse_sql_column_alias_lists!(stripped) }
+        sql_security_views(sql).each do |stripped|
+          refuse_parenthesized_join_factors!(stripped)
+          refuse_sql_column_alias_lists!(stripped)
+          refuse_postgres_attribute_function_calls!(stripped) if sql_dialect == :postgres
+        end
         SqlValidator.new(dialect: sql_dialect, mysql_modes: mysql_quote_modes).validate!(sql)
         validate_protected_sql_usage!(sql)
         # Check both submitted and wrapped SQL against blocked tables before
@@ -1041,8 +1044,8 @@ module Woods
         # `SqlNoiseStripper` is the same module SqlValidator uses. The
         # combined single-pass strip_noise resolves comments and literals
         # together so a comment marker inside a literal can't hide a keyword.
-        stripped = SqlNoiseStripper.strip_noise(template)
-        if SCOPE_TEMPLATE_FORBIDDEN.match?(stripped)
+        views = %i[postgres mysql].flat_map { |d| SqlNoiseStripper.security_views(template, dialect: d) }.uniq
+        if views.any? { |stripped| SCOPE_TEMPLATE_FORBIDDEN.match?(stripped) }
           raise ValidationError,
                 'scope template contains forbidden SQL keywords ' \
                 '(subqueries, UNION, time-based functions, DML/DDL are not allowed). ' \

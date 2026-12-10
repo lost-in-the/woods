@@ -187,8 +187,117 @@ module Woods
               'Rejected: SQLite rowid aliases cannot preserve protected column identity. Use declared columns.'
       end
 
+      PG_ATTRIBUTE_FUNCTIONS = %w[
+        row_to_json to_json to_jsonb json_strip_nulls jsonb_strip_nulls
+        hstore record_out query_to_xml table_to_xml to_regclass
+      ].to_set.freeze
+      private_constant :PG_ATTRIBUTE_FUNCTIONS
+
+      def refuse_parenthesized_join_factors!(stripped)
+        SqlTableScanner.relation_factors(stripped).each do |factor|
+          trimmed = factor.to_s.strip
+          next unless trimmed.start_with?('(')
+          next if trimmed.match?(/\A\(\s*(?:SELECT|WITH|TABLE|VALUES)\b/i)
+
+          raise ValidationError,
+                'Rejected: parenthesized join expressions are unsupported in console_sql; ' \
+                'write explicit top-level JOIN clauses or use a structured Console tool.'
+        end
+      end
+
+      def refuse_postgres_attribute_function_calls!(stripped)
+        table_aliases = postgres_relation_table_map(stripped)
+        tokens = sql_policy_tokens(stripped)
+        clauses = {}
+        query_levels = {}
+        tokens.each_with_index do |token, index|
+          clause = sql_clause_at_token(token, clauses, query_levels)
+          next unless postgres_qualified_member?(tokens, index, clause)
+
+          check_postgres_qualified_member!(tokens[index - 1], tokens[index + 1], table_aliases)
+        end
+      end
+
+      def postgres_qualified_member?(tokens, index, clause)
+        return false if [nil, 'FROM', 'JOIN', 'STRAIGHT_JOIN'].include?(clause)
+        return false unless index.positive? && tokens[index][:text] == '.'
+
+        ident = tokens.dig(index + 1, :text)
+        ident && sql_unquote(ident) != '*' && tokens.dig(index + 2, :text) != '('
+      end
+
+      def check_postgres_qualified_member!(qual_tok, ident_tok, table_aliases)
+        qualifier = sql_unquote(qual_tok[:text]).downcase
+        ident = sql_unquote(ident_tok[:text]).downcase
+        table = table_aliases[qualifier] || qualifier
+        columns = known_columns_for_table(table)
+        if columns
+          return if columns.include?(ident)
+
+          raise ValidationError,
+                "Rejected: '#{qualifier}.#{ident}' is not a declared column on '#{table}' " \
+                '(PostgreSQL attribute-notation function syntax is not allowed).'
+        elsif PG_ATTRIBUTE_FUNCTIONS.include?(ident) || ident.start_with?('pg_')
+          raise ValidationError,
+                "Rejected: PostgreSQL attribute-notation function '#{qualifier}.#{ident}' is not allowed."
+        end
+      end
+
+      def postgres_relation_table_map(stripped)
+        SqlTableScanner.relation_factors(stripped).each_with_object({}) do |factor, map|
+          ident = SqlTableScanner.send(:lead_identifier, factor)
+          next unless ident
+
+          table = ident.split('.').last.to_s.downcase
+          map[table] = table
+          alias_name = sql_relation_alias(factor)
+          map[alias_name.downcase] = table if alias_name
+        end
+      end
+
+      def known_columns_for_table(table)
+        cols = @model_validator.columns_for_table(table)
+        return cols.to_set { |c| c.to_s.downcase } if cols
+
+        connection_columns_for_table(table)
+      end
+
+      def connection_columns_for_table(table)
+        return nil unless active_connection.respond_to?(:columns) && active_connection.respond_to?(:data_source_exists?)
+        return nil unless active_connection.data_source_exists?(table)
+
+        active_connection.columns(table).to_set { |c| c.name.to_s.downcase }
+      rescue StandardError
+        nil
+      end
+
+      def refuse_natural_join_and_fts_match!(stripped)
+        return if redaction_columns.empty? && redacted_kv_columns.empty?
+
+        if stripped.match?(/\bNATURAL\b(?:\s+(?:LEFT|RIGHT|FULL)(?:\s+OUTER)?|\s+INNER)?\s+JOIN\b/i)
+          raise ValidationError,
+                'Rejected: NATURAL JOIN cannot safely preserve column redaction; use explicit JOIN ... ON.'
+        end
+        return unless sql_dialect == :sqlite && stripped.match?(/\bMATCH\b/i)
+
+        raise ValidationError,
+              'Rejected: SQLite MATCH expressions are not allowed while column redaction is active.'
+      end
+
+      def refuse_protected_distinct_pluck!(columns)
+        protected = (redaction_columns + redacted_eav_value_columns).to_set(&:downcase)
+        return if protected.empty?
+
+        hit = columns.find { |col| protected.include?(col.to_s.downcase) }
+        return unless hit
+
+        raise ValidationError,
+              "Rejected: console_pluck(distinct: true) is not allowed on protected column '#{hit}'."
+      end
+
       def validate_protected_sql_view!(stripped)
         refuse_sqlite_rowid_references!(stripped)
+        refuse_natural_join_and_fts_match!(stripped)
         refuse_sql_column_alias_lists!(stripped)
         refuse_composite_sql_projection!(stripped)
         refuse_ambiguous_eav_sql!(stripped)
