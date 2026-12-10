@@ -166,7 +166,7 @@ module Woods
           @connection_wait_timeout = validated_connection_wait_timeout(connection_wait_timeout)
           @uri = self.class.validate_url!(url, allow_private_hosts: allow_private_hosts)
           @url = url
-          @collection = collection
+          @collection = validate_collection!(collection)
           @api_key = api_key
           @dimensions = dimensions
           @distance = normalize_distance(distance)
@@ -257,7 +257,7 @@ module Woods
           return ip unless ip.to_string.start_with?('0000:0000:0000:0000:0000:ffff:')
 
           mapped_ipv4 = ip.to_i & 0xffff_ffff
-          return ip unless mapped_ipv4.positive?
+          IPAddr.new(mapped_ipv4, Socket::AF_INET)
 
           IPAddr.new(mapped_ipv4, Socket::AF_INET)
         end
@@ -654,14 +654,31 @@ module Woods
           )
         end
 
+        COLLECTION_NAME_PATTERN = /\A[a-zA-Z0-9_-]{1,255}\z/
+        private_constant :COLLECTION_NAME_PATTERN
+
         def response_error(response)
           status = response.code.to_i
+          body = redact_secret(truncate_response_body(response.body))
           RequestError.new(
-            "Qdrant API error: #{status} #{truncate_response_body(response.body)}",
+            "Qdrant API error: #{status} #{body}",
             http_status: status,
             retry_after: response['Retry-After'],
             retryable: status == 408 || status == 429 || status >= 500
           )
+        end
+
+        def redact_secret(text)
+          str = text.to_s
+          str = str.gsub(@api_key, Woods::DiagnosticRedaction::MARK) if @api_key && !@api_key.empty?
+          Woods::DiagnosticRedaction.redact(str)
+        end
+
+        def validate_collection!(collection)
+          name = collection.to_s
+          return name if name.match?(COLLECTION_NAME_PATTERN)
+
+          raise ArgumentError, "Qdrant collection name must match #{COLLECTION_NAME_PATTERN.inspect}"
         end
 
         def transport_error(error, ambiguous:)

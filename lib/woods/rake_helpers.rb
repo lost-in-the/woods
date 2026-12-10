@@ -373,11 +373,14 @@ module Woods
     #   of any rename included), or nil paths plus a human-readable failure when
     #   the range could not be resolved
     def woods_changed_paths_for_range(range, root: Rails.root)
+      return [nil, "invalid git diff range: #{range.inspect}"] unless Woods::GitCommand.safe_ref?(range)
+
       require 'open3'
       output, error, status = Open3.capture3(
+        Woods::GitCommand::CHILD_ENV,
         *Woods::GitCommand.argv(
           root, '-c', 'core.quotePath=false',
-          'diff', '--relative', '--name-status', '-z', '--no-renames', range, '--', '.'
+          'diff', '--no-ext-diff', '--relative', '--name-status', '-z', '--no-renames', range, '--', '.'
         )
       )
       return [woods_parse_git_diff_name_status(output), nil] if status.success?

@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require_relative 'shared'
+require_relative '../../diagnostic_redaction'
+require_relative '../../console/credential_scanner'
 
 module Woods
   module Notion
@@ -46,7 +48,7 @@ module Woods
             'Column Name' => { title: [{ text: { content: qualified_title(column['name'], table_name) } }] },
             'Data Type' => { select: { name: column['type'] } },
             'Nullable' => { checkbox: column['null'] == true },
-            'Default Value' => rich_text_property(column['default'].to_s),
+            'Default Value' => rich_text_property(redact_default(column['default'])),
             'Validation Rules' => rich_text_property(format_validation_rules(column['name'], validations))
           }
 
@@ -57,6 +59,14 @@ module Woods
         end
 
         private
+
+        def redact_default(value)
+          raw = value.to_s
+          return '' if raw.empty?
+
+          redacted = Woods::DiagnosticRedaction.redact(raw)
+          (@credential_scanner ||= Woods::Console::CredentialScanner.new).scan(redacted).first
+        end
 
         # Build the column page title, qualified by table when known.
         #

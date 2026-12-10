@@ -490,14 +490,14 @@ module Woods
       # root against an expand_path'd target falsely disagrees the moment an
       # ancestor (e.g. macOS's /tmp -> /private/tmp) is itself a symlink.
       def canonical(path)
-        existing = Pathname.new(path.to_s)
+        existing = Pathname.new(File.expand_path(path.to_s))
         suffix = []
         until existing.exist? || existing.root?
           suffix.unshift(existing.basename.to_s)
           existing = existing.dirname
         end
         base = existing.exist? ? existing.realpath.to_s : existing.to_s
-        suffix.empty? ? base : File.join(base, *suffix)
+        suffix.empty? ? base : File.expand_path(File.join(base, *suffix))
       end
 
       # The single write chokepoint: every AtomicFile.write in this class goes

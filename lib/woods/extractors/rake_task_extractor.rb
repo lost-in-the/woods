@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require_relative '../source_inputs/consumer_errors'
+require_relative '../diagnostic_redaction'
+require_relative '../console/credential_scanner'
 
 require_relative 'line_neutralizer'
 require_relative 'shared_utility_methods'
@@ -80,6 +82,11 @@ module Woods
       end
 
       private
+
+      def redact_extracted_source(text)
+        redacted = Woods::DiagnosticRedaction.redact(text)
+        (@credential_scanner ||= Woods::Console::CredentialScanner.new).scan(redacted).first
+      end
 
       def rake_files
         find_files_in_directories(@directories, '**/*.rake').map(&:to_s).sort
@@ -401,7 +408,8 @@ module Woods
         )
 
         unit.namespace = task_data[:task_namespace]
-        unit.source_code = definitions.map { |d| build_source_annotation(d[:task], d[:source]) }.join("\n\n")
+        raw_source = definitions.map { |d| build_source_annotation(d[:task], d[:source]) }.join("\n\n")
+        unit.source_code = redact_extracted_source(raw_source)
         unit.metadata = build_metadata(primary[:task])
         unit.metadata[:defined_in] = definitions.map { |d| relative_path(d[:file]) } if definitions.size > 1
         unit.dependencies = definitions.flat_map { |d| extract_dependencies(d[:task], d[:source]) }.uniq

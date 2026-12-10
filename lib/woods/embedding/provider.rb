@@ -649,8 +649,9 @@ module Woods
         # @param response [Net::HTTPResponse]
         # @return [RequestError]
         def request_error(response)
+          body = Woods::DiagnosticRedaction.redact(truncate_response_body(response.body))
           RequestError.new(
-            "Ollama API error: #{response.code} #{truncate_response_body(response.body)}",
+            "Ollama API error: #{response.code} #{body}",
             http_status: response.code.to_i,
             retry_after: response['Retry-After']
           )

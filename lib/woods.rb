@@ -559,6 +559,9 @@ module Woods
   configure
 end
 
+require_relative 'woods/diagnostic_redaction'
+require_relative 'woods/safe_yaml'
+require_relative 'woods/source_file'
 require_relative 'woods/builder'
 require_relative 'woods/cost_model'
 require_relative 'woods/cache/cache_store'

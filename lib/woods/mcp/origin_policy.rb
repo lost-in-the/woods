@@ -39,8 +39,7 @@ module Woods
       # @param host [String, nil] Unmodified HTTP Host header
       # @return [Boolean] Whether the request authority is allowed
       def host_allowed?(host)
-        return true if host.nil?
-        return false unless host.is_a?(String) && host.valid_encoding?
+        return false unless host.is_a?(String) && !host.empty? && host.valid_encoding?
 
         parsed = parsed_origin("http://#{host}")
         return false unless parsed

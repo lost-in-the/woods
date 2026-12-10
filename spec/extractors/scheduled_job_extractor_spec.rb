@@ -156,54 +156,41 @@ RSpec.describe Woods::Extractors::ScheduledJobExtractor do
   # ── Solid Queue (config/recurring.yml) ─────────────────────────────
 
   describe 'Solid Queue format' do
-    it 'evaluates recurring ERB with the schedule filename and preserves raw source' do
-      create_file('config/schedule_values.rb', 'WOODS_SCHEDULE_FREQUENCY = "every 7 hours"')
+    it 'parses recurring YAML statically without evaluating embedded ERB' do
+      marker = File.join(tmp_dir, 'erb_should_not_execute')
       path = create_file('config/recurring.yml', <<~YAML)
-        <% require_relative "schedule_values" %>
-        <% if Rails.env.to_s == "test" %>
+        <% File.write(#{marker.inspect}, "pwned") %>
         cleanup:
           class: CleanupJob
-          schedule: <%= WOODS_SCHEDULE_FREQUENCY %>
-        <% end %>
+          schedule: <%= ENV.fetch("SCHEDULE_FREQ", "every 7 hours") %>
       YAML
-      allow(Rails).to receive(:env).and_return('test')
 
       units = described_class.new.extract_all
+      expect(File.exist?(marker)).to be(false)
       expect(units.map(&:identifier)).to eq(['scheduled:cleanup'])
-      expect(units.first.metadata[:cron_expression]).to eq('every 7 hours')
       expect(units.first.source_code).to eq(File.read(path))
-    ensure
-      Object.send(:remove_const, :WOODS_SCHEDULE_FREQUENCY) if Object.const_defined?(:WOODS_SCHEDULE_FREQUENCY)
     end
 
-    it 'renders recurring configuration on Rails versions without ConfigurationFile' do
+    it 'parses recurring YAML with aliases without requiring ActiveSupport::ConfigurationFile' do
       hide_const('ActiveSupport::ConfigurationFile')
-      create_file('config/legacy_schedule_settings.rb', 'WOODS_LEGACY_FREQUENCY = "every 7 hours"')
       create_file('config/recurring.yml', <<~YAML)
-        <% require_relative "legacy_schedule_settings" %>
         production: &production
           cleanup:
             class: CleanupJob
-            schedule: <%= WOODS_LEGACY_FREQUENCY %>
+            schedule: every 7 hours
         test: *production
       YAML
       expect(described_class.new.extract_all.first.metadata[:cron_expression]).to eq('every 7 hours')
-    ensure
-      Object.send(:remove_const, :WOODS_LEGACY_FREQUENCY) if Object.const_defined?(:WOODS_LEGACY_FREQUENCY)
     end
 
-    it 'logs ERB runtime failures and omits the broken recurring file' do
-      path = create_file('config/recurring.yml', '<% raise "broken schedule" %>')
-      expect(Rails.logger).to receive(:error).with(/#{Regexp.escape(path)}: broken schedule/)
+    it 'rejects YAML alias bombs without allocating unbounded structures' do
+      create_file('config/recurring.yml', <<~YAML)
+        a: &a ["x", "x", "x", "x", "x", "x", "x", "x", "x", "x"]
+        b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]
+        c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]
+        d: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]
+      YAML
       expect(described_class.new.extract_all).to eq([])
-    end
-
-    ['<% if %>', '<% require_relative "missing_schedule_helper" %>'].each do |source|
-      it "logs invalid ERB or missing required configuration: #{source}" do
-        path = create_file('config/recurring.yml', source)
-        expect(Rails.logger).to receive(:error).with(/#{Regexp.escape(path)}/)
-        expect(described_class.new.extract_all).to eq([])
-      end
     end
 
     it 'selects custom environment sections and respects an empty active section' do

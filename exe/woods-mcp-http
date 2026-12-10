@@ -46,6 +46,13 @@ require_relative '../lib/woods/embedding/text_preparer'
 require_relative '../lib/woods/embedding/indexer'
 
 begin
+  token = ENV.fetch('WOODS_MCP_HTTP_TOKEN', nil)
+  token = nil if token && token.empty?
+  if token && token.length < Woods::MCP::BearerAuth::MIN_TOKEN_LENGTH
+    raise Woods::ConfigurationError,
+          "bearer token must be at least #{Woods::MCP::BearerAuth::MIN_TOKEN_LENGTH} characters " \
+          '(WOODS_MCP_HTTP_TOKEN)'
+  end
   raw_origins = ENV.fetch('WOODS_MCP_HTTP_ALLOWED_ORIGINS', '')
   unless raw_origins.valid_encoding?
     invalid_entry = raw_origins.b.split(',').find do |entry|
@@ -68,15 +75,15 @@ begin
 # credential) surfaces as the one-line operator message instead of a raw
 # backtrace (M9).
 rescue Woods::MCP::BootstrapError, Woods::ConfigurationError => e
-  warn "[woods-mcp-http] #{e.class.name.split('::').last}: #{e.message}"
-  warn "[woods-mcp-http] details: #{e.details.inspect}" if e.respond_to?(:details) && !e.details.empty?
+  warn "[woods-mcp-http] #{e.class.name.split('::').last}: #{Woods::DiagnosticRedaction.redact(e.message)}"
+  if e.respond_to?(:details) && !e.details.empty?
+    warn "[woods-mcp-http] details: #{Woods::DiagnosticRedaction.redact_details(e.details).inspect}"
+  end
   exit 2
 end
 
 port = (ENV['PORT'] || 9292).to_i
 host = ENV['HOST'] || 'localhost'
-token = ENV.fetch('WOODS_MCP_HTTP_TOKEN', nil)
-token = nil if token && token.empty?
 
 loopback = %w[localhost 127.0.0.1 ::1].include?(host)
 if !loopback && token.nil?

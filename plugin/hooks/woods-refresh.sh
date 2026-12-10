@@ -49,8 +49,23 @@ cwd="${cwd%/}"
 [ -n "$cwd" ] || exit 0
 [ -d "$cwd" ] || exit 0
 configured_output="${WOODS_OUTPUT:-tmp/woods}"
-case "$configured_output" in /*) tmp_dir="$configured_output" ;; *) tmp_dir="$cwd/$configured_output" ;; esac
-[ -f "$tmp_dir/generation.json" ] || exit 0
+case "$configured_output" in
+  /*)
+    case "/$configured_output/" in */../*|*/./*) exit 0 ;; esac
+    tmp_dir="$configured_output"
+    ;;
+  *)
+    case "/$configured_output/" in */../*|*/./*|*//*) exit 0 ;; esac
+    tmp_dir="$cwd/$configured_output"
+    check_parent="$tmp_dir"
+    while [ "$check_parent" != "$cwd" ]; do
+      [ ! -L "$check_parent" ] || exit 0
+      check_parent="${check_parent%/*}"
+    done
+    ;;
+esac
+[ ! -L "$tmp_dir" ] || exit 0
+[ ! -L "$tmp_dir/generation.json" ] && [ -f "$tmp_dir/generation.json" ] || exit 0
 source "$hook_dir/woods-input-rules.sh" || exit 0
 # Validate every member before publishing the event. Missing/deleted paths are
 # allowed; symlink components are deliberately unsupported, including escapes.
@@ -84,7 +99,17 @@ log="$tmp_dir/hook.log"
 queue="$tmp_dir/hook-pending"
 run_lock="$tmp_dir/hook.lock"
 run_lock_dir="$tmp_dir/hook.lock.d"
+legacy_pending="$tmp_dir/hook-pending.txt"
+legacy_lock="$tmp_dir/hook-pending.lock"
+legacy_lock_dir="$tmp_dir/hook-pending.lock.d"
+for guarded_path in "$log" "$queue" "$run_lock" "$run_lock_dir" "$legacy_pending" "$legacy_lock" "$legacy_lock_dir"; do
+  if [ -L "$guarded_path" ]; then
+    printf '[Woods hooks] Refusing symlinked hook state path; no refresh queued.\n' >&2
+    exit 0
+  fi
+done
 mkdir -p "$queue" || exit 0
+[ ! -L "$queue" ] && [ -d "$queue" ] || exit 0
 # Files are immutable once published. A killed worker never destroys its batch.
 enqueue() {
   event="$queue/$$.$RANDOM.$RANDOM"

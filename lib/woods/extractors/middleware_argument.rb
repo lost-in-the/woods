@@ -1,10 +1,18 @@
 # frozen_string_literal: true
 
+require_relative '../diagnostic_redaction'
+require_relative '../console/credential_scanner'
+
 module Woods
   module Extractors
     # Stable, readable middleware arguments without inspecting opaque runtime state.
-    # Literal strings and custom #to_s implementations remain application data.
+    # Sensitive hash keys, connection URLs, and credential tokens are redacted so
+    # resolved runtime secrets from Rails.application.middleware are not persisted
+    # into the published index.
     module MiddlewareArgument
+      SENSITIVE_KEY_PATTERN = /password|passwd|pwd|secret|token|api_?key|access_?key|private_?key|auth|credential|dsn/i
+      private_constant :SENSITIVE_KEY_PATTERN
+
       module_function
 
       # @param value [Object] Runtime middleware argument
@@ -14,13 +22,11 @@ module Woods
 
         ancestors += [value]
         case value
-        when String then nested ? value.inspect : value
+        when String then render_string(value, nested: nested)
         when Symbol then nested ? value.inspect : value.to_s
         when NilClass then nested ? 'nil' : ''
         when Array then "[#{value.map { |item| render(item, ancestors, nested: true) }.join(', ')}]"
-        when Hash
-          pairs = value.map { |key, item| "#{render(key, ancestors, nested: true)}=>#{render(item, ancestors, nested: true)}" }
-          "{#{pairs.join(', ')}}"
+        when Hash then render_hash(value, ancestors)
         when Module then module_name(value)
         when Proc then "#<#{value.lambda? ? 'lambda' : 'Proc'} #{value.source_location&.join(':') || 'native'}>"
         else
@@ -29,10 +35,35 @@ module Woods
           if [Kernel, Object].include?(value.method(:to_s).owner)
             "#<#{module_name(value.class)}>"
           else
-            value.to_s
+            scrub_text(value.to_s)
           end
         end
       end
+
+      def render_string(value, nested:)
+        scrubbed = scrub_text(value)
+        nested ? scrubbed.inspect : scrubbed
+      end
+
+      def render_hash(value, ancestors)
+        pairs = value.map do |key, item|
+          rendered_key = render(key, ancestors, nested: true)
+          rendered_item = sensitive_key?(key) ? '"[REDACTED]"' : render(item, ancestors, nested: true)
+          "#{rendered_key}=>#{rendered_item}"
+        end
+        "{#{pairs.join(', ')}}"
+      end
+
+      def sensitive_key?(key)
+        key.to_s.match?(SENSITIVE_KEY_PATTERN)
+      end
+
+      def scrub_text(text)
+        redacted = DiagnosticRedaction.redact(text)
+        @credential_scanner ||= Woods::Console::CredentialScanner.new
+        @credential_scanner.scan(redacted).first
+      end
+      private_class_method :render_string, :render_hash, :sensitive_key?, :scrub_text
 
       def module_name(value)
         return value.name if constant_path?(value.name)

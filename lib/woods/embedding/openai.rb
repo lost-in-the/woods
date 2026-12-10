@@ -264,11 +264,18 @@ module Woods
         # @param response [Net::HTTPResponse]
         # @return [RequestError]
         def request_error(response)
+          body = redact_secret(truncate_response_body(response.body))
           RequestError.new(
-            "OpenAI API error: #{response.code} #{truncate_response_body(response.body)}",
+            "OpenAI API error: #{response.code} #{body}",
             http_status: response.code.to_i,
             retry_after: response['Retry-After']
           )
+        end
+
+        def redact_secret(text)
+          str = text.to_s
+          str = str.gsub(@api_key, Woods::DiagnosticRedaction::MARK) if @api_key && !@api_key.empty?
+          Woods::DiagnosticRedaction.redact(str)
         end
 
         # Return a reusable, started HTTP client for the OpenAI API.
