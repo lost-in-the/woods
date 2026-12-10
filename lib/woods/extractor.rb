@@ -11,6 +11,7 @@ require_relative 'filename_utils'
 require_relative 'token_utils'
 require_relative 'extracted_unit'
 require_relative 'dependency_graph'
+require_relative 'git_command'
 require_relative 'git_provenance'
 require_relative 'index_file'
 require_relative 'index_write'
@@ -637,7 +638,8 @@ module Woods
       return @git_available if defined?(@git_available)
 
       @git_available = begin
-        _, status = Open3.capture2('git', 'rev-parse', '--git-dir')
+        _, status = Open3.capture2(Woods::GitCommand::CHILD_ENV,
+                                   *Woods::GitCommand.argv(Rails.root, 'rev-parse', '--git-dir'))
         status.success?
       rescue StandardError
         false
@@ -649,7 +651,7 @@ module Woods
     # @param args [Array<String>] Git command arguments
     # @return [String] Command output (empty string on failure)
     def run_git(*args)
-      output, status = Open3.capture2('git', *args)
+      output, status = Open3.capture2(Woods::GitCommand::CHILD_ENV, *Woods::GitCommand.argv(Rails.root, *args))
       status.success? ? output.strip : ''
     rescue StandardError
       ''

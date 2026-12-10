@@ -42,6 +42,14 @@ module Woods
 
       # Maximum number of loaded unit files to cache in memory.
       MAX_UNIT_CACHE = 50
+      SEARCH_PATTERN_TIMEOUT = 0.1
+      DEFAULT_SEARCH_MAX_SCAN_SECONDS = 10.0
+      MAX_SEARCH_PATTERN_LENGTH = 500
+      MAX_TRAVERSE_DEPTH = 10
+      MAX_TRAVERSE_NODES = 10_000
+      MAX_TRAVERSE_EDGES = 100_000
+      LEGACY_UNSAFE_REGEX = /[+*?{]|\\[1-9]/
+      private_constant :LEGACY_UNSAFE_REGEX
 
       # @param index_dir [String] Path to extraction output directory
       # @raise [ArgumentError] if directory doesn't exist or has no manifest.json
@@ -50,6 +58,7 @@ module Woods
         raise ArgumentError, "Index directory does not exist: #{index_dir}" unless @index_dir.directory?
         raise ArgumentError, "No manifest.json found in: #{index_dir}" unless @index_dir.join('manifest.json').file?
 
+        @cache_mutex = Mutex.new
         @unit_cache = {}
         @unit_cache_order = []
         @identifier_map = nil
@@ -87,16 +96,18 @@ module Woods
       #
       # @return [void]
       def reload!
-        @unit_cache = {}
-        @unit_cache_order = []
-        @identifier_map = nil
-        @index_cache = {}
-        @manifest = nil
-        @summary = nil
-        @dependency_graph = nil
-        @graph_analysis = nil
-        @raw_graph_data = nil
-        @normalized_graph_edges = nil
+        @cache_mutex.synchronize do
+          @unit_cache = {}
+          @unit_cache_order = []
+          @identifier_map = nil
+          @index_cache = {}
+          @manifest = nil
+          @summary = nil
+          @dependency_graph = nil
+          @graph_analysis = nil
+          @raw_graph_data = nil
+          @normalized_graph_edges = nil
+        end
       end
 
       # @return [Hash] Parsed manifest.json
@@ -213,6 +224,8 @@ module Woods
         max_scan_env = ENV.fetch('WOODS_SEARCH_MAX_SCAN', '').to_s.strip
         max_scan = max_scan_env.empty? ? DEFAULT_SEARCH_MAX_SCAN : max_scan_env.to_i
         max_scan = DEFAULT_SEARCH_MAX_SCAN if max_scan <= 0
+        limit = limit.to_i.clamp(0, 10_000)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + DEFAULT_SEARCH_MAX_SCAN_SECONDS
 
         results = []
         notes = []
@@ -225,34 +238,32 @@ module Woods
                  TYPE_DIRS
                end
 
-        # Phase 2 candidates are collected per-dir and then scanned in
-        # round-robin across dirs. Exhausting the per-run scan cap linearly
-        # down TYPE_DIRS order would starve later types (`concerns` at pos
-        # 13, `test_mappings` at pos 31) on any codebase where the earlier
-        # dirs together exceed max_scan entries. Interleaving guarantees
-        # every type contributes to the scanned set.
         phase2_queues = {}
 
         dirs.each do |dir|
-          type_name = DIR_TO_TYPE[dir]
-          entries = read_index(dir)
-
-          # Broad-match detection: warn when pattern matches >50% of dir entries
-          if entries.size > 1
-            matching_count = entries.count do |e|
-              identifier_passes_filters?(e['identifier'], pattern, prefix, suffix)
-            end
-            if matching_count > entries.size / 2.0
-              notes << "broad pattern matched #{matching_count}/#{entries.size} entries in #{dir}"
-            end
+          if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+            partial = true
+            break
           end
 
+          type_name = DIR_TO_TYPE[dir]
+          entries = read_index(dir)
+          matching_count = 0
+
           entries.each do |entry|
+            if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+              partial = true
+              break
+            end
+
             id = entry['identifier']
             next unless identifier_passes_prefix_suffix?(id, prefix, suffix)
 
+            id_matched = safe_pattern_match?(pattern, id)
+            matching_count += 1 if id_matched
+
             # Phase 1: identifier matching (still in-order per dir)
-            if fields.include?('identifier') && pattern.match?(id)
+            if fields.include?('identifier') && id_matched
               next if results.size >= limit
 
               results << { identifier: id, type: type_name, match_field: 'identifier' }
@@ -264,9 +275,13 @@ module Woods
 
             (phase2_queues[dir] ||= []) << [type_name, id]
           end
+
+          if entries.size > 1 && matching_count > entries.size / 2.0
+            notes << "broad pattern matched #{matching_count}/#{entries.size} entries in #{dir}"
+          end
         end
 
-        if results.size < limit && phase2_queues.any?
+        if results.size < limit && phase2_queues.any? && !partial
           queues = phase2_queues.values.map(&:dup)
           catch(:phase2_done) do
             loop do
@@ -276,7 +291,7 @@ module Woods
 
                 throw :phase2_done if results.size >= limit
 
-                if phase2_scanned >= max_scan
+                if phase2_scanned >= max_scan || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
                   partial = true
                   throw :phase2_done
                 end
@@ -289,9 +304,9 @@ module Woods
 
                 phase2_scanned += 1
 
-                if fields.include?('source_code') && unit['source_code'] && pattern.match?(unit['source_code'])
+                if fields.include?('source_code') && unit['source_code'] && safe_pattern_match?(pattern, unit['source_code'])
                   results << { identifier: id, type: type_name, match_field: 'source_code' }
-                elsif fields.include?('metadata') && unit['metadata'] && pattern.match?(unit['metadata'].to_json)
+                elsif fields.include?('metadata') && unit['metadata'] && safe_pattern_match?(pattern, unit['metadata'].to_json)
                   results << { identifier: id, type: type_name, match_field: 'metadata' }
                 end
               end
@@ -432,9 +447,30 @@ module Woods
       # @param query [String] Raw regex pattern
       # @return [Regexp] Compiled case-insensitive pattern
       def compile_search_pattern(query)
-        Regexp.new(query, Regexp::IGNORECASE)
+        raw = query.to_s
+        if raw.length > MAX_SEARCH_PATTERN_LENGTH
+          return Regexp.new(Regexp.escape(raw[0, MAX_SEARCH_PATTERN_LENGTH]), Regexp::IGNORECASE)
+        end
+
+        if Regexp.respond_to?(:timeout=)
+          Regexp.new(raw, Regexp::IGNORECASE, timeout: SEARCH_PATTERN_TIMEOUT)
+        elsif raw != '.*' && LEGACY_UNSAFE_REGEX.match?(raw)
+          Regexp.new(Regexp.escape(raw), Regexp::IGNORECASE)
+        else
+          Regexp.new(raw, Regexp::IGNORECASE)
+        end
       rescue RegexpError
-        Regexp.new(Regexp.escape(query), Regexp::IGNORECASE)
+        Regexp.new(Regexp.escape(raw), Regexp::IGNORECASE)
+      end
+
+      def safe_pattern_match?(pattern, text)
+        return false unless text
+
+        pattern.match?(text)
+      rescue StandardError => e
+        raise unless defined?(Regexp::TimeoutError) && e.is_a?(Regexp::TimeoutError)
+
+        false
       end
 
       # Case-insensitive literal prefix/suffix check on an identifier.
@@ -496,12 +532,14 @@ module Woods
       def load_unit(type_dir, filename)
         cache_key = "#{type_dir}/#{filename}"
 
-        if @unit_cache.key?(cache_key)
-          # Move to end (most recently used)
-          @unit_cache_order.delete(cache_key)
-          @unit_cache_order.push(cache_key)
-          return @unit_cache[cache_key]
+        cached = @cache_mutex.synchronize do
+          if @unit_cache.key?(cache_key)
+            @unit_cache_order.delete(cache_key)
+            @unit_cache_order.push(cache_key)
+            [:hit, @unit_cache[cache_key]]
+          end
         end
+        return cached[1] if cached
 
         text = read_unit_text(type_dir, filename)
         return nil unless text
@@ -509,14 +547,16 @@ module Woods
         # find_unit refuses a body that is not this unit's object as an identity mismatch.
         data = Woods::IndexFile.parse_json(text, File.join(type_dir, filename), expect: nil)
 
-        # Evict oldest if at capacity
-        if @unit_cache.size >= MAX_UNIT_CACHE
-          oldest = @unit_cache_order.shift
-          @unit_cache.delete(oldest)
-        end
+        @cache_mutex.synchronize do
+          if @unit_cache.size >= MAX_UNIT_CACHE && !@unit_cache.key?(cache_key)
+            oldest = @unit_cache_order.shift
+            @unit_cache.delete(oldest)
+          end
 
-        @unit_cache[cache_key] = data
-        @unit_cache_order.push(cache_key)
+          @unit_cache[cache_key] = data
+          @unit_cache_order.delete(cache_key)
+          @unit_cache_order.push(cache_key)
+        end
         data
       end
 
@@ -549,11 +589,16 @@ module Woods
       # @param via [Array<String>, nil] Filter to these relationship types
       # @param direction [:forward, :reverse] Traversal direction
       # @return [Hash]
-      def traverse(identifier, depth:, types:, via:, direction:)
+      def traverse(identifier, depth:, types:, via:, direction:,
+                   max_nodes: MAX_TRAVERSE_NODES, max_edges: MAX_TRAVERSE_EDGES)
         graph_data = raw_graph_data
         nodes_data = graph_data['nodes'] || {}
 
         return { root: identifier, found: false, nodes: {} } unless nodes_data.key?(identifier)
+
+        effective_depth = depth.to_i.clamp(0, MAX_TRAVERSE_DEPTH)
+        node_limit = max_nodes.to_i.clamp(1, MAX_TRAVERSE_NODES)
+        edge_limit = max_edges.to_i.clamp(1, MAX_TRAVERSE_EDGES)
 
         # Normalize edges once per graph load — memoized alongside raw_graph_data
         normalized_edges = normalized_graph_edges
@@ -562,10 +607,19 @@ module Woods
         via_set = via&.to_set
         visited = Set.new([identifier])
         queue = [[identifier, 0]]
+        cursor = 0
+        edges_traversed = 0
+        truncated = false
         result_nodes = {}
 
-        while queue.any?
-          current, current_depth = queue.shift
+        while cursor < queue.length
+          if result_nodes.size >= node_limit
+            truncated = true
+            break
+          end
+
+          current, current_depth = queue[cursor]
+          cursor += 1
 
           neighbors = if direction == :forward
                         resolve_forward_neighbors(normalized_edges, current, via_set)
@@ -586,7 +640,7 @@ module Woods
           # At max depth, record the node with empty deps so the renderer
           # doesn't emit an extra level of unexpanded neighbors. The parent
           # node's deps list already shows this node as a child.
-          will_expand = current_depth < depth
+          will_expand = current_depth < effective_depth
           node_meta = nodes_data[current]
           result_nodes[current] = {
             type: node_meta&.dig('type'),
@@ -597,14 +651,28 @@ module Woods
           next unless will_expand
 
           filtered.each do |neighbor|
-            unless visited.include?(neighbor)
-              visited.add(neighbor)
-              queue.push([neighbor, current_depth + 1])
+            edges_traversed += 1
+            if edges_traversed > edge_limit
+              truncated = true
+              break
             end
+
+            next if visited.include?(neighbor)
+
+            if visited.size >= node_limit
+              truncated = true
+              next
+            end
+            visited.add(neighbor)
+            queue.push([neighbor, current_depth + 1])
           end
+
+          break if edges_traversed > edge_limit
         end
 
-        { root: identifier, found: true, nodes: result_nodes }
+        result = { root: identifier, found: true, nodes: result_nodes }
+        result[:truncated] = true if truncated
+        result
       end
 
       # Normalize all edge arrays once, converting bare strings to hashes.

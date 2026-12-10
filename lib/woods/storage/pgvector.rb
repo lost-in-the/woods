@@ -57,6 +57,10 @@ module Woods
         # @param connection [Object] ActiveRecord database connection
         # @param dimensions [Integer] Size of the embedding vectors
         def initialize(connection:, dimensions:)
+          unless dimensions.is_a?(Integer) && dimensions.positive?
+            raise ArgumentError, "dimensions must be a positive Integer, got #{dimensions.inspect}"
+          end
+
           @connection = ExclusiveConnection.new(connection)
           @dimensions = dimensions
         end

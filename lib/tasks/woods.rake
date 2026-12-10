@@ -53,23 +53,44 @@ namespace :woods do
 
     # Determine changed files from CI environment or git
     require 'open3'
+    require 'woods/git_command'
 
     changed_files = if ENV['CHANGED_FILES']
                       # Explicit list from CI
                       ENV['CHANGED_FILES'].split(',').map(&:strip)
                     elsif ENV['CI_COMMIT_BEFORE_SHA']
                       # GitLab CI
-                      output, = Open3.capture2('git', 'diff', '--name-only',
-                                               "#{ENV['CI_COMMIT_BEFORE_SHA']}..#{ENV.fetch('CI_COMMIT_SHA', nil)}")
+                      before_sha = ENV['CI_COMMIT_BEFORE_SHA'].to_s
+                      commit_sha = ENV.fetch('CI_COMMIT_SHA', 'HEAD').to_s
+                      unless Woods::GitCommand.safe_ref?(before_sha) && Woods::GitCommand.safe_ref?(commit_sha)
+                        raise Woods::ConfigurationError, 'Invalid git ref in CI_COMMIT_BEFORE_SHA/CI_COMMIT_SHA'
+                      end
+
+                      output, = Open3.capture2(
+                        Woods::GitCommand::CHILD_ENV,
+                        *Woods::GitCommand.argv(Rails.root, 'diff', '--no-ext-diff', '--name-only',
+                                                "#{before_sha}..#{commit_sha}")
+                      )
                       output.lines.map(&:strip)
                     elsif ENV['GITHUB_BASE_REF']
                       # GitHub Actions PR
-                      output, = Open3.capture2('git', 'diff', '--name-only',
-                                               "origin/#{ENV['GITHUB_BASE_REF']}...HEAD")
+                      base_ref = ENV['GITHUB_BASE_REF'].to_s
+                      unless Woods::GitCommand.safe_ref?(base_ref)
+                        raise Woods::ConfigurationError, 'Invalid git ref in GITHUB_BASE_REF'
+                      end
+
+                      output, = Open3.capture2(
+                        Woods::GitCommand::CHILD_ENV,
+                        *Woods::GitCommand.argv(Rails.root, 'diff', '--no-ext-diff', '--name-only',
+                                                "origin/#{base_ref}...HEAD")
+                      )
                       output.lines.map(&:strip)
                     else
                       # Default: changes since last commit
-                      output, = Open3.capture2('git', 'diff', '--name-only', 'HEAD~1')
+                      output, = Open3.capture2(
+                        Woods::GitCommand::CHILD_ENV,
+                        *Woods::GitCommand.argv(Rails.root, 'diff', '--no-ext-diff', '--name-only', 'HEAD~1')
+                      )
                       output.lines.map(&:strip)
                     end
 

@@ -69,7 +69,7 @@ RSpec.describe 'Concurrent semantic retrieval over the HTTP transport' do
     body = JSON.generate(jsonrpc: '2.0', id: id, method: 'tools/call',
                          params: { name: 'codebase_retrieve', arguments: { query: query } })
     headers = { 'CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json, text/event-stream',
-                'HTTP_MCP_PROTOCOL_VERSION' => '2025-11-25' }
+                'HTTP_HOST' => 'localhost', 'HTTP_MCP_PROTOCOL_VERSION' => '2025-11-25' }
     env = Rack::MockRequest.env_for('http://localhost/', method: 'POST', input: body, **headers)
     status, _headers, response = app.call(env)
     text = +''

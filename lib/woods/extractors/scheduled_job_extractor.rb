@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'yaml'
+require_relative '../safe_yaml'
+require_relative '../source_file'
 
 module Woods
   module Extractors
@@ -92,8 +94,10 @@ module Woods
       # @param format [Symbol] :solid_queue or :sidekiq_cron
       # @return [Array<ExtractedUnit>]
       def extract_yaml_schedule(file_path, format)
-        source = File.read(file_path)
-        data = YAML.safe_load(source, permitted_classes: [Symbol])
+        source = SourceFile.read_contained(file_path, root: Rails.root)
+        return [] unless source
+
+        data = SafeYaml.load(SafeYaml.neutralize_erb(source), permitted_classes: [Symbol])
 
         return [] unless data.is_a?(Hash) && data.any?
 
@@ -178,7 +182,9 @@ module Woods
       # @param file_path [String] Path to the schedule.rb file
       # @return [Array<ExtractedUnit>]
       def extract_whenever_schedule(file_path)
-        source = File.read(file_path)
+        source = SourceFile.read_contained(file_path, root: Rails.root)
+        return [] unless source
+
         blocks = parse_whenever_blocks(source)
 
         blocks.each_with_index.map do |block, index|

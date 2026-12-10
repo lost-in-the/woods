@@ -305,13 +305,15 @@ module Woods
           original = container[key]
           return unless original.is_a?(Array)
 
-          sliced = offset.positive? ? original.drop(offset) : original
-          container[key] = limit ? truncate_section(sliced, limit) : sliced
-          if original.size > offset + (limit || original.size)
+          safe_offset = [offset.to_i, 0].max
+          safe_limit = limit.nil? ? nil : [limit.to_i, 0].max
+          sliced = safe_offset.positive? ? original.drop(safe_offset) : original
+          container[key] = safe_limit ? truncate_section(sliced, safe_limit) : sliced
+          if original.size > safe_offset + (safe_limit || original.size)
             container["#{key}_total"] = original.size
             container["#{key}_truncated"] = true
           end
-          container["#{key}_offset"] = offset if offset.positive?
+          container["#{key}_offset"] = safe_offset if safe_offset.positive?
         end
 
         def define_lookup_tool(server, reader, respond, respond_err, renderer)

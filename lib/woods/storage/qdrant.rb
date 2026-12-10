@@ -70,6 +70,8 @@ module Woods
 
         # Hostnames that always map to loopback regardless of DNS.
         PRIVATE_HOSTNAMES = %w[localhost localhost. ip6-localhost ip6-loopback].freeze
+        COLLECTION_NAME_PATTERN = /\A[a-zA-Z0-9_-]{1,255}\z/
+        private_constant :COLLECTION_NAME_PATTERN
 
         # @param url [String] Qdrant server URL
         # @param collection [String] Collection name
@@ -91,9 +93,18 @@ module Woods
           @connection_wait_timeout = validated_connection_wait_timeout(connection_wait_timeout)
           @uri = self.class.validate_url!(url, allow_private_hosts: allow_private_hosts)
           @url = url
-          @collection = collection
+          @collection = self.class.validate_collection!(collection)
           @api_key = api_key
           @dimensions = dimensions
+        end
+
+        def self.validate_collection!(collection)
+          name = collection.to_s
+          unless COLLECTION_NAME_PATTERN.match?(name)
+            raise ArgumentError, "Invalid Qdrant collection name: #{name.inspect}"
+          end
+
+          name
         end
 
         # Validate a Qdrant endpoint URL — scheme in {ALLOWED_SCHEMES} and,
@@ -181,8 +192,6 @@ module Woods
           return ip unless ip.to_string.start_with?('0000:0000:0000:0000:0000:ffff:')
 
           mapped_ipv4 = ip.to_i & 0xffff_ffff
-          return ip unless mapped_ipv4.positive?
-
           IPAddr.new(mapped_ipv4, Socket::AF_INET)
         end
 
@@ -307,7 +316,8 @@ module Woods
         def truncate_response_body(body)
           return '' if body.nil?
 
-          s = body.to_s
+          s = Woods::DiagnosticRedaction.redact(body.to_s)
+          s = s.gsub(@api_key, '[REDACTED]') if @api_key && !@api_key.empty?
           s.length > 500 ? "#{s[0, 500]}... [truncated]" : s
         end
 

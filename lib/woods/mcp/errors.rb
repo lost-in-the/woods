@@ -2,6 +2,7 @@
 
 require_relative '../storage/inapplicable_backend'
 require_relative '../index_file'
+require_relative '../diagnostic_redaction'
 
 module Woods
   module MCP
@@ -127,12 +128,16 @@ module Woods
       # message is derived. The positional form exists for callers that
       # already have a formatted message.
       def initialize(message = nil, url: nil, reason: nil, details: {})
-        @url = url || details[:url] || details['url']
+        raw_url = url || details[:url] || details['url']
+        @url = raw_url ? Woods::DiagnosticRedaction.redact(raw_url.to_s) : nil
         @reason = reason || details[:reason] || details['reason']
-        @details = details.dup
+        @details = details.transform_values do |v|
+          v.is_a?(String) ? Woods::DiagnosticRedaction.redact(v) : v
+        end
         @details[:url] = @url if @url && !@details.key?(:url) && !@details.key?('url')
         @details[:reason] = @reason if @reason && !@details.key?(:reason) && !@details.key?('reason')
-        super(message || default_message)
+        redacted_msg = message ? Woods::DiagnosticRedaction.redact(message.to_s) : nil
+        super(redacted_msg || default_message)
       end
 
       private

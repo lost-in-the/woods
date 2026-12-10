@@ -112,7 +112,8 @@ module Woods
         def truncate_response_body(body)
           return '' if body.nil?
 
-          s = body.to_s
+          s = Woods::DiagnosticRedaction.redact(body.to_s)
+          s = s.gsub(@api_key, '[REDACTED]') if @api_key && !@api_key.empty?
           s.length > 500 ? "#{s[0, 500]}... [truncated]" : s
         end
 

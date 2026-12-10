@@ -22,6 +22,9 @@
 #   end
 #
 require_relative 'woods/version'
+require_relative 'woods/diagnostic_redaction'
+require_relative 'woods/safe_yaml'
+require_relative 'woods/source_file'
 
 module Woods
   class Error < StandardError; end

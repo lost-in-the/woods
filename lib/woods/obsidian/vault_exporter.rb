@@ -149,7 +149,12 @@ module Woods
 
       def dir_for(type)
         require 'woods/mcp/index_reader'
-        Woods::MCP::IndexReader::TYPE_TO_DIR[type] || "#{type}s"
+        Woods::MCP::IndexReader::TYPE_TO_DIR[type] || sanitize_dir_segment("#{type}s")
+      end
+
+      def sanitize_dir_segment(name)
+        cleaned = name.to_s.gsub(/[^a-zA-Z0-9_-]/, '_').sub(/\A_+/, '').sub(/_+\z/, '')
+        cleaned.empty? ? 'other' : cleaned
       end
 
       def build_note_builder(mapper, analysis)
@@ -347,7 +352,7 @@ module Woods
 
       def safe_inside_vault?(path)
         root = @vault.realpath.to_s
-        target = path.exist? ? path.realpath.to_s : path.expand_path.to_s
+        target = path.exist? ? path.realpath.to_s : File.expand_path(path.to_s)
         target == root || target.start_with?(root + File::SEPARATOR)
       rescue StandardError
         false

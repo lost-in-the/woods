@@ -278,7 +278,8 @@ module Woods
           dimension: field.call(:dimension, Integer, String).to_i,
           host: field.call(:host, String),
           num_ctx: field.call(:num_ctx, Integer),
-          read_timeout: field.call(:read_timeout, Numeric)
+          read_timeout: field.call(:read_timeout, Numeric),
+          connection_wait_timeout: field.call(:connection_wait_timeout, Numeric)
         }.compact
       end
 

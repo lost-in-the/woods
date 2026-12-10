@@ -444,7 +444,7 @@ module Woods
         def truncate_response_body(body)
           return '' if body.nil?
 
-          s = body.to_s
+          s = Woods::DiagnosticRedaction.redact(body.to_s)
           s.length > 500 ? "#{s[0, 500]}... [truncated]" : s
         end
 
@@ -462,7 +462,7 @@ module Woods
         # @param body [Hash] request body
         # @return [Hash] parsed JSON response
         # @raise [Woods::Error] if the API returns a non-success status
-        def post_request(body) # rubocop:disable Metrics/AbcSize
+        def post_request(body) # rubocop:disable Metrics/AbcSize, Metrics/MethodLength
           request = Net::HTTP::Post.new(@uri.path, 'Content-Type' => 'application/json')
           request.body = body.to_json
           with_http_client do
@@ -479,7 +479,8 @@ module Woods
             begin
               response = http_client.request(request)
             rescue StandardError => retry_error
-              raise Woods::Error, "Ollama API error (retry failed): #{retry_error.message}"
+              msg = Woods::DiagnosticRedaction.redact(retry_error.message)
+              raise Woods::Error, "Ollama API error (retry failed): #{msg}"
             end
             unless response.is_a?(Net::HTTPSuccess)
               raise Woods::Error, "Ollama API error: #{response.code} #{truncate_response_body(response.body)}"

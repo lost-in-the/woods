@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'base64'
+
 module Woods
   module SessionTracer
     # Abstract store interface for session trace data.
@@ -57,10 +59,30 @@ module Woods
 
       # Sanitize a session ID for use in keys/filenames.
       #
+      # Safe alphanumeric/hyphen/underscore IDs (up to 180 bytes, not prefixed
+      # with +b64.+) remain verbatim for 1.6.x filename compatibility. Any other
+      # ID is losslessly encoded with URL-safe Base64 under +b64.+ so distinct
+      # raw IDs (e.g. +a:b+ vs +a/b+) never collide.
+      #
       # @param session_id [String] Raw session identifier
-      # @return [String] Sanitized identifier (alphanumeric, hyphens, underscores only)
+      # @return [String] Sanitized identifier
       def sanitize_session_id(session_id)
-        session_id.to_s.gsub(/[^a-zA-Z0-9_-]/, '_')
+        raw = session_id.to_s
+        raise ArgumentError, 'session_id exceeds 180 bytes' if raw.bytesize > 180
+
+        if raw.match?(/\A[a-zA-Z0-9_-]+\z/) && !raw.start_with?('b64.')
+          raw
+        else
+          "b64.#{Base64.urlsafe_encode64(raw, padding: false)}"
+        end
+      end
+
+      def restore_session_id(encoded)
+        return encoded unless encoded.start_with?('b64.')
+
+        Base64.urlsafe_decode64(encoded.delete_prefix('b64.'))
+      rescue ArgumentError
+        encoded
       end
 
       # Build a session summary hash from a session ID and its requests.

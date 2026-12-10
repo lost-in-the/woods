@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'open3'
+require_relative 'git_command'
 
 module Woods
   # Resolves git provenance (branch + commit SHA) for the extracted codebase,
@@ -78,7 +79,10 @@ module Woods
     #
     # @return [String] stripped output, or empty string on any failure
     def rev_parse(*args)
-      out, status = Open3.capture2('git', '-C', @root, 'rev-parse', *args)
+      out, status = Open3.capture2(
+        Woods::GitCommand::CHILD_ENV,
+        *Woods::GitCommand.argv(@root, 'rev-parse', *args)
+      )
       status.success? ? out.strip : ''
     rescue StandardError
       ''
@@ -103,7 +107,7 @@ module Woods
       return @git_available if defined?(@git_available)
 
       @git_available = begin
-        _out, status = Open3.capture2('git', '--version')
+        _out, status = Open3.capture2(Woods::GitCommand::CHILD_ENV, 'git', '--version')
         status.success?
       rescue StandardError
         false

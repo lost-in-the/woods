@@ -35,8 +35,7 @@ module Woods
       end
 
       def host_allowed?(host)
-        return true if host.nil?
-        return false unless host.is_a?(String) && host.valid_encoding?
+        return false unless host.is_a?(String) && host.valid_encoding? && !host.empty?
 
         parsed = parsed_origin("http://#{host}")
         return false unless parsed

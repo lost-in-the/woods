@@ -295,11 +295,24 @@ module Woods
           rows.map { |row| parse_row(row) }
         end
 
+        SEARCH_FIELD_NAME = /\A[a-zA-Z0-9_]+\z/
+        private_constant :SEARCH_FIELD_NAME
+
         # @see Interface#search
         def search(query, fields: nil)
           if fields
-            conditions = fields.map { "json_extract(data, '$.#{_1}') LIKE ?" }.join(' OR ')
-            params = fields.map { "%#{query}%" }
+            validated_fields = Array(fields).map do |field|
+              name = field.to_s
+              unless SEARCH_FIELD_NAME.match?(name)
+                raise ArgumentError, "Invalid metadata search field: #{name.inspect}"
+              end
+
+              name
+            end
+            return [] if validated_fields.empty?
+
+            conditions = validated_fields.map { "json_extract(data, '$.#{_1}') LIKE ?" }.join(' OR ')
+            params = validated_fields.map { "%#{query}%" }
             rows = @db.execute("SELECT id, data FROM units WHERE #{conditions}", params)
           else
             rows = @db.execute('SELECT id, data FROM units WHERE data LIKE ?', ["%#{query}%"])

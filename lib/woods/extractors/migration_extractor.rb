@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative '../source_file'
 require_relative 'shared_utility_methods'
 require_relative 'shared_dependency_scanner'
 
@@ -97,7 +98,9 @@ module Woods
       # @param file_path [String] Path to the migration file
       # @return [ExtractedUnit, nil] The extracted unit or nil if not a migration
       def extract_migration_file(file_path)
-        source = File.read(file_path)
+        source = SourceFile.read_contained(file_path, root: Rails.root)
+        return nil unless source
+
         class_name = extract_class_name(source)
 
         return nil unless class_name

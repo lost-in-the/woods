@@ -71,6 +71,7 @@ module Woods
         ratio = chars_per_token.to_f
         @chars_per_token = ratio.positive? ? ratio : DEFAULT_CHARS_PER_TOKEN
         @token_counter = token_counter
+        @mutex = Mutex.new
       end
 
       # @return [Float] the configured chars-per-token ratio
@@ -87,6 +88,17 @@ module Woods
       # @param budget [Integer, nil] Override token budget; falls back to @budget
       # @return [AssembledContext] Token-budgeted context with source attribution
       def assemble(candidates:, classification:, structural_context: nil, budget: nil)
+        @mutex.synchronize do
+          assemble_unlocked(
+            candidates: candidates,
+            classification: classification,
+            structural_context: structural_context,
+            budget: budget
+          )
+        end
+      end
+
+      def assemble_unlocked(candidates:, classification:, structural_context: nil, budget: nil)
         effective_budget = budget || @budget
         sections = []
         sources = []
@@ -119,7 +131,10 @@ module Woods
         end
 
         build_result(sections, sources, effective_budget)
+      ensure
+        @unit_cache = nil
       end
+      private :assemble_unlocked
 
       private
 
