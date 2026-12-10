@@ -621,7 +621,10 @@ module Woods
       def sanitize_line(value)
         return nil if value.nil?
 
-        value.to_s.gsub(/[\p{Cc}\p{Cf}\u0085\u2028\u2029]+/, ' ').strip
+        text = value.to_s
+        text = text.dup.force_encoding(Encoding::UTF_8) if text.encoding == Encoding::ASCII_8BIT
+        text = text.scrub('') unless text.valid_encoding?
+        text.gsub(/[\p{Cc}\p{Cf}\u0085\u2028\u2029]+/, ' ').strip
       end
       private :sanitize_line
 
