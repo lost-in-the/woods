@@ -515,7 +515,7 @@ module Woods
           existing = existing.dirname
         end
         base = existing.exist? ? existing.realpath.to_s : existing.to_s
-        suffix.empty? ? base : File.join(base, *suffix)
+        suffix.empty? ? base : File.expand_path(File.join(base, *suffix))
       end
 
       # The single write chokepoint: every AtomicFile.write in this class goes

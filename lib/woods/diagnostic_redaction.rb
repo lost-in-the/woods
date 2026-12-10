@@ -66,6 +66,12 @@ module Woods
       # a backslash escaping the next character (including newlines), as libpq
       # reads it
       [/\b((?:#{KEY_PATTERN})\s*=\s*)(?:#{QUOTED}|(?:\\[\s\S]|[^\s\\])+)/i, "\\1#{MARK}"],
+      # HTTP Authorization header values and common API key / JWT token shapes
+      [/\b((?:Bearer|Basic)\s+)[^\s'",;]+/i, "\\1#{MARK}"],
+      [/\b((?:api[-_]?key|access[-_]?token|auth[-_]?token|secret[-_]?key|token)\s*[=:]\s*)
+        (?:#{QUOTED}|[^\s'",;]+)/xi, "\\1#{MARK}"],
+      [/()(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|
+        eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/x, "\\1#{MARK}"],
       # PostgreSQL, MySQL and MariaDB: server at "h" (10.0.0.1), for user "u",
       # database 'd', 'u'@'h', host name "h", server on 'h', through socket 's'
       [/\b((?:#{QUOTING_PHRASES})\s+)(?:#{QUOTED})(@(?:#{QUOTED}))?/i, "\\1\"#{MARK}\""],

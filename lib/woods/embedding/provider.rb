@@ -633,7 +633,7 @@ module Woods
             begin
               response = http_client.request(request)
             rescue StandardError => retry_error
-              raise Woods::Error, "Ollama API error (retry failed): #{retry_error.message}"
+              raise Woods::Error, "Ollama API error (retry failed): #{redact_secret(retry_error.message)}", cause: nil
             end
             raise request_error(response) unless response.is_a?(Net::HTTPSuccess)
 
@@ -650,10 +650,14 @@ module Woods
         # @return [RequestError]
         def request_error(response)
           RequestError.new(
-            "Ollama API error: #{response.code} #{truncate_response_body(response.body)}",
+            "Ollama API error: #{response.code} #{redact_secret(truncate_response_body(response.body))}",
             http_status: response.code.to_i,
             retry_after: response['Retry-After']
           )
+        end
+
+        def redact_secret(text)
+          defined?(Woods::DiagnosticRedaction) ? Woods::DiagnosticRedaction.redact(text.to_s) : text.to_s
         end
 
         # Return a reusable, started HTTP client for the Ollama API.

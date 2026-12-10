@@ -162,12 +162,15 @@ module Woods
         #   a private network.
         # @param connection_wait_timeout [Numeric, nil] seconds a caller waits
         #   for another caller's request on the shared connection (default 30)
+        COLLECTION_NAME_PATTERN = /\A[a-zA-Z0-9_-]{1,255}\z/
+        private_constant :COLLECTION_NAME_PATTERN
+
         def initialize(url:, collection:, api_key: nil, dimensions: nil, distance: 'Cosine', allow_private_hosts: false, # rubocop:disable Metrics/ParameterLists
                        connection_wait_timeout: nil)
           @connection_wait_timeout = validated_connection_wait_timeout(connection_wait_timeout)
           @uri = self.class.validate_url!(url, allow_private_hosts: allow_private_hosts)
           @url = url
-          @collection = collection
+          @collection = validate_collection!(collection)
           @api_key = api_key
           @dimensions = dimensions
           @distance = normalize_distance(distance)
@@ -258,8 +261,6 @@ module Woods
           return ip unless ip.to_string.start_with?('0000:0000:0000:0000:0000:ffff:')
 
           mapped_ipv4 = ip.to_i & 0xffff_ffff
-          return ip unless mapped_ipv4.positive?
-
           IPAddr.new(mapped_ipv4, Socket::AF_INET)
         end
 
@@ -657,12 +658,28 @@ module Woods
 
         def response_error(response)
           status = response.code.to_i
+          body = redact_secret(truncate_response_body(response.body))
           RequestError.new(
-            "Qdrant API error: #{status} #{truncate_response_body(response.body)}",
+            "Qdrant API error: #{status} #{body}",
             http_status: status,
             retry_after: response['Retry-After'],
             retryable: status == 408 || status == 429 || status >= 500
           )
+        end
+
+        def validate_collection!(collection)
+          name = collection.to_s
+          unless name.match?(COLLECTION_NAME_PATTERN)
+            raise ArgumentError, 'Qdrant collection name must match /\\A[a-zA-Z0-9_-]{1,255}\\z/'
+          end
+
+          name
+        end
+
+        def redact_secret(text)
+          scrubbed = text.to_s
+          scrubbed = scrubbed.gsub(@api_key, '[REDACTED]') if @api_key && !@api_key.empty?
+          defined?(Woods::DiagnosticRedaction) ? Woods::DiagnosticRedaction.redact(scrubbed) : scrubbed
         end
 
         def transport_error(error, ambiguous:)

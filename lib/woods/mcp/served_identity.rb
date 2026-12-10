@@ -621,7 +621,7 @@ module Woods
       def sanitize_line(value)
         return nil if value.nil?
 
-        value.to_s.tr("\r\n\t", ' ')
+        value.to_s.gsub(/[\x00-\x1f\x7f]+/, ' ').strip
       end
       private :sanitize_line
 
@@ -633,7 +633,7 @@ module Woods
         list << unknown_checkout_warning if client_matches.nil?
         list << branch_warning if branch_matches == false
         list << compatibility.message if compatibility.mismatch?
-        list
+        list.map { |entry| sanitize_line(entry) }
       end
 
       # @return [String] why `woods-mcp-start` refuses

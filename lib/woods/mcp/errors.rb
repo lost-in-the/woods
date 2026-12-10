@@ -117,12 +117,14 @@ module Woods
       # message is derived. The positional form exists for callers that
       # already have a formatted message.
       def initialize(message = nil, url: nil, reason: nil, details: {})
-        @url = url || details[:url] || details['url']
-        @reason = reason || details[:reason] || details['reason']
-        @details = details.dup
+        raw_url = url || details[:url] || details['url']
+        raw_reason = reason || details[:reason] || details['reason']
+        @url = raw_url && DiagnosticRedaction.redact(raw_url.to_s)
+        @reason = raw_reason && DiagnosticRedaction.redact(raw_reason.to_s)
+        @details = DiagnosticRedaction.redact_details(details)
         @details[:url] = @url if @url && !@details.key?(:url) && !@details.key?('url')
         @details[:reason] = @reason if @reason && !@details.key?(:reason) && !@details.key?('reason')
-        super(message || default_message)
+        super(message ? DiagnosticRedaction.redact(message.to_s) : default_message)
       end
 
       private

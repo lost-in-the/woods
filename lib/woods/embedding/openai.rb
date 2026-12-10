@@ -238,7 +238,7 @@ module Woods
             begin
               response = http_client.request(request)
             rescue StandardError => retry_error
-              raise RequestError, "OpenAI API error (retry failed): #{retry_error.message}"
+              raise RequestError, "OpenAI API error (retry failed): #{redact_secret(retry_error.message)}", cause: nil
             end
             raise request_error(response) unless response.is_a?(Net::HTTPSuccess)
 
@@ -265,10 +265,16 @@ module Woods
         # @return [RequestError]
         def request_error(response)
           RequestError.new(
-            "OpenAI API error: #{response.code} #{truncate_response_body(response.body)}",
+            "OpenAI API error: #{response.code} #{redact_secret(truncate_response_body(response.body))}",
             http_status: response.code.to_i,
             retry_after: response['Retry-After']
           )
+        end
+
+        def redact_secret(text)
+          scrubbed = text.to_s
+          scrubbed = scrubbed.gsub(@api_key, '[REDACTED]') if @api_key && !@api_key.empty?
+          defined?(Woods::DiagnosticRedaction) ? Woods::DiagnosticRedaction.redact(scrubbed) : scrubbed
         end
 
         # Return a reusable, started HTTP client for the OpenAI API.

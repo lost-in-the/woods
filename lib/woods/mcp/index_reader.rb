@@ -770,7 +770,12 @@ module Woods
       # dispatch thread indefinitely. Ruby 3.2+ can enforce a per-match limit
       # at the engine level (Regexp.new(timeout:)); on older Rubies the
       # pattern compiles without one and this constant is unused.
-      SEARCH_PATTERN_TIMEOUT = 1.0
+      SEARCH_PATTERN_TIMEOUT = 0.1
+      # Maximum pattern length compiled as a raw regex on Ruby < 3.2 (which
+      # lacks Regexp.new(timeout:)). Longer or backtracking-prone patterns fall
+      # back to an escaped literal match.
+      LEGACY_REGEX_MAX_LENGTH = 256
+      LEGACY_UNSAFE_REGEX = /\\(?:[1-9]|k<)|\([^)]*[+*?}][^)]*\)\s*[+*?{]/
 
       # Search units by case-insensitive pattern.
       #
@@ -880,31 +885,40 @@ module Woods
                           entries
                         end
               total_units += entries.size
-              if entries.size > 1
-                matching_count = entries.count do |entry|
-                  identifier_passes_filters?(entry['identifier'], pattern, prefix, suffix)
-                end
-                if matching_count > entries.size / 2.0
-                  notes << "broad pattern matched #{matching_count}/#{entries.size} entries in #{dir}"
-                end
-              end
+              matching_count = 0
+              search_identifier = fields.include?('identifier')
+              phase1_limit = budget[:seconds] || DEFAULT_SEARCH_MAX_SCAN_SECONDS
 
               entries.each do |entry|
+                if Process.clock_gettime(Process::CLOCK_MONOTONIC) - started >= phase1_limit
+                  limit_hit = 'seconds'
+                  add_ranked_identifier_matches(identifier_matches, results, exact_total: false)
+                  results.stop('scan_budget')
+                  throw :search_done
+                end
+
                 id = entry['identifier']
                 next unless identifier_passes_prefix_suffix?(id, prefix, suffix)
 
-                if fields.include?('identifier')
+                if search_identifier
                   matched = parsed_query.match_entry(id, entry['file_path'], pattern: pattern,
                                                                              in_degree: in_degrees.fetch(id, 0))
                   if matched
+                    matching_count += 1 if matched[1] == 'identifier'
                     identifier_matches << [matched[0], dir, entry, matched[1]]
                     next
                   end
+                elsif entries.size > 1 && pattern.match?(id)
+                  matching_count += 1
                 end
                 next unless deep_fields
 
                 (phase2_queues[dir] ||= []) << [entry, dir]
                 phase2_candidates += 1
+              end
+
+              if entries.size > 1 && matching_count > entries.size / 2.0
+                notes << "broad pattern matched #{matching_count}/#{entries.size} entries in #{dir}"
               end
             end
 
@@ -1712,9 +1726,17 @@ module Woods
       # @param query [String] Raw regex pattern
       # @return [Regexp] Compiled case-insensitive pattern
       def compile_search_pattern(query)
-        compile_case_insensitive_pattern(query)
+        source = unsafe_legacy_regex?(query) ? Regexp.escape(query) : query
+        compile_case_insensitive_pattern(source)
       rescue RegexpError
         compile_case_insensitive_pattern(Regexp.escape(query))
+      end
+
+      def unsafe_legacy_regex?(query)
+        return false if Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.2')
+
+        str = query.to_s
+        str.bytesize > LEGACY_REGEX_MAX_LENGTH || str.match?(LEGACY_UNSAFE_REGEX)
       end
 
       # @param pattern [String] Regex source (already escaped when falling back)

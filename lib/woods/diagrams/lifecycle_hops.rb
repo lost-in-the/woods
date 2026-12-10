@@ -124,7 +124,7 @@ module Woods
 
       # Mermaid ends a message at a newline and reads `#…;` as an entity.
       def sanitize(text)
-        text.to_s.gsub(/[;#\r\n]/, ' ').squeeze(' ').strip
+        text.to_s.gsub(/[\x00-\x1f\x7f;#`]/, ' ').squeeze(' ').strip
       end
     end
   end

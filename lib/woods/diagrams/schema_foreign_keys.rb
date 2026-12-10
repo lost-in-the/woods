@@ -30,12 +30,13 @@ module Woods
       def line(key)
         near = key['from_table'].to_s
         far = key['to_table'].to_s
-        ["  #{entity(near)} }o--|| #{entity(far)} : \"#{key['column']}\"", [near, far]]
+        ["  #{entity(near)} }o--|| #{entity(far)} : #{entity(key['column'])}", [near, far]]
       end
 
       # A double quote cannot be escaped inside an entity name, so it reads as a single one.
       def entity(name)
-        "\"#{name.tr('"', "'")}\""
+        cleaned = name.to_s.gsub(/[\x00-\x1f\x7f`]/, ' ').tr('"', "'").squeeze(' ').strip
+        "\"#{cleaned}\""
       end
 
       # [source table unit, key] for each published key pointing at the table, by source then column.
