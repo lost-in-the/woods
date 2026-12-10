@@ -84,8 +84,8 @@ module Woods
         "#{node_id(identifier, type)}[#{sanitize_mermaid_text("#{identifier} (#{type})").to_json}]"
       end
 
-      def sanitize_mermaid_text(text) = text.to_s.gsub(/[\x00-\x1f\x7f`]/, ' ').squeeze(' ').strip
-      def sanitize_edge_label(label) = label.to_s.gsub(/[\x00-\x1f\x7f|`"]/, ' ').squeeze(' ').strip
+      def sanitize_mermaid_text(text) = text.to_s.gsub(/[\x00-\x1f\x7f`"]/, ' ').gsub('%%{', '%{').squeeze(' ').strip
+      def sanitize_edge_label(label) = label.to_s.gsub(/[\x00-\x1f\x7f|`"]/, ' ').gsub('%%{', '%{').squeeze(' ').strip
 
       def collect
         seen = {}

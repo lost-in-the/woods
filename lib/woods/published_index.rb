@@ -63,7 +63,7 @@ module Woods
   #     after.close
   #   end
   #
-  class PublishedIndex
+  class PublishedIndex # rubocop:disable Metrics/ClassLength
     extend Forwardable
     include OptionalArtifacts
 
@@ -253,14 +253,16 @@ module Woods
     #
     # @return [String] SHA-256 hex
     def external_dependency_checksum
-      Digest::SHA256.file(@payload_dir.join('manifest.json').to_s).hexdigest
+      Digest::SHA256.hexdigest(IndexFile.read(@payload_dir, 'manifest.json'))
     end
 
     private
 
     # @return [void]
     def initialize_flat_index
-      raise ArgumentError, "No manifest.json found in: #{@index_dir}" unless @index_dir.join('manifest.json').file?
+      unless IndexFile.regular_file?(@index_dir, 'manifest.json')
+        raise ArgumentError, "No manifest.json found in: #{@index_dir}"
+      end
 
       @generation_number = 0
       @payload_dir = @index_dir
@@ -270,9 +272,11 @@ module Woods
     # @return [void]
     # @raise [ArgumentError] when +number+ is not a published generation
     def initialize_generation(number)
-      dir = Woods::PayloadStore.new(@index_dir).path_for(number)
-      unless self.class.available_generations(@index_dir).include?(number)
-        raise ArgumentError, "Generation #{number} is not published under #{@index_dir} (expected #{dir.basename})"
+      dir = IndexFile.contained_directory(@index_dir, Woods::PayloadStore.name_for(number))
+      unless dir && self.class.available_generations(@index_dir).include?(number)
+        raise ArgumentError,
+              "Generation #{number} is not published under #{@index_dir} " \
+              "(expected #{Woods::PayloadStore.name_for(number).split('/').last})"
       end
 
       @generation_number = number

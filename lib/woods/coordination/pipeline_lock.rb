@@ -570,12 +570,12 @@ module Woods
       end
 
       def gone_holder_verdict(path, pid, host, gone)
-        record = JSON.parse(File.read(path))
+        record = JSON.parse(IndexFile.read_file(path))
         return :other_holder unless record.is_a?(Hash) && record['pid'] == pid && record['host'] == host
         return :alive unless Liveness.gone?(holder_liveness(record)) && gone.call
 
         :cleared
-      rescue JSON::ParserError, EncodingError, SystemCallError
+      rescue JSON::ParserError, EncodingError, SystemCallError, IndexFile::Refused
         :other_holder
       end
 

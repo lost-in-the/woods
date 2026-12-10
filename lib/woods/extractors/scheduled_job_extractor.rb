@@ -11,6 +11,7 @@ require_relative 'sidekiq_scheduler_registrations'
 require_relative 'cron_humanizer'
 require_relative 'config_source_guard'
 
+require 'erb'
 require 'yaml'
 require 'set'
 begin
@@ -188,7 +189,7 @@ module Woods
       # @return [Array<ExtractedUnit>]
       def extract_yaml_schedule(file_path, format)
         source = SourceFile.read_contained(file_path, root: Rails.root, max_bytes: SafeYaml::MAX_BYTES)
-        yaml_text = format == :solid_queue ? SafeYaml.neutralize_erb(source) : source
+        yaml_text = format == :solid_queue ? render_recurring_erb(file_path, source) : source
         data = SafeYaml.load(yaml_text, permitted_classes: [Symbol], aliases: true)
 
         return [] unless data.is_a?(Hash) && data.any?
@@ -201,6 +202,12 @@ module Woods
 
           build_yaml_unit(task_name, config, file_path, source, format)
         end
+      end
+
+      def render_recurring_erb(file_path, source)
+        erb = ERB.new(source)
+        erb.filename = file_path
+        erb.result
       end
 
       # Detect and unwrap environment-nested YAML.

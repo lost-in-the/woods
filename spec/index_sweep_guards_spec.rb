@@ -6,7 +6,6 @@ require 'json'
 require 'securerandom'
 require 'tmpdir'
 require 'woods'
-require 'woods/console/audit_logger'
 require 'woods/coordination/pipeline_lock'
 require 'woods/feedback/store'
 require 'woods/atomic_file'
@@ -81,27 +80,21 @@ RSpec.describe 'Index sweep: no bare read, append or lock open follows a link' d
         expect { store.record_rating(query: 'q', score: 3) }.to raise_error(Woods::IndexFile::Refused)
         expect { store.all_entries }.to raise_error(Woods::IndexFile::Refused)
       end
-      audit = link_outside(File.join(@index, 'audit.jsonl'), "#{marker}\n")
-      expect_untouched(audit) do
-        logger = Woods::Console::AuditLogger.new(path: File.join(@index, 'audit.jsonl'), index_dir: @index)
-        expect { logger.log(tool: 't', params: {}, confirmed: false, result_summary: 'ok') }
-          .to raise_error(Woods::IndexFile::Refused)
-      end
     end
 
-    it 'appends a plain feedback and audit log below the index, and one in a real directory below it' do
+    it 'appends a plain feedback log below the index, and one in a real directory below it' do
       Woods::Feedback::Store.new(path: File.join(@index, 'feedback.jsonl'), index_dir: @index)
                             .record_rating(query: 'q', score: 3)
-      logger = Woods::Console::AuditLogger.new(path: File.join(@index, 'logs', 'audit.jsonl'), index_dir: @index)
-      logger.log(tool: 't', params: {}, confirmed: false, result_summary: 'ok')
+      Woods::Feedback::Store.new(path: File.join(@index, 'logs', 'feedback.jsonl'), index_dir: @index)
+                            .record_rating(query: 'q', score: 4)
       expect(File.read(File.join(@index, 'feedback.jsonl'))).to include('"score":3')
-      expect(logger.entries.size).to eq(1)
+      expect(File.read(File.join(@index, 'logs', 'feedback.jsonl'))).to include('"score":4')
     end
 
     it 'refuses a log below a directory link out of the index, creating nothing through it' do
       File.symlink(@outside, File.join(@index, 'logs'))
-      logger = Woods::Console::AuditLogger.new(path: File.join(@index, 'logs', 'audit.jsonl'), index_dir: @index)
-      expect { logger.log(tool: 't', params: {}, confirmed: false, result_summary: 'ok') }
+      store = Woods::Feedback::Store.new(path: File.join(@index, 'logs', 'feedback.jsonl'), index_dir: @index)
+      expect { store.record_rating(query: 'q', score: 3) }
         .to raise_error(Woods::IndexFile::Refused, 'symlink below the index root: logs') { |e| expect(e.cause).to be_nil }
       expect(Dir.children(@outside)).to eq([])
     end
@@ -117,8 +110,6 @@ RSpec.describe 'Index sweep: no bare read, append or lock open follows a link' d
       store.record_rating(query: 'q', score: 4)
       expect(store.ratings.size).to eq(1)
       expect(File.read(target)).to include('"score":4')
-      logger = Woods::Console::AuditLogger.new(path: '/dev/null', index_dir: @index)
-      expect { logger.log(tool: 't', params: {}, confirmed: false, result_summary: 'ok') }.not_to raise_error
       Woods::Feedback::Store.new(path: '/dev/null', index_dir: @index).record_rating(query: 'q', score: 1)
     end
 
@@ -413,12 +404,6 @@ RSpec.describe 'Index sweep: no bare read, append or lock open follows a link' d
             expect(e.cause).to be_nil
           }
         expect(store.all_entries).to eq([])
-      end
-      audit = hard_link_outside(File.join(@index, 'audit.jsonl'), "#{marker}\n")
-      expect_untouched(audit) do
-        logger = Woods::Console::AuditLogger.new(path: File.join(@index, 'audit.jsonl'), index_dir: @index)
-        expect { logger.log(tool: 't', params: {}, confirmed: false, result_summary: 'ok') }
-          .to raise_error(Woods::IndexFile::Refused, /hard-linked file in the index/)
       end
     end
 

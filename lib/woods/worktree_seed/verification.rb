@@ -26,7 +26,7 @@ module Woods
     # from is still on that commit, has no uncommitted changes, and still matches
     # the source the index recorded. Anything less and the git diff taken later
     # would not describe the difference between the index and the worktree.
-    class Verification
+    class Verification # rubocop:disable Metrics/ClassLength
       # Freshness reasons that report a gap in what the capture covers, not a
       # change in the source it did cover. An extraction that did not start from
       # a fresh-launch handoff cannot vouch for the Ruby boot boundary, and a

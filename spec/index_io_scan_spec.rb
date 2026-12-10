@@ -40,13 +40,15 @@ RSpec.describe 'Bare file I/O in lib/ and exe/' do
 
   # file => [count of bare calls, why none of them reads or writes an index path unguarded]
   allowed = {
+    'lib/generators/woods/install_generator.rb' => [1, :outside],
+    'lib/generators/woods/mcp_configuration.rb' => [2, :outside],
     'lib/tasks/release.rake' => [2, :repo],
     'lib/tasks/woods.rake' => [7, :repo],
     'lib/woods/agent_configuration/applier.rb' => [1, :outside],
     'lib/woods/agent_configuration/cli.rb' => [1, :outside],
     'lib/woods/agent_configuration/document.rb' => [1, :outside],
-    'lib/woods/atomic_file.rb' => [5, :atomic],
-    'lib/woods/console/audit_logger.rb' => [1, :host],
+    'lib/woods/agent_configuration/entry_form.rb' => [1, :nofollow],
+    'lib/woods/atomic_file.rb' => [7, :atomic],
     'lib/woods/coordination/liveness.rb' => [1, :proc],
     'lib/woods/coordination/pipeline_lock.rb' => [1, :excl],
     'lib/woods/evaluation/ablation_report_writer.rb' => [1, :operator],
@@ -55,9 +57,9 @@ RSpec.describe 'Bare file I/O in lib/ and exe/' do
     'lib/woods/evaluation/baseline.rb' => [1, :operator],
     'lib/woods/evaluation/query_set.rb' => [2, :operator],
     'lib/woods/evaluation/report_generator.rb' => [1, :operator],
+    'lib/woods/extraction/git_capture.rb' => [1, :checkout],
     'lib/woods/extractor.rb' => [1, :sqlite],
     'lib/woods/extractors/config_file_extractor.rb' => [1, :source],
-    'lib/woods/extractors/external_consumer_declarations.rb' => [1, :source],
     'lib/woods/extractors/lib_extractor.rb' => [1, :source],
     'lib/woods/extractors/test_support_catalog.rb' => [1, :source],
     'lib/woods/feedback/store.rb' => [1, :host],
@@ -71,6 +73,7 @@ RSpec.describe 'Bare file I/O in lib/ and exe/' do
     'lib/woods/index_file/host_paths.rb' => [1, :host],
     'lib/woods/mcp/bootstrapper.rb' => [1, :sqlite],
     'lib/woods/mcp/index_reader.rb' => [2, :units],
+    'lib/woods/mcp/index_wait.rb' => [1, :nofollow],
     'lib/woods/mcp/served_identity.rb' => [2, :checkout],
     'lib/woods/mcp/tasks/store.rb' => [3, :proc],
     'lib/woods/obsidian/destination_plan.rb' => [1, :vault],
@@ -82,7 +85,7 @@ RSpec.describe 'Bare file I/O in lib/ and exe/' do
     'lib/woods/render_scope.rb' => [1, :source],
     'lib/woods/ruby_analyzer.rb' => [1, :source],
     'lib/woods/session_tracer/file_store.rb' => [1, :fsync],
-    'lib/woods/source_file.rb' => [1, :source],
+    'lib/woods/source_file.rb' => [2, :source],
     'lib/woods/source_inputs/handoff.rb' => [1, :nofollow],
     'lib/woods/source_inputs/private_key.rb' => [2, :nofollow],
     'lib/woods/source_inputs/scanner.rb' => [1, :source],
@@ -93,9 +96,11 @@ RSpec.describe 'Bare file I/O in lib/ and exe/' do
     'lib/woods/source_size.rb' => [1, :source],
     'lib/woods/storage/metadata_store.rb' => [1, :sqlite],
     'lib/woods/update_check.rb' => [1, :user_cache],
+    'lib/woods/watch/boot_snapshot.rb' => [1, :source],
     'lib/woods/watch/catch_up.rb' => [1, :nofollow],
     'lib/woods/watch/claim_lease.rb' => [2, :nofollow],
     'lib/woods/watch/daemon.rb' => [1, :excl],
+    'lib/woods/watch/supervisor.rb' => [1, :nofollow],
     'lib/woods/worktree_seed.rb' => [1, :excl]
   }.freeze
 

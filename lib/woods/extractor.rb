@@ -3568,12 +3568,12 @@ module Woods
     def published_namespace_files
       return nil unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
 
-      graph_path = payload_dir.join('dependency_graph.json')
-      return nil unless graph_path.file?
+      text = IndexFile.read_if_present(payload_dir, 'dependency_graph.json')
+      return nil unless text
 
-      published = JSON.parse(AtomicFile.read(graph_path))
-      published.is_a?(Hash) && published['namespace_files'].is_a?(Hash) ? published['namespace_files'] : {}
-    rescue JSON::ParserError, IOError, SystemCallError
+      published = IndexFile.parse_json(text, 'dependency_graph.json', expect: Hash)
+      published['namespace_files'].is_a?(Hash) ? published['namespace_files'] : {}
+    rescue JSON::ParserError, IOError, SystemCallError, IndexFile::Refused
       nil
     end
 

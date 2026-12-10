@@ -74,7 +74,9 @@ module Woods
         manifest = IndexFile.parse_json(IndexFile.read_file(manifest_path), 'manifest.json', expect: Hash)
         writer = manifest.fetch('woods_version', nil)
         supported = writer.nil? || Gem::Version.new(writer).segments.first >= MINIMUM_WRITER_MAJOR
-        return WriterCheck.new(problem: "an index written by a Woods major version below #{MINIMUM_WRITER_MAJOR}") unless supported
+        unless supported
+          return WriterCheck.new(problem: "an index written by a Woods major version below #{MINIMUM_WRITER_MAJOR}")
+        end
 
         # Units an incremental run does not touch keep the schema the baseline
         # could not read; only a full extraction rereads every model.

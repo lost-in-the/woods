@@ -775,7 +775,7 @@ module Woods
       # lacks Regexp.new(timeout:)). Longer or backtracking-prone patterns fall
       # back to an escaped literal match.
       LEGACY_REGEX_MAX_LENGTH = 256
-      LEGACY_UNSAFE_REGEX = /\\(?:[1-9]|k<)|\([^)]*[+*?}][^)]*\)\s*[+*?{]/
+      LEGACY_UNSAFE_REGEX = /[+*?{]|\\[1-9]|\\k</
 
       # Search units by case-insensitive pattern.
       #
@@ -853,7 +853,9 @@ module Woods
 
         # When only prefix/suffix are provided, the regex acts as a match-all
         # wildcard so the existing phase-1/phase-2 pipeline still works.
-        pattern = compile_search_pattern(query.to_s.empty? ? '.*' : query)
+        raw_query = query.to_s.empty? ? '.*' : query
+        legacy_literal_fallback = raw_query != '.*' && unsafe_legacy_regex?(raw_query)
+        pattern = compile_search_pattern(raw_query)
         budget = search_scan_budget(max_scan)
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         parsed_query = SearchQuery.new(query, prefix: prefix)
@@ -862,12 +864,17 @@ module Woods
 
         results = SearchResults.new(limit: limit, offset: offset)
         notes = []
+        if legacy_literal_fallback
+          notes << 'pattern fell back to literal match on Ruby < 3.2 ' \
+                   '(quantifiers/backreferences disabled without Regexp timeout)'
+        end
         phase2_scanned = 0
         phase2_bytes = 0
         phase2_candidates = 0
         total_units = 0
         limit_hit = nil
         identifier_matches = []
+        phase1_checked = 0
 
         begin
           dirs = types ? types.map { |type| UNIT_TYPE_TO_DIR.fetch(type) }.uniq : TYPE_DIRS
@@ -890,7 +897,9 @@ module Woods
               phase1_limit = budget[:seconds] || DEFAULT_SEARCH_MAX_SCAN_SECONDS
 
               entries.each do |entry|
-                if Process.clock_gettime(Process::CLOCK_MONOTONIC) - started >= phase1_limit
+                phase1_checked += 1
+                if phase1_checked.nobits?(0xff) &&
+                   Process.clock_gettime(Process::CLOCK_MONOTONIC) - started >= phase1_limit
                   limit_hit = 'seconds'
                   add_ranked_identifier_matches(identifier_matches, results, exact_total: false)
                   results.stop('scan_budget')
@@ -1736,6 +1745,8 @@ module Woods
         return false if Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.2')
 
         str = query.to_s
+        return false if str == '.*'
+
         str.bytesize > LEGACY_REGEX_MAX_LENGTH || str.match?(LEGACY_UNSAFE_REGEX)
       end
 

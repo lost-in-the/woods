@@ -41,11 +41,17 @@ RSpec.describe 'Wave 2 security hardening (network, MCP, hooks, diagrams)' do
       end.to raise_error(ArgumentError, %r{private/loopback|unspecified}i)
     end
 
-    it 'rejects path traversal and query/fragment characters in collection names' do
+    it 'rejects path traversal and query/fragment characters while allowing valid Qdrant collection names' do
       %w[../cluster foo/bar foo?wait=false foo#frag].each do |bad|
         expect do
           described_class.new(url: 'http://127.0.0.1:6333', collection: bad, allow_private_hosts: true)
-        end.to raise_error(ArgumentError, /Qdrant collection name/i)
+        end.to raise_error(Woods::ConfigurationError, /Qdrant collection name/i)
+      end
+
+      %w[myapp.production app@prod woods_test].each do |valid|
+        expect do
+          described_class.new(url: 'http://127.0.0.1:6333', collection: valid, allow_private_hosts: true)
+        end.not_to raise_error
       end
     end
 

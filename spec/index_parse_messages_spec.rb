@@ -170,6 +170,7 @@ RSpec.describe 'Parse failures of index files name no file bytes' do
       'lib/woods/storage/metadata_store.rb#store' => 'JSON Woods generated from the metadata a line above',
       'lib/woods/storage/pgvector.rb#row_to_result' => 'a column on the PostgreSQL server, not a file in the index',
       'lib/woods/mcp/server.rb#define_lookup_tool' => 'a lookup page Woods has just rendered',
+      'lib/generators/woods/mcp_configuration.rb#merged' => 'an agent configuration file outside the index',
       'lib/tasks/woods.rake#task self_impact' => 'the options the WOODS_SELF_IMPACT_OPTIONS variable carries'
     }
 
@@ -254,12 +255,17 @@ RSpec.describe 'Parse failures of index files name no file bytes' do
     not_index_side = 'not an index-side file: '
     checks_shape_first = 'checks the shape before any method call: '
     raw_parses = {
+      'lib/generators/woods/mcp_configuration.rb#skip_reason' => "#{not_index_side}an agent configuration file",
+      'lib/generators/woods/mcp_configuration.rb#merged' => "#{not_index_side}an agent configuration file",
       'lib/tasks/woods.rake#task self_impact' => "#{not_index_side}the WOODS_SELF_IMPACT_OPTIONS variable",
+      'lib/tasks/woods.rake#task watch' => "#{checks_shape_first}is_a?(Hash)",
       'lib/woods/agent_configuration/document.rb#json' => "#{not_index_side}an agent configuration file",
+      'lib/woods/agent_configuration/entry_form.rb#recorded_form' => "#{not_index_side}a setup receipt",
       'lib/woods/agent_configuration/preflight.rb#call' => "#{not_index_side}the output of a command it runs",
       'lib/woods/cache/redis_cache_store.rb#read' => "#{not_index_side}a Redis cache value",
       'lib/woods/cache/solid_cache_store.rb#read' => "#{not_index_side}a Solid Cache value",
       'lib/woods/coordination/pipeline_lock.rb#holder' => "#{checks_shape_first}is_a?(Hash)",
+      'lib/woods/coordination/pipeline_lock.rb#gone_holder_verdict' => "#{checks_shape_first}is_a?(Hash)",
       'lib/woods/coordination/pipeline_lock.rb#abandoned?' => "#{checks_shape_first}is_a?(Hash)",
       'lib/woods/embedding/indexer.rb#load_checkpoint' => "#{checks_shape_first}checkpoint_hashes",
       'lib/woods/embedding/openai.rb#post_request' => "#{not_index_side}an HTTP response body",
@@ -279,6 +285,7 @@ RSpec.describe 'Parse failures of index files name no file bytes' do
       'lib/woods/impact/store.rb#serialize' => "#{not_index_side}a report Woods is about to save",
       'lib/woods/impact/task.rb#parse' => "#{not_index_side}an environment variable",
       'lib/woods/index_file/files.rb#parse_json_text' => 'the helper itself',
+      'lib/woods/mcp/index_wait.rb#bootstrap' => "#{checks_shape_first}is_a?(Hash)",
       'lib/woods/mcp/served_identity.rb#read_manifest' => "#{checks_shape_first}is_a?(Hash)",
       'lib/woods/mcp/server.rb#text_response' => "#{not_index_side}a tool's own JSON answer",
       'lib/woods/mcp/server.rb#define_lookup_tool' => "#{not_index_side}a lookup page Woods has just rendered",
@@ -320,6 +327,7 @@ RSpec.describe 'Parse failures of index files name no file bytes' do
       'lib/woods/update_check.rb#read_cache' => "#{not_index_side}a cache in the user's home directory",
       'lib/woods/update_check.rb#fetch_latest_version' => "#{not_index_side}an HTTP response body",
       'lib/woods/watch/claim_lease.rb#owner' => "#{checks_shape_first}is_a?(Hash)",
+      'lib/woods/watch/claim_lease.rb#retire_stopped' => "#{checks_shape_first}is_a?(Hash)",
       'lib/woods/watch/claim_lease.rb#validate_claim' => "#{checks_shape_first}valid_record?",
       'lib/woods/watch/daemon.rb#restore_pending' => "#{checks_shape_first}is_a?(Array)",
       'lib/woods/watch/daemon.rb#own_claim?' => "#{checks_shape_first}is_a?(Hash)",
@@ -677,7 +685,10 @@ RSpec.describe 'Parse failures of index files name no file bytes' do
       'lib/woods/mcp/server.rb' => ['error.message}. Run woods:validate', 'a Generation::InvalidMarker'],
       'lib/woods/mcp/worktree_routing.rb' => ['text: error.message', 'a routing refusal Woods composes'],
       'lib/woods/rake_helpers.rb' => ['failure}', 'the git command failure woods_changed_paths_for_range returns'],
-      'lib/woods/watch/daemon.rb' => ['@reload_error}', 'kept as IndexFile.failure_summary']
+      'lib/woods/watch/daemon.rb' => [
+        %w[@reload_error} @marker_error}],
+        'kept as IndexFile.failure_summary or InvalidMarker'
+      ]
     }
 
     # A kept error read as text: its message, its full message or the error
@@ -702,7 +713,8 @@ RSpec.describe 'Parse failures of index files name no file bytes' do
         index_modules.flat_map do |path|
           stored_error_reads(path).reject do |site|
             own = own_messages[path]
-            own && File.readlines(path)[site.split(':').last.to_i - 1].include?(own.first)
+            line = File.readlines(path)[site.split(':').last.to_i - 1]
+            own && Array(own.first).any? { |marker| line.include?(marker) }
           end
         end
       end

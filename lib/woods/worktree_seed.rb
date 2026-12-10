@@ -108,17 +108,7 @@ module Woods
       baseline = Verification.new(source: @source, root: @root).call
       @staging_pid = Process.pid
       staging = @output.join(".seed-#{@staging_pid}")
-      begin
-        build_staging(staging, payload_root)
-        changed = Changes.new(root: @root, index: staging).since(baseline.fetch('git_sha'))
-        run_incremental(staging, changed)
-        return left_to_parent if forked_from_seed?
-
-        promote(staging)
-        Result.new(mode: :seeded, changed: changed)
-      ensure
-        FileUtils.rm_rf(staging) unless forked_from_seed?
-      end
+      stage_and_promote(staging, payload_root, baseline)
     rescue Errno::EXDEV
       return left_to_parent if forked_from_seed?
 
@@ -131,6 +121,19 @@ module Woods
     rescue Unverifiable, Woods::ExtractionError, IOError, JSON::ParserError => e
       forked_from_seed? ? left_to_parent : IndexFile.failure_detail(e)
     end
+
+    def stage_and_promote(staging, payload_root, baseline)
+      build_staging(staging, payload_root)
+      changed = Changes.new(root: @root, index: staging).since(baseline.fetch('git_sha'))
+      run_incremental(staging, changed)
+      return left_to_parent if forked_from_seed?
+
+      promote(staging)
+      Result.new(mode: :seeded, changed: changed)
+    ensure
+      FileUtils.rm_rf(staging) unless forked_from_seed?
+    end
+    private :stage_and_promote
 
     # Whether this process is a fork of the one building the seed. The
     # incremental run executes application code in process, and a child forked

@@ -15,12 +15,14 @@ RSpec.describe Woods::WorktreeSeed, 'in a child forked during the incremental ru
                if: Process.respond_to?(:fork) do
   let(:base) { Dir.mktmpdir('woods-seed-fork') }
   let(:output) { Pathname.new(File.join(base, 'worktree', 'tmp', 'woods')) }
-  let(:staging) { Pathname.new("#{output}.seed-#{Process.pid}") }
+  let(:staging) { output.join(".seed-#{Process.pid}") }
   let(:child_full_run) { File.join(base, 'child-ran-a-full-extraction') }
 
   after { FileUtils.rm_rf(base) }
 
   before do
+    allow(Woods::WorktreeSeed::Verification).to receive(:refuse_unsafe_payload!)
+      .and_return(Pathname.new(File.join(base, 'source')))
     allow(Woods::WorktreeSeed::Verification).to receive(:new)
       .and_return(instance_double(Woods::WorktreeSeed::Verification, call: { 'git_sha' => 'abc123' }))
     allow(Woods::WorktreeSeed::Changes).to receive(:new)

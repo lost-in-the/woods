@@ -1,8 +1,18 @@
-- Hardened subprocess, extraction, MCP, hook, and dependency boundaries across Woods:
-  - `GitCommand` and all git subprocess call sites now pass `-c core.fsmonitor=false`, `-c core.pager=cat`, `-c diff.external=`, `-c protocol.ext.allow=never`, and `-c core.sshCommand=false`, reject leading-`-` refs, and pass `--no-ext-diff` on diff invocations; `GitIgnoreInputs` uses bounded non-blocking regular-file reads; `AtomicFile` uses `--` and `O_NOFOLLOW | O_NONBLOCK`.
-  - Eliminated ERB evaluation during `ScheduledJobExtractor` parsing of `config/recurring.yml` and added bounded `SafeYaml` parsing and `SourceFile.read_contained` containment checks across `ScheduledJobExtractor`, `PackageExtractor`, `ExternalConsumerDeclarations`, `ViewTemplateExtractor`, `JsModuleRegistry`, `JsModuleExtractor`, `GraphqlOperationExtractor`, and `MigrationExtractor`.
-  - Redacted sensitive runtime middleware arguments in `MiddlewareArgument` and Bearer/Basic/API-key/JWT tokens in `DiagnosticRedaction`, `Qdrant`, `OpenAI`, `Ollama`, and `ProviderUnreachable`.
-  - Hardened `HostGuard` against non-canonical numeric IPv4 literals (hex/octal/shorthand) and unbracketed IPv6, blocked `::ffff:0.0.0.0` and invalid collection names in `Qdrant`, required a valid `Host` header in `OriginPolicy`, validated Docker Compose service names in `ClientEntry`, hardened `VaultExporter#canonical`, `EntryForm#recorded_form`, `IndexWait#unusable_marker?`, and `plugin/hooks/woods-refresh.sh` against symlink/path traversal.
-  - Added Phase-1 wall-clock search budgets, tighter per-match regex timeouts, and legacy Ruby `< 3.2` regex safety fallbacks in `IndexReader#search`.
-  - Sanitized control characters, newlines, and Mermaid delimiters in `ServedIdentity`, `Hooks::ContextImpact`, `Diagrams`, and `RubyAnalyzer::MermaidRenderer`.
-  - Raised minimum runtime dependency floors to `json >= 2.21.2` and `msgpack >= 1.8.7`, and updated `SECURITY.md` to list `2.2.x` as the current release line.
+- Harden git subprocess invocations with `core.fsmonitor=false`, `core.hooksPath=/dev/null`, `core.pager=cat`,
+  `diff.external=`, `protocol.ext.allow=never`, `protocol.file.allow=never`, `core.sshCommand=false`, `--no-ext-diff`,
+  and safe ref validation.
+- Enforce `SourceFile.read_contained` symlink containment and `SafeYaml` alias-bomb bounds across file-reading
+  extractors, and redact sensitive runtime middleware arguments in `MiddlewareExtractor` (`MiddlewareArgument`).
+- Harden `HostGuard` against hex/octal/shorthand IPv4 and unbracketed IPv6, block `::ffff:0.0.0.0` in `Qdrant`,
+  reject path/query/control injection in Qdrant collection names (while allowing `.` and `@`), and redact credentials
+  in provider and `ProviderUnreachable` error messages.
+- Require a non-empty `Host` header in `OriginPolicy` (HTTP/1.0 requests without `Host` now return 403), validate
+  Docker Compose service names in `ClientEntry`, and harden `plugin/hooks/woods-refresh.sh` against symlinked output
+  directories and queue entries.
+- Enforce `IndexFile` containment on `PublishedIndex` generation catalogs and SQLite metadata-store subdirectories
+  (GHSA-rpgc-qqc3-hw7h), and keep `ConnectionOwnership` exchange locking across HTTP providers (GHSA-cgjr-cr5w-6qq3).
+- Bound MCP `IndexReader#search` regex timeouts (`0.1s`), Phase-1 wall-clock scans, and Ruby < 3.2 literal fallback
+  for quantified/backreference patterns (reported in `:note`), strip control/bidi characters in `ServedIdentity` and
+  hook context, and sanitize Mermaid diagram output in `Diagrams` and `RubyAnalyzer::MermaidRenderer`.
+- Raise runtime dependency floors to `json >= 2.21.2, < 3` and `msgpack >= 1.8.7, < 2`, update `SECURITY.md` to list
+  `2.2.x` as the current release line, and bump `site/Gemfile.lock` `addressable` to `2.10.0`.

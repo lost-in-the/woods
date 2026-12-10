@@ -49,6 +49,13 @@ cwd="${cwd%/}"
 [ -n "$cwd" ] || exit 0
 [ -d "$cwd" ] || exit 0
 configured_output="${WOODS_OUTPUT:-tmp/woods}"
+while [ "${configured_output#./}" != "$configured_output" ]; do
+  configured_output="${configured_output#./}"
+done
+while [ "$configured_output" != "/" ] && [ "${configured_output%/}" != "$configured_output" ]; do
+  configured_output="${configured_output%/}"
+done
+[ -n "$configured_output" ] || exit 0
 case "$configured_output" in
   /*)
     case "/$configured_output/" in */../*|*/./*) exit 0 ;; esac
@@ -74,7 +81,10 @@ declared_roots() {
   if command -v jq >/dev/null 2>&1; then
     payload_dir="$(jq -r '.payload // ""' "$tmp_dir/generation.json" 2>/dev/null)" || return 0
   elif command -v ruby >/dev/null 2>&1; then
-    payload_dir="$(ruby -EUTF-8:UTF-8 -rjson -e 'print JSON.parse(File.read(ARGV[0]))["payload"].to_s' "$tmp_dir/generation.json" 2>/dev/null)" || return 0
+    payload_dir="$(
+      ruby -EUTF-8:UTF-8 -rjson -e 'print JSON.parse(File.read(ARGV[0]))["payload"].to_s' \
+        "$tmp_dir/generation.json" 2>/dev/null
+    )" || return 0
   else
     return 0
   fi
@@ -92,7 +102,9 @@ declared_roots() {
   if command -v jq >/dev/null 2>&1; then
     jq -r '(.extra_roots // []) | map(select(type == "string")) | join(":")' "$manifest" 2>/dev/null || true
   else
-    ruby -EUTF-8:UTF-8 -rjson -e 'r = JSON.parse(File.read(ARGV[0]))["extra_roots"]; print Array(r).grep(String).join(":")' "$manifest" 2>/dev/null || true
+    ruby -EUTF-8:UTF-8 -rjson \
+      -e 'r = JSON.parse(File.read(ARGV[0]))["extra_roots"]; print Array(r).grep(String).join(":")' \
+      "$manifest" 2>/dev/null || true
   fi
 }
 WOODS_DECLARED_ROOTS="$(declared_roots)"
@@ -305,6 +317,7 @@ while :; do
   batch_bytes=0
   batch_events=0
   for candidate in "${candidates[@]}"; do
+    [ ! -L "$candidate" ] && [ -f "$candidate" ] || continue
     event_bytes="$(wc -c <"$candidate")"
     if command -v jq >/dev/null 2>&1; then
       event_count="$(jq 'if type == "array" then length else 1 end' "$candidate")" || break

@@ -22,6 +22,8 @@ RSpec.describe Woods::WorktreeSeed, 'fallback reason' do
   after { FileUtils.rm_rf(base) }
 
   def fall_back(because, root: self.root)
+    allow(Woods::WorktreeSeed::Verification).to receive(:refuse_unsafe_payload!)
+      .and_return(Pathname.new(File.join(base, 'main/tmp/woods')))
     allow(Woods::WorktreeSeed::Verification).to receive(:new).and_raise(Woods::WorktreeSeed::Unverifiable, because)
     described_class.new(source_dir: File.join(base, 'main/tmp/woods'), output_dir: File.join(root, 'tmp/woods'),
                         root: root, extractor: extractor).call

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'ipaddr'
+require 'cgi'
 require 'net/http'
 require 'json'
 require 'openssl'
@@ -162,7 +163,7 @@ module Woods
         #   a private network.
         # @param connection_wait_timeout [Numeric, nil] seconds a caller waits
         #   for another caller's request on the shared connection (default 30)
-        COLLECTION_NAME_PATTERN = /\A[a-zA-Z0-9_-]{1,255}\z/
+        COLLECTION_NAME_PATTERN = %r{\A(?!.*\.\.)[^\s/\\?#%\x00-\x1f\x7f]{1,255}\z}
         private_constant :COLLECTION_NAME_PATTERN
 
         def initialize(url:, collection:, api_key: nil, dimensions: nil, distance: 'Cosine', allow_private_hosts: false, # rubocop:disable Metrics/ParameterLists
@@ -274,7 +275,7 @@ module Woods
           dimensions = normalize_dimensions(dimensions)
           validate_configured_dimensions!(dimensions)
           @dimensions = dimensions
-          existing = request(:get, "/collections/#{@collection}")
+          existing = request(:get, "/collections/#{encoded_collection}")
           verify_collection_dimensions!(existing, dimensions)
           true
         rescue RequestError => e
@@ -313,7 +314,7 @@ module Woods
         def store(id, vector, metadata = {})
           validate_dimensions!(vector) if @dimensions
           body = { points: [build_point(id, vector, metadata)] }
-          request(:put, "/collections/#{@collection}/points#{WAIT_FOR_WRITE}", body)
+          request(:put, "/collections/#{encoded_collection}/points#{WAIT_FOR_WRITE}", body)
         end
 
         # Store multiple vectors in a single batch upsert request.
@@ -339,7 +340,7 @@ module Woods
           body = {
             points: entries.map { |entry| build_point(entry[:id], entry[:vector], entry[:metadata] || {}) }
           }
-          request(:put, "/collections/#{@collection}/points#{WAIT_FOR_WRITE}", body)
+          request(:put, "/collections/#{encoded_collection}/points#{WAIT_FOR_WRITE}", body)
         end
 
         # Native raw-ID eligibility is applied before ranking and the limit.
@@ -367,7 +368,7 @@ module Woods
           validate_dimensions!(query_vector) if @dimensions
           body = search_body(query_vector, limit, filters, ids)
 
-          response = request(:post, "/collections/#{@collection}/points/search", body)
+          response = request(:post, "/collections/#{encoded_collection}/points/search", body)
           results = response['result'] || []
 
           results.map do |hit|
@@ -396,7 +397,7 @@ module Woods
         #   collection does not exist or the shape is unrecognized (named
         #   vectors, for instance, which this adapter does not write)
         def stored_dimensions
-          extract_dimensions(request(:get, "/collections/#{@collection}"))
+          extract_dimensions(request(:get, "/collections/#{encoded_collection}"))
         rescue RequestError => e
           raise unless e.http_status == 404
 
@@ -446,18 +447,18 @@ module Woods
         # @see Interface#delete
         def delete(id)
           body = { points: [self.class.point_id(id)] }
-          request(:post, "/collections/#{@collection}/points/delete#{WAIT_FOR_WRITE}", body)
+          request(:post, "/collections/#{encoded_collection}/points/delete#{WAIT_FOR_WRITE}", body)
         end
 
         # @see Interface#delete_by_filter
         def delete_by_filter(filters)
           body = { filter: build_filter(filters) }
-          request(:post, "/collections/#{@collection}/points/delete#{WAIT_FOR_WRITE}", body)
+          request(:post, "/collections/#{encoded_collection}/points/delete#{WAIT_FOR_WRITE}", body)
         end
 
         # @see Interface#count
         def count
-          response = request(:post, "/collections/#{@collection}/points/count", { exact: true })
+          response = request(:post, "/collections/#{encoded_collection}/points/count", { exact: true })
           response['result']['count']
         end
 
@@ -508,7 +509,7 @@ module Woods
         def create_collection!(dimensions)
           request(
             :put,
-            "/collections/#{@collection}",
+            "/collections/#{encoded_collection}",
             vectors: { size: dimensions, distance: @distance }
           )
         end
@@ -530,7 +531,7 @@ module Woods
           body = { limit: SCROLL_PAGE_SIZE, with_payload: [IDENTIFIER_KEY], with_vector: false }
           body[:offset] = offset if offset
 
-          result = request(:post, "/collections/#{@collection}/points/scroll", body)['result'] || {}
+          result = request(:post, "/collections/#{encoded_collection}/points/scroll", body)['result'] || {}
           [result['points'] || [], result['next_page_offset']]
         end
 
@@ -670,10 +671,16 @@ module Woods
         def validate_collection!(collection)
           name = collection.to_s
           unless name.match?(COLLECTION_NAME_PATTERN)
-            raise ArgumentError, 'Qdrant collection name must match /\\A[a-zA-Z0-9_-]{1,255}\\z/'
+            raise Woods::ConfigurationError,
+                  'Qdrant collection name must be 1..255 non-control characters without whitespace, ' \
+                  '/, \\, ?, #, %, or ..'
           end
 
           name
+        end
+
+        def encoded_collection
+          CGI.escape(@collection).gsub('+', '%20')
         end
 
         def redact_secret(text)
