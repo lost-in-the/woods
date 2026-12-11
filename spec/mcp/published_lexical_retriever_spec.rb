@@ -323,6 +323,21 @@ RSpec.describe Woods::MCP::PublishedLexicalRetriever do
       .to raise_error(Woods::MCP::BootstrapError, /lexical index could not be loaded/)
   end
 
+  it 'logs configured at bootstrap and hydrated only after the corpus is actually built (WDS-191)' do
+    Woods.configuration.retrieval_mode = :lexical
+    messages = []
+    allow(Woods::MCP::Bootstrapper).to receive(:warn) { |msg| messages << msg }
+
+    built, _state = Woods::MCP::Bootstrapper.build_retriever(index_dir: index_dir)
+    expect(messages).to include(a_string_including('lexical retrieval: configured'))
+    expect(messages).not_to include(a_string_including('lexical retrieval: hydrated'))
+
+    allow(built).to receive(:warn) { |msg| messages << msg }
+    built.warmup!
+    built.warmup!
+    expect(messages.count { |msg| msg.include?('lexical retrieval: hydrated') }).to eq(1)
+  end
+
   # A lexical error's message is redacted; the error it translates carries
   # the same text unredacted, so it is not kept as the cause.
   describe 'errors without the failure they translate as their cause' do

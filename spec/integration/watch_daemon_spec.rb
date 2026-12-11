@@ -209,6 +209,57 @@ RSpec.describe 'Watch daemon against a booted app', :booted_app do
 
       expect(p95).to be < 5_000
     end
+
+    it 'reuses the cached graph and PageRank across consecutive saves through the default daemon' do
+      instance = daemon
+      start_gen = instance.generation.current.number
+
+      write_file('app/services/checkout_service.rb', "class CheckoutService\n  def call = Post.count\nend\n")
+      first = instance.process(['app/services/checkout_service.rb'])
+      expect(first[:state]).to eq(:running)
+      expect(first[:action]).to eq(:incremental)
+
+      # Save #2 edits the body without altering dependency edges; the default
+      # daemon's reused extractor must keep the in-memory graph and PageRank.
+      write_file(
+        'app/services/checkout_service.rb',
+        "class CheckoutService\n  # updated\n  def call = Post.count\nend\n"
+      )
+      from_h_calls = 0
+      pagerank_calls = 0
+      allow(Woods::DependencyGraph).to receive(:from_h).and_wrap_original do |orig, *args, **kwargs|
+        from_h_calls += 1
+        orig.call(*args, **kwargs)
+      end
+      allow_any_instance_of(Woods::DependencyGraph).to receive(:compute_pagerank).and_wrap_original do |orig, *args|
+        pagerank_calls += 1
+        orig.call(*args)
+      end
+
+      second = instance.process(['app/services/checkout_service.rb'])
+      expect(second[:state]).to eq(:running)
+      expect(second[:action]).to eq(:incremental)
+      expect(from_h_calls).to eq(0)
+      expect(pagerank_calls).to eq(0)
+      expect(instance.generation.current.number).to eq(start_gen + 2)
+
+      found = differences(@index_dir, full_extraction)
+      expect(found).to(be_empty, "second daemon save diverged:\n  #{found.join("\n  ")}")
+    end
+
+    it 'reuses the cached graph across repeated edits to a relative-path unit without diverging' do
+      instance = daemon
+
+      write_file('config/locales/de.yml', "de:\n  hello: Hallo\n")
+      expect(instance.process(['config/locales/de.yml'])[:state]).to eq(:running)
+
+      write_file('config/locales/de.yml', "de:\n  hello: Guten Tag\n")
+      expect(Woods::DependencyGraph).not_to receive(:from_h)
+
+      second = instance.process(['config/locales/de.yml'])
+      expect(second[:state]).to eq(:running)
+      expect(differences(@index_dir, full_extraction)).to be_empty
+    end
   end
 
   describe 'a cold start with no index' do

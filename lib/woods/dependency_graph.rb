@@ -92,6 +92,7 @@ module Woods
       @to_h = nil
       @suffix_groups = nil
       @pagerank = nil
+      @preserved_structural_pagerank = nil
       @structural_graph = nil
     end
 
@@ -111,9 +112,15 @@ module Woods
     #
     # @param unit [ExtractedUnit] The unit to register
     def register(unit)
+      normalized_edges = self.class.normalize_edges(unit.dependencies, strict: true)
+      existing = @nodes[unit.identifier]&.key?(unit.type)
+      preserve_rank = existing && same_edge_multiplicity?(unit.identifier, unit.type, normalized_edges)
+      kept_pagerank = @pagerank if preserve_rank
+      kept_structural_pagerank = @structural_graph&.pagerank_memo || @preserved_structural_pagerank if preserve_rank
+
       invalidate_derived
 
-      unregister(unit.identifier, type: unit.type) if @nodes[unit.identifier]&.key?(unit.type)
+      unregister(unit.identifier, type: unit.type) if existing
 
       (@nodes[unit.identifier] ||= {})[unit.type] = {
         type: unit.type,
@@ -121,8 +128,7 @@ module Woods
         namespace: unit.namespace
       }.merge(node_attributes_from(unit))
 
-      (@edges[unit.identifier] ||= {})[unit.type] =
-        self.class.normalize_edges(unit.dependencies, strict: true)
+      (@edges[unit.identifier] ||= {})[unit.type] = normalized_edges
       node_paths(@nodes[unit.identifier][unit.type]).each do |path|
         (@file_map[path] ||= Set.new).add(unit.identifier)
       end
@@ -135,6 +141,11 @@ module Woods
         (@reverse[dep[:target]] ||= Set.new).add(unit.identifier)
         (@reverse_via[[dep[:target], dep[:via]]] ||= Set.new).add(unit.identifier)
       end
+
+      return unless preserve_rank
+
+      @pagerank = kept_pagerank
+      @preserved_structural_pagerank = kept_structural_pagerank
     end
 
     # Remove a registration's side effects: its contribution to the reverse
@@ -288,9 +299,26 @@ module Woods
 
       @suffix_groups = nil
       @pagerank = nil
+      @preserved_structural_pagerank = nil
       @structural_graph = nil
     end
     private :invalidate_derived
+
+    # Whether re-registering +(identifier, type)+ with +new_edges+ leaves its
+    # outgoing target multiplicities identical, so PageRank scores are
+    # unchanged (WDS-158).
+    def same_edge_multiplicity?(identifier, type, new_edges)
+      old_edges = @edges.dig(identifier, type)
+      return false unless old_edges
+      return true if old_edges == new_edges
+
+      old_counts = Hash.new(0)
+      old_edges.each { |edge| old_counts[edge[:target]] += 1 }
+      new_counts = Hash.new(0)
+      new_edges.each { |edge| new_counts[edge[:target]] += 1 }
+      old_counts == new_counts
+    end
+    private :same_edge_multiplicity?
 
     # Fully remove a unit from the graph — node, forward edges, reverse-edge
     # contributions, file-map entry, and type-index entry.
@@ -497,9 +525,44 @@ module Woods
 
       @structural_graph ||= begin
         excluded = @nodes.keys.select { |identifier| documentation_only?(identifier) }.to_set
-        self.class.new.tap { |graph| graph.adopt_structure(*structural_state(excluded)) }
+        self.class.new.tap do |graph|
+          graph.adopt_structure(*structural_state(excluded), pagerank: @preserved_structural_pagerank)
+        end
       end
     end
+
+    # Ensure every recorded node path and file_map key is absolute under +root+,
+    # matching the representation {.from_h} produces on reload from disk.
+    # Preserves memoized PageRank scores because path normalization changes no
+    # nodes or edges.
+    #
+    # @param root [String, nil]
+    # @return [self]
+    def absolutize_paths!(root = self.class.graph_root)
+      return self if root.nil?
+      return self if @file_map.each_key.all? { |path| path.start_with?(File::SEPARATOR) }
+
+      absolutize_registered_nodes!(root)
+      @file_map = self.class.absolutize_file_map(@file_map, root)
+      if @structural_graph
+        @preserved_structural_pagerank ||= @structural_graph.pagerank_memo
+        @structural_graph = nil
+      end
+      @to_h = nil
+      self
+    end
+
+    def absolutize_registered_nodes!(root)
+      @nodes.each_value do |by_type|
+        by_type.each_value do |node|
+          node[:file_path] = self.class.absolutize(node[:file_path], root) if node[:file_path]
+          next unless node[:source_paths]
+
+          node[:source_paths] = node[:source_paths].map { |path| self.class.absolutize(path, root) }
+        end
+      end
+    end
+    private :absolutize_registered_nodes!
 
     # Fetch a node's metadata without materializing the whole graph.
     #
@@ -859,14 +922,20 @@ module Woods
       @to_h = nil
     end
 
+    # @return [Hash, nil] memoized PageRank map, for preserving across edge-unchanged re-registrations
+    def pagerank_memo
+      @pagerank
+    end
+
     # @see #structural_graph
-    def adopt_structure(nodes, edges, reverse, reverse_via, file_map, type_index)
+    def adopt_structure(nodes, edges, reverse, reverse_via, file_map, type_index, pagerank: nil)
       @nodes = nodes
       @edges = edges
       @reverse = reverse
       @reverse_via = reverse_via
       @file_map = file_map
       @type_index = type_index
+      @pagerank = pagerank
     end
 
     private

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+
+- Reuse the in-memory `DependencyGraph` across consecutive incremental runs on the same `Woods::Extractor` instance (such as the watch daemon) when the published generation matches, and preserve memoized PageRank scores across edge-unchanged re-registrations (WDS-158).
+
+### Fixed
+
+- Log `lexical retrieval: configured` during MCP bootstrap and emit `lexical retrieval: hydrated` only after the lexical corpus is actually built (WDS-191).
+
 ### Documentation
 
 - Clarify the `2.2.1` `UnitFileRead` changelog entry and reopen `main` at `2.2.2.alpha` after the `2.2.1`, `2.1.2`, and `1.6.6` security releases.

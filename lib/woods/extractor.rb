@@ -524,6 +524,7 @@ module Woods
       @payload_generation = nil
       @payload_pid = nil
       @dependency_graph = DependencyGraph.new
+      @cached_graph_stamp = nil
       @results = {}
       @extractors = {}
       @publication_error = nil
@@ -581,6 +582,7 @@ module Woods
 
     def perform_extract_all
       profile_started = Process.clock_gettime(Process::CLOCK_MONOTONIC) if profiling?
+      @cached_graph_stamp = nil
       reset_git_capture
       setup_output_directory
       @results = {}
@@ -1142,11 +1144,7 @@ module Woods
       graph_path = payload_dir.join('dependency_graph.json')
       ensure_incremental_baseline!(graph_path)
       profile_phase('previous graph load') do
-        graph_text = IndexFile.read_if_present(payload_dir, 'dependency_graph.json')
-        if graph_text
-          graph = Woods::IndexFile.parse_json(graph_text, 'dependency_graph.json', expect: Hash)
-          @dependency_graph = DependencyGraph.from_h(graph)
-        end
+        load_or_reuse_previous_graph(graph_path)
       end
 
       prepare_source_reference_baseline
@@ -1216,8 +1214,9 @@ module Woods
       # the disposable staged graph write can wait until a publish is needed.
       defer_graph_write = !@payload_dir.nil? && touched.empty? && !withdrew_flows
       previous_namespace_files = published_namespace_files if touched.empty? && !withdrew_flows
+      backfilled = false
       profile_phase(defer_graph_write ? 'git coverage backfill' : 'graph write') do
-        backfill_git_source_counts
+        backfilled = backfill_git_source_counts
         write_dependency_graph unless defer_graph_write
       end
       # A skip reason can change while no unit does (a namespace-only file
@@ -1237,6 +1236,7 @@ module Woods
         namespace_files_changed?(previous_namespace_files)
 
       if touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed && !namespace_files_changed
+        record_cached_graph_stamp if !backfilled && @incremental_written&.empty? && @dependents_dirty&.empty?
         Rails.logger.info '[Woods] Incremental run changed nothing — leaving manifest timestamp untouched'
         return
       end
@@ -1296,6 +1296,7 @@ module Woods
         published
       end
       PublicationSeam.reach(:published, @output_dir)
+      record_cached_graph_stamp(marker)
       marker
     rescue StandardError => e
       # A failed bump must not fail the extraction that produced a perfectly
@@ -3042,6 +3043,7 @@ module Woods
     #
     # @return [void]
     def backfill_git_source_counts
+      annotated = false
       @dependency_graph.each_node do |identifier, node|
         next unless node[:type] == :lib && node[:source_paths]&.size.to_i > 1 && !node.key?(:git_sources)
 
@@ -3049,7 +3051,50 @@ module Woods
         next unless SourceContributors.multiple?(unit)
 
         @dependency_graph.annotate(identifier, type: :lib, git_sources: SourceContributors.git_source_count(unit))
+        annotated = true
       end
+      annotated
+    end
+
+    # Reuse the in-memory graph (and its memoized PageRank) when this Extractor
+    # instance published the exact generation currently on disk (WDS-158).
+    # Clears the cached stamp immediately so a failed or interrupted run never
+    # leaves mutated graph state eligible for reuse.
+    def load_or_reuse_previous_graph(graph_path)
+      stamp = @cached_graph_stamp
+      @cached_graph_stamp = nil
+      root = graph_path.dirname
+      name = graph_path.basename.to_s
+      return unless IndexFile.regular_file?(root, name)
+
+      if stamp && @dependency_graph && stamp == published_graph_stamp
+        @dependency_graph.absolutize_paths!
+        Rails.logger.info '[Woods] Reusing in-memory dependency graph from previous generation'
+        return
+      end
+
+      graph_text = IndexFile.read_if_present(root, name)
+      return unless graph_text
+
+      graph = Woods::IndexFile.parse_json(graph_text, name, expect: Hash)
+      @dependency_graph = DependencyGraph.from_h(graph)
+    end
+
+    def record_cached_graph_stamp(marker = nil)
+      @cached_graph_stamp = published_graph_stamp(marker)
+    end
+
+    def published_graph_stamp(marker = nil)
+      current = marker || Generation.new(output_dir: @output_dir).current
+      return nil unless current.is_a?(Generation::Marker) && current.number.positive? &&
+                        current.payload && !current.payload.empty?
+      return nil unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
+
+      stat = IndexFile.open(@output_dir, File.join(current.payload, 'dependency_graph.json'), &:stat)
+      [current.number, current.token, current.payload, File.expand_path(Rails.root.to_s),
+       stat.dev, stat.ino, stat.size, stat.mtime.to_r]
+    rescue IndexFile::Refused, SystemCallError
+      nil
     end
 
     # The one constructor for the analyzer both extraction paths use.
