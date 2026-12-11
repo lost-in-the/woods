@@ -189,7 +189,8 @@ RSpec.describe 'MCP path tool' do
         'file' => 'app/controllers/concerns/order_listing.rb', 'line' => 5
       )
       expect(text(result)).to include(
-        '1. GET /orders (route) -[route_dispatch]-> OrdersController (controller) #index (resolved, owner: OrderListing)'
+        '1. GET /orders (route) -[route_dispatch]-> OrdersController (controller) ' \
+        '#index (resolved, owner: OrderListing)'
       )
     end
 

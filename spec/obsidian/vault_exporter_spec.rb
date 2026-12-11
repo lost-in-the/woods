@@ -221,7 +221,8 @@ RSpec.describe Woods::Obsidian::VaultExporter do
 
       note = read_vault('routes/GET__users.md')
       expect(note).to include(
-        '[[controllers/UsersController|UsersController]] — *route_dispatch* (`#index`, resolved, owner: UsersController)'
+        '[[controllers/UsersController|UsersController]] — *route_dispatch* ' \
+        '(`#index`, resolved, owner: UsersController)'
       )
       sidecar = JSON.parse(read_vault('_woods/dependency_graph.json'))
       expect(sidecar['edges']['GET /users'].first['target_member']).to eq(member)
