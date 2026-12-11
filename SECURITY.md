@@ -57,7 +57,7 @@ On 2.1.2 and 1.6.6, raw `console_sql` is disabled by default and requires an exp
 On 2.1.x and 1.6.x, a gap in its best-effort protections is not a vulnerability and gets no fix:
 redaction, masking or the credential scanner missing a value, the SQL policy admitting a read, rollback not undoing
 something, or a missing limit on result size, time or memory.
-Turn the Console off there; see [docs/CONSOLE_REMOVED.md](docs/CONSOLE_REMOVED.md).
+Turn the Console off with `config.console_mcp_enabled = false` (see [Console setup guide](docs/CONSOLE_MCP_SETUP.md#console_mcp_enabled-layer-0-feature-gate)).
 A gap that also crosses one of the boundaries above is a vulnerability.
 Report privately when you are not sure which it is.
 
