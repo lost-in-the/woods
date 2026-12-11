@@ -57,18 +57,19 @@ module ReleaseProfile # rubocop:disable Metrics/ModuleLength
   # Protected-branch CI run 47970707222 passed all 25 required jobs.
   V21_SECURITY_APPROVED_SHA = '8b576a70f463da18d441b8c09db3728cb06a535f'
 
-  # Staged maintenance profiles for the Wave 2 security patch release; disabled
-  # until each protected-branch candidate passes hosted CI and its exact SHA is
-  # pinned in a reviewed main commit.
+  # Reviewed Wave 2 security maintenance candidates; exact SHA pins retain fresh
+  # tag-push CI, artifact-identity, and protected-environment publication gates.
   V1_WAVE2_TAG = 'v1.6.6'
   V1_WAVE2_BRANCH = 'release/1.6.6'
   V1_WAVE2_BASE = '72df35f87ec41f1706d564acacebbf1b8ed65118'
-  V1_WAVE2_APPROVED_SHA = nil
+  # Protected-branch CI run 48874410792 passed all 19 required jobs.
+  V1_WAVE2_APPROVED_SHA = 'f6e4cdd9f242f1fefa8d5c353b2e9275d2239e17'
 
   V21_WAVE2_TAG = 'v2.1.2'
   V21_WAVE2_BRANCH = 'release/2.1.2'
   V21_WAVE2_BASE = '8b576a70f463da18d441b8c09db3728cb06a535f'
-  V21_WAVE2_APPROVED_SHA = nil
+  # Reviewed PR #1197 passed all 25 required jobs (merged to release/2.1.2).
+  V21_WAVE2_APPROVED_SHA = '98caed3b929672655db0962ecbca8acbe9813999'
 
   module_function
 
