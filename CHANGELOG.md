@@ -7,9 +7,133 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-11
+
 ### Documentation
 
 - Pin the reviewed `1.6.5` and `2.1.1` security maintenance candidates after complete protected-branch CI and reopen `main` at `2.2.1.alpha`; retain exact-artifact, fresh tag CI, and protected publication gates.
+
+### Fixed
+
+- A typed unit read raises `IOError` for every listed unit file it cannot read, as its other payload guards do.
+  This covers `Woods::PublishedIndex#unit` with a type, `#units` where it reads a unit body, `#each_unit`, and
+  `Woods::MCP::IndexReader#find_unit` with a type.
+  A missing unit file raised `Errno::ENOENT`, one that would not open raised another `SystemCallError`
+  (`Errno::EACCES`; `Errno::ELOOP` for a symlink at the name when it is opened), and one that would not parse or was
+  not UTF-8 raised `JSON::ParserError`.
+  The message names the file inside the payload and the original error class (`missing unit file:
+  models/Post_a5554622.json (Errno::ENOENT)`), and the original error is the `cause`.
+  An identifier the index does not list still answers nil, and MCP tools still answer `corrupt_artifact`.
+
+### Security
+
+- Harden git subprocess invocations with `core.fsmonitor=false`, `core.hooksPath=/dev/null`, `core.pager=cat`,
+  `diff.external=`, `protocol.ext.allow=never`, `protocol.file.allow=never`, `core.sshCommand=false`, `--no-ext-diff`,
+  and safe ref validation.
+- Enforce `SourceFile.read_contained` symlink containment and `SafeYaml` alias-bomb bounds across file-reading
+  extractors, and redact sensitive runtime middleware arguments in `MiddlewareExtractor` (`MiddlewareArgument`).
+- Harden `HostGuard` against hex/octal/shorthand IPv4 and unbracketed IPv6, block `::ffff:0.0.0.0` in `Qdrant`,
+  reject path/query/control injection in Qdrant collection names (while allowing `.` and `@`), and redact credentials
+  in provider and `ProviderUnreachable` error messages.
+- Require a non-empty `Host` header in `OriginPolicy` (HTTP/1.0 requests without `Host` now return 403), validate
+  Docker Compose service names in `ClientEntry`, and harden `plugin/hooks/woods-refresh.sh` against symlinked output
+  directories and queue entries.
+- Enforce `IndexFile` containment on `PublishedIndex` generation catalogs and SQLite metadata-store subdirectories
+  (GHSA-rpgc-qqc3-hw7h), and keep `ConnectionOwnership` exchange locking across HTTP providers (GHSA-cgjr-cr5w-6qq3).
+- Bound MCP `IndexReader#search` regex timeouts (`0.1s`), Phase-1 wall-clock scans, and Ruby < 3.2 literal fallback
+  for quantified/backreference patterns (reported in `:note`), strip control/bidi characters in `ServedIdentity` and
+  hook context, and sanitize Mermaid diagram output in `Diagrams` and `RubyAnalyzer::MermaidRenderer`.
+- Raise runtime dependency floors to `json >= 2.21.2, < 3` and `msgpack >= 1.8.7, < 2`, update `SECURITY.md` to list
+  `2.2.x` as the current release line, and bump `site/Gemfile.lock` `addressable` to `2.10.0`.
+- The Ollama and OpenAI adapters and the Qdrant store now give their persistent connection to one request at a time.
+  `woods-mcp-http` runs tool calls on several server threads, and they share one provider and one store.
+  Each adapter holds a per-instance lock across the whole exchange: client creation, the request, the response
+  read, a discard and the one retry.
+  A connection is reused only after an exchange that completed normally; any other exit closes it.
+  A connection opened before a fork is not reused or closed by the child; the child opens its own.
+  Waiting for a busy connection has a deadline, `connection_wait_timeout` (default 30 s).
+  A caller still waiting at the deadline fails at once with `embedding provider busy` (`Qdrant store busy` for Qdrant).
+  The embedding error is not retried, and the retry wrapper's circuit breaker counts it, so after five consecutive
+  failures new semantic calls are refused at once for a minute.
+  The pgvector store runs every statement on its one ActiveRecord connection under the same kind of lock.
+  It reconnects only a connection Woods opened itself (`WOODS_PG_URL`), never one the host passed in.
+  The in-memory vector store locks writes against searches.
+  This applies to semantic retrieval in `woods-mcp-http`; the stdio server and lexical mode are unchanged.
+  Until upgrading, run `woods-mcp-http` with `PUMA_MAX_THREADS=1`.
+  A host-injected provider or store must be thread-safe on its own; see the configuration reference.
+- An untyped unit read refuses a unit file it cannot trust, as a typed read already did.
+  `Woods::MCP::IndexReader#find_unit(identifier)`, `Woods::PublishedIndex#unit(identifier)`, MCP `lookup` without
+  `type`, the `codebase://unit/{identifier}` resource, the `trace_flow` entry check, `framework` and `recent_changes`
+  now raise `IOError` (`corrupt_artifact` over MCP) for a unit file or type directory that is a symlink, a body
+  naming another identifier, and a file that is missing, unreadable, not UTF-8 or will not parse.
+  A deep `search` skips such a unit and reports `unreadable_or_corrupt_source`.
+  The flow reader behind `trace_flow`, the `diagram` tool's lifecycle hops, `woods:flow` and `precompute_flows`
+  refuses the same unit files, and a unit the dependency graph lists without a file, so the flow or diagram fails
+  (`corrupt_artifact`, an aborted run or a best-effort `flow_failures` entry) instead of coming out shorter.
+  Index reads whose content can reach a client or an export now share one guarded read (`Woods::IndexFile`): it
+  refuses a path that is absolute or leaves the index, a symlink below the index root, and a file that is not a
+  regular file, naming the index-relative path and never the file's content.
+  A payload or dump directory may still be a link that resolves inside the index root, as the layout documents.
+  It covers precomputed flow documents (`trace_flow` reassembles instead), the flow documents an incremental run
+  reads back (the run aborts), the legacy embedding input including a linked directory in it (`woods:embed` stops
+  as incomplete) and each `_index.json`.
+  A refused `dumps/latest` pointer or `woods.json` stops MCP boot with a one-line message, and `woods:embed` and
+  `woods:embed_incremental` with one line and exit 1; a vector or metadata dump refused after boot is a failed
+  hydration.
+  The served artifacts use it too: the manifest, dependency graph, graph analysis, `SUMMARY.md`, `skipped_files.json`,
+  `flows/top_level_constants.json` and `git_commits.json` (`corrupt_artifact` over MCP), the flow and impact
+  artifacts, the served identity, the boot graph store, task records, snapshots (skipped with a warning, as a corrupt
+  one is), session files and the watch and supervision records.
+  A `woods.sqlite3` snapshot database, or one of its journal files, that is a link or not a regular file is never
+  opened: the server starts without snapshot tools and says why in one line, and an extraction skips its snapshot.
+  An incremental run reads the previous generation's unit files, type indexes, graph and flow index the same way
+  before it republishes them, and stops instead of copying a file from outside the index into the new generation.
+  Seeding a new payload from the published payload or a flat index, and seeding a worktree index, refuse a
+  symbolic link or special file in what they copy from, on every platform, instead of copying what it points at,
+  and refuse a payload pointer that resolves outside the index.
+  Woods also refuses to create, write or remove a file below the index through a directory link: payload stages and
+  generations, unit and flow files of a flat publish, `snapshots/`, `tasks/`, `dumps/` and self-map views and
+  reports. Only the payload and dump directories may be a link, and only one that stays inside the index, as their
+  reads allow. A link to a file is never written through, since each write renames a new file over it, and the
+  seeded private key is never moved into a directory linked at its name.
+  Every other read of, append to or lock file under the index is guarded the same way: `generation.json` (a linked
+  one is an invalid marker), the pipeline lock and its guard, generation pins, task, session and watch claim locks,
+  the pipeline guard state, the feedback and Console audit logs, sync manifests, the SQLite metadata database and its
+  journals, `woods:validate`, `woods:stats` and `woods:flow`, and the embedding checkpoint.
+  A pipeline guard (its state directory and file), a session store (its directory, files and lock, judged before
+  every operation) and a pipeline lock built for a directory of its own are judged wherever they are: none of
+  those directories may be a link. The index writer's lock lives in the index directory itself, which may be a link.
+  A relative guard state or session directory such as `.` is resolved once, when the guard or store is created.
+  A guard whose state directory is refused reports `cooldown_state_dir_refused` to the pipeline tools and to
+  `pipeline_repair`, naming the remedy (a real `state_dir`), instead of corrupt state.
+  A feedback or Console audit log is guarded so when its path is below the index a server serves or below the
+  configured output directory; anywhere else, a link or a device such as `/dev/stdout` included, it is opened as
+  before. A Markdown or Obsidian vault below the index directory, its default place, is
+  never written, read or swept through a linked vault root or a linked directory inside it; a vault configured
+  outside the index is used as before.
+  A malformed index file is named by its error class, never by the parser's message, which could quote its bytes:
+  not in an error, its cause, a warning, a report or a status field such as `woods_status.hydration`.
+  `woods:validate`, `woods:stats` and `woods:flow` stop on such a file with one line naming it and the error class.
+  Every index file Woods parses, and every row of the SQLite stores in the index, goes through one helper, so the
+  error that reaches any output, rake's included, names the file and the class only.
+  An index file of the wrong top-level shape, such as an array where an object belongs, is refused the same way
+  before any method is called on it. A message about a value read from `woods.json`, a sync manifest, a commit
+  table or a dump header names the field and what Woods accepts, never the value it read.
+  `woods_status`, boot and reload reasons, the pipeline log and the vault export name an error Woods did not raise
+  by its class only, since its message can carry a value read from a file.
+  Index-reading rake tasks now exit with one line, instead of raising the error, when an index file holds a value of
+  the wrong shape inside it: the line names the error class and the Woods source line; `rake --trace` shows the error.
+  A unit file that cannot be read is named by its type directory; a system error names the Woods file it concerns.
+  A system error is reported by its class, since its path can carry a name read from the index.
+  A worktree seed is staged inside the target index directory, so it is renamed into place on one filesystem; a
+  rename that still crosses filesystems falls back to a full extraction with a reason that names no host path.
+  Saved impact reports now work in an index directory that is itself a link, as every other index read does.
+  These refusals cover symbolic links, files that are not regular files, and in-place writes to a hard-linked file;
+  reading a hard-linked file is allowed. Replacing a path between the check and the use is out of scope.
+  Woods 1.0.0 through 2.1.0 followed a symlink in the index directory on these reads, so they could return a file
+  from outside the index; placing one needs write access to the index directory.
+  An identifier the index does not list still answers nil or `not_found`, and an identifier listed under two types
+  resolves to the same unit as before.
 
 ## [2.2.0] - 2026-12-04
 
