@@ -1728,29 +1728,43 @@ module Woods
               'and unaliased, or use a structured Console tool.'
       end
 
-      PG_ATTRIBUTE_FUNCTIONS = %w[
-        row_to_json to_json to_jsonb json_strip_nulls jsonb_strip_nulls
-        hstore record_out query_to_xml table_to_xml to_regclass
+      # Built-in and common extension PostgreSQL functions that can be invoked
+      # in attribute notation (`source.func` => `func(source)`) with a single
+      # row/composite argument. Merged with a live `pg_proc` catalog lookup on
+      # PostgreSQL connections so table-typed and extension functions are also
+      # blocked regardless of aliasing, quoting, CTEs, subqueries, or schemas.
+      PG_ROW_ATTRIBUTE_FUNCTIONS = %w[
+        any_out any_value anycompatible_out anycompatiblenonarray_out
+        anyelement_out anynonarray_out array_agg concat count
+        first_value hash_record hash_record_extended hstore
+        json_agg json_agg_strict json_build_array json_build_object json_strip_nulls
+        jsonb_agg jsonb_agg_strict jsonb_build_array jsonb_build_object jsonb_strip_nulls
+        lag last_value lead num_nonnulls num_nulls query_to_xml
+        quote_literal quote_nullable record_out record_send
+        row_to_json table_to_xml to_json to_jsonb to_regclass
       ].to_set.freeze
-      private_constant :PG_ATTRIBUTE_FUNCTIONS
+      private_constant :PG_ROW_ATTRIBUTE_FUNCTIONS
 
-      CTE_NAME_PATTERN = /
-        \b(?:WITH\s+(?:RECURSIVE\s+)?|,\s*)
-        ([A-Za-z_][A-Za-z0-9_$]*|"(?:""|[^"])+")
-        (\s*\([^)]*\))?\s+AS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(
-      /ix
-      private_constant :CTE_NAME_PATTERN
+      PG_ROW_FUNCTIONS_SQL = <<~SQL
+        SELECT DISTINCT p.proname
+        FROM pg_catalog.pg_proc p
+        LEFT JOIN pg_catalog.pg_aggregate a ON a.aggfnoid = p.oid
+        JOIN pg_catalog.pg_type t
+          ON t.oid = p.proargtypes[0]
+          OR (p.pronargs = 1 AND p.provariadic <> 0 AND t.oid = p.provariadic)
+        WHERE (p.pronargs = 1 OR (p.pronargs > 1 AND p.pronargdefaults >= p.pronargs - 1))
+          AND (a.aggkind IS NULL OR a.aggkind = 'n')
+          AND (
+            t.typname IN ('any', 'anyelement', 'anynonarray', 'anycompatible', 'anycompatiblenonarray', 'record')
+            OR t.typtype = 'c'
+          )
+      SQL
+      private_constant :PG_ROW_FUNCTIONS_SQL
 
       SQL_NON_CALL_KEYWORDS = %w[
         FROM JOIN ON WHERE AND OR IN NOT AS SELECT WITH TABLE VALUES CASE WHEN THEN ELSE
       ].to_set.freeze
       private_constant :SQL_NON_CALL_KEYWORDS
-
-      SQL_NON_ALIAS_END_KEYWORDS = %w[
-        END NULL TRUE FALSE AND OR NOT IS IN LIKE ILIKE SIMILAR BETWEEN CASE WHEN THEN ELSE
-        FROM WHERE GROUP HAVING ORDER LIMIT OFFSET ASC DESC NULLS FIRST LAST
-      ].to_set.freeze
-      private_constant :SQL_NON_ALIAS_END_KEYWORDS
 
       # Reject parenthesized non-subquery join factors (`FROM (users, blocked)`,
       # `FROM (users u CROSS JOIN ...)`, `FROM (users AS min(a,b,c) ...)`) that
@@ -1770,142 +1784,44 @@ module Woods
       end
 
       # PostgreSQL resolves `source.ident` as `ident(source)` whenever `ident`
-      # is not a declared column on `source` (e.g. `SELECT u.row_to_json FROM
-      # users u`, or `SELECT x.concat FROM (SELECT * FROM users) x`). Validate
-      # qualified references against known table columns, refuse qualified
-      # attribute calls on derived-table/CTE/unknown aliases, and refuse
-      # `alias.*` passed as a function argument (`concat('a', u.*, 'b')`).
+      # is not a declared column on `source`. Refuse any `qual.ident` whose
+      # `ident` names a row-accepting PostgreSQL function (from the built-in
+      # list plus a live `pg_proc` catalog query, or `pg_*`) regardless of how
+      # `qual` is aliased, quoted, or nested; also validate unambiguous single-
+      # table references against known columns and refuse `alias.*` function args.
       def refuse_postgres_attribute_function_calls!(stripped)
-        table_aliases, derived_cols = postgres_relation_maps(stripped)
-        cte_cols = postgres_cte_projected_columns(stripped)
+        table_aliases = postgres_relation_table_map(stripped)
+        row_functions = postgres_row_attribute_functions
         tokens = sql_policy_tokens(stripped)
         clauses = {}
         query_levels = {}
         call_depths = postgres_function_call_depths(tokens)
         tokens.each_with_index do |token, index|
-          clause = sql_clause_at_token(token, clauses, query_levels)
+          clause = sql_clause_at_token(token, clauses, query_levels, tokens, index)
           check_postgres_qualified_star_arg!(tokens, index, clause, call_depths)
           next unless postgres_qualified_member?(tokens, index, clause)
 
-          check_postgres_qualified_member!(
-            tokens[index - 1], tokens[index + 1],
-            table_aliases: table_aliases, cte_cols: cte_cols, derived_cols: derived_cols
-          )
+          check_postgres_qualified_member!(tokens[index - 1], tokens[index + 1], table_aliases, row_functions)
         end
       end
 
-      def postgres_cte_projected_columns(stripped)
-        cols = {}
-        stripped.scan(CTE_NAME_PATTERN) do |name_tok, alias_list|
-          match = Regexp.last_match
-          name = sql_unquote(name_tok).downcase
-          if alias_list || cols.key?(name)
-            cols[name] = nil
-          else
-            body = extract_balanced_parens(stripped, match.end(0) - 1)
-            cols[name] = body ? postgres_subquery_projected_columns(body) : nil
-          end
+      def postgres_row_attribute_functions
+        catalog = postgres_catalog_row_functions
+        catalog.empty? ? PG_ROW_ATTRIBUTE_FUNCTIONS : (PG_ROW_ATTRIBUTE_FUNCTIONS | catalog)
+      end
+
+      def postgres_catalog_row_functions
+        return @pg_catalog_row_functions if defined?(@pg_catalog_row_functions)
+
+        conn = active_connection
+        unless conn.respond_to?(:select_values) && conn.respond_to?(:adapter_name) &&
+               conn.adapter_name.to_s.match?(/postgres|postgis/i)
+          return Set.new
         end
-        cols
-      end
 
-      def extract_balanced_parens(sql, open_index)
-        return nil unless sql[open_index] == '('
-
-        depth = 0
-        sql.to_enum(:scan, /"(?:[^"]|"")*"|`(?:[^`]|``)*`|''|[()]/).each do
-          match = Regexp.last_match
-          next if match.begin(0) < open_index
-
-          tok = match[0]
-          depth += 1 if tok == '('
-          next unless tok == ')'
-
-          depth -= 1
-          return sql[(open_index + 1)...match.begin(0)] if depth.zero?
-        end
-        nil
-      end
-
-      def postgres_subquery_projected_columns(body)
-        inner = body.to_s.strip
-        return nil unless inner.match?(/\ASELECT\b/i)
-
-        expressions = outer_select_expressions(inner)
-        return nil unless expressions
-        return nil if expressions.any? { |expr| sql_wildcard_projection_item?(expr) }
-
-        expressions.each_with_object(Set.new) do |expr, names|
-          col = projected_output_column_name(expr)
-          names << col if col
-        end
-      end
-
-      def sql_wildcard_projection_item?(expr)
-        cleaned = strip_select_distinct_prefix(expr.to_s.strip)
-        top = sql_policy_tokens(cleaned).select { |tok| tok[:depth].zero? }
-        top.last&.fetch(:text) == '*' && (top.size == 1 || top[-2][:text] == '.')
-      end
-
-      def outer_select_expressions(inner)
-        list = sql_select_lists(inner).find { |entry| entry[:depth].zero? }
-        return nil unless list && list[:expressions].any?
-
-        list[:expressions]
-      end
-
-      def projected_output_column_name(expr)
-        cleaned = strip_select_distinct_prefix(expr.to_s.strip)
-        top = sql_policy_tokens(cleaned).select { |tok| tok[:depth].zero? }
-        return nil if top.empty?
-        return sql_unquote(top[-1][:text]).downcase if explicit_as_alias?(top)
-        return sql_unquote(top[-1][:text]).downcase if plain_qualified_column_tokens?(top)
-        return sql_unquote(top[-1][:text]).downcase if implicit_column_alias?(top)
-
-        nil
-      end
-
-      def strip_select_distinct_prefix(text)
-        rest = text.sub(/\AALL\s+/i, '')
-        return rest unless rest.match?(/\ADISTINCT\b/i)
-
-        after = rest.sub(/\ADISTINCT\s+/i, '')
-        return after unless after.match?(/\AON\s*\(/i)
-
-        open_idx = after.index('(')
-        body = extract_balanced_parens(after, open_idx)
-        return '' unless body
-
-        after[(open_idx + body.length + 2)..].to_s.lstrip
-      end
-
-      def explicit_as_alias?(top)
-        top.size >= 3 && top[-2][:text].casecmp?('AS') && sql_ident_token?(top[-1][:text])
-      end
-
-      def plain_qualified_column_tokens?(top)
-        return false unless top.size.odd?
-
-        top.each_with_index.all? do |tok, idx|
-          idx.even? ? sql_ident_token?(tok[:text]) : tok[:text] == '.'
-        end
-      end
-
-      def implicit_column_alias?(top)
-        return false unless top.size >= 2 && sql_ident_token?(top[-1][:text])
-        return false if SQL_NON_ALIAS_END_KEYWORDS.include?(top[-1][:text].upcase)
-
-        implicit_alias_predecessor?(top[-2][:text])
-      end
-
-      def implicit_alias_predecessor?(prev)
-        return true if [')', ']', "''"].include?(prev) || prev.match?(/\A[0-9]+\z/)
-
-        sql_ident_token?(prev) && !SQL_NON_ALIAS_END_KEYWORDS.include?(prev.upcase)
-      end
-
-      def sql_ident_token?(text)
-        text.match?(/\A(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|[A-Za-z_\u0080-\u{10ffff}][A-Za-z0-9_$\u0080-\u{10ffff}]*)\z/u)
+        @pg_catalog_row_functions = conn.select_values(PG_ROW_FUNCTIONS_SQL).to_set { |n| n.to_s.downcase }
+      rescue StandardError
+        Set.new
       end
 
       def postgres_function_call_depths(tokens)
@@ -1941,73 +1857,42 @@ module Woods
         ident && sql_unquote(ident) != '*' && tokens.dig(index + 2, :text) != '('
       end
 
-      def check_postgres_qualified_member!(qual_tok, ident_tok, table_aliases:, cte_cols:, derived_cols:)
+      def check_postgres_qualified_member!(qual_tok, ident_tok, table_aliases, row_functions)
         qualifier = sql_unquote(qual_tok[:text]).downcase
         ident = sql_unquote(ident_tok[:text]).downcase
-        table = table_aliases.key?(qualifier) ? table_aliases[qualifier] : qualifier
-        if (table_aliases.key?(qualifier) && table.nil?) || cte_cols.key?(table)
-          projected = table.nil? ? derived_cols[qualifier] : cte_cols[table]
-          return verify_derived_or_cte_member!(qualifier, ident, projected)
-        end
-
-        verify_postgres_table_column!(qualifier, ident, table)
-      end
-
-      def verify_derived_or_cte_member!(qualifier, ident, projected)
-        return if !PG_ATTRIBUTE_FUNCTIONS.include?(ident) && !ident.start_with?('pg_') && projected&.include?(ident)
-
-        raise ValidationError,
-              "Rejected: qualified member '#{qualifier}.#{ident}' on derived table or CTE alias '#{qualifier}' " \
-              'is not an explicitly projected column in console_sql (PostgreSQL attribute-notation function risk).'
-      end
-
-      def verify_postgres_table_column!(qualifier, ident, table)
-        columns = known_columns_for_table(table)
-        if columns
-          return if columns.include?(ident)
-
-          raise ValidationError,
-                "Rejected: '#{qualifier}.#{ident}' is not a declared column on '#{table}' " \
-                '(PostgreSQL attribute-notation function syntax is not allowed).'
-        elsif PG_ATTRIBUTE_FUNCTIONS.include?(ident) || ident.start_with?('pg_')
+        if ident.start_with?('pg_') || row_functions.include?(ident)
           raise ValidationError,
                 "Rejected: PostgreSQL attribute-notation function '#{qualifier}.#{ident}' is not allowed."
         end
+
+        verify_single_table_column!(qualifier, ident, table_aliases[qualifier])
       end
 
-      def postgres_relation_maps(stripped)
-        table_aliases = {}
-        derived_cols = {}
-        SqlTableScanner.relation_factors(stripped).each do |factor|
+      def verify_single_table_column!(qualifier, ident, tables)
+        return unless tables && tables.size == 1 && !tables.include?(nil)
+
+        table = tables.first
+        columns = known_columns_for_table(table)
+        return unless columns && !columns.include?(ident)
+
+        raise ValidationError,
+              "Rejected: '#{qualifier}.#{ident}' is not a declared column on '#{table}' " \
+              '(PostgreSQL attribute-notation function syntax is not allowed).'
+      end
+
+      def postgres_relation_table_map(stripped)
+        SqlTableScanner.relation_factors(stripped).each_with_object(Hash.new { |h, k| h[k] = Set.new }) do |factor, map|
           ident = SqlTableScanner.send(:lead_identifier, factor)
           alias_name = sql_relation_alias(factor)
+          alias_key = alias_name ? sql_unquote(alias_name).downcase : nil
           if ident
             table = ident.split('.').last.to_s.downcase
-            table_aliases[table] = table
-            table_aliases[alias_name.downcase] = table if alias_name
-          elsif alias_name
-            record_derived_alias!(factor, alias_name.downcase, table_aliases, derived_cols)
+            map[table] << table
+            map[alias_key] << table if alias_key
+          elsif alias_key
+            map[alias_key] << nil
           end
         end
-        [table_aliases, derived_cols]
-      end
-
-      def record_derived_alias!(factor, key, table_aliases, derived_cols)
-        table_aliases[key] = nil
-        if derived_cols.key?(key) || derived_factor_has_column_list?(factor)
-          derived_cols[key] = nil
-          return
-        end
-
-        trimmed = factor.to_s.strip
-        body = trimmed.start_with?('(') ? extract_balanced_parens(trimmed, 0) : nil
-        derived_cols[key] = body ? postgres_subquery_projected_columns(body) : nil
-      end
-
-      def derived_factor_has_column_list?(factor)
-        tail_tokens = sql_policy_tokens(sql_relation_alias_tail(factor))
-        alias_idx = sql_token_text(tail_tokens, 0) == 'AS' ? 1 : 0
-        tail_tokens.dig(alias_idx + 1, :text) == '('
       end
 
       def known_columns_for_table(table)
@@ -2141,7 +2026,7 @@ module Woods
         clauses = {}
         query_levels = {}
         tokens.each_with_index.any? do |token, index|
-          clause = sql_clause_at_token(token, clauses, query_levels)
+          clause = sql_clause_at_token(token, clauses, query_levels, tokens, index)
           next false unless clause && !%w[FROM JOIN STRAIGHT_JOIN].include?(clause)
           next false unless sources.any? { |source| sql_unquote(token[:text]).casecmp?(source) }
 
@@ -2149,7 +2034,7 @@ module Woods
         end
       end
 
-      def sql_clause_at_token(token, clauses, query_levels)
+      def sql_clause_at_token(token, clauses, query_levels, tokens = nil, index = 0) # rubocop:disable Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
         word, depth = token.values_at(:text, :depth)
         keyword = word.upcase
         if word == '('
@@ -2161,6 +2046,10 @@ module Woods
           query_levels.delete(depth + 1)
         end
         query_levels[depth] = true if keyword == 'SELECT'
+        # `IS [NOT] DISTINCT FROM` is a comparison operator, not a FROM clause.
+        return clauses[depth] if keyword == 'FROM' && tokens && index.positive? &&
+                                 tokens[index - 1][:text].casecmp?('DISTINCT')
+
         boundaries = %w[SELECT FROM JOIN STRAIGHT_JOIN ON WHERE HAVING ORDER GROUP LIMIT OFFSET]
         clauses[depth] = keyword if query_levels[depth] && boundaries.include?(keyword)
         clauses[depth]

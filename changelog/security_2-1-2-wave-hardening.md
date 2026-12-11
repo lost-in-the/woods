@@ -1,7 +1,8 @@
 - Harden Console SQL & policy enforcement against PostgreSQL `--\r` line-comment termination, multiline `E'...'` string
-  continuations, derived-table/CTE attribute notation (allowing explicitly projected non-wildcard columns) and
-  `alias.*` function arguments (GHSA-grgf-cm4c-6pm9), 3-part catalog/composite table references, keyword-named columns
-  in FROM/JOIN clauses, parenthesized comma-joins, `NATURAL JOIN` / SQLite `MATCH`,
+  continuations, `IS DISTINCT FROM` clause-tracking bypasses, qualifier-independent row-accepting attribute-notation
+  functions (built-in + live `pg_proc` catalog) and `alias.*` function arguments (GHSA-grgf-cm4c-6pm9), 3-part
+  catalog/composite table references, keyword-named columns in FROM/JOIN clauses, parenthesized comma-joins,
+  `NATURAL JOIN` / SQLite `MATCH`,
   `sqlite_*` / `dbstat` system catalogs (enforced even when `console_blocked_tables` is empty), comment-hidden
   `EXPLAIN ANALY[SZ]E` / `FOR CONNECTION` / executable comments, `repeat`/`lpad`/`rpad`, un-gated `console_schema` /
   `console_pluck(distinct: true)`, case-insensitive redaction, decoded URL/Base64 credential scanning, and `0o600`

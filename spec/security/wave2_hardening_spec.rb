@@ -12,6 +12,8 @@ require 'woods/extractors/configuration_extractor'
 require 'woods/extractors/middleware_argument'
 require 'woods/extractors/package_extractor'
 require 'woods/git_command'
+require 'woods/git_history'
+require 'woods/git_provenance'
 require 'woods/mcp/origin_policy'
 require 'woods/storage/qdrant'
 require 'woods/util/host_guard'
@@ -59,41 +61,44 @@ RSpec.describe 'Wave 2 security hardening (2.1.2)' do
       end
     end
 
-    it 'allows explicitly projected derived/CTE columns while refusing attribute calls and wildcards' do
-      expect do
-        executor.send(:refuse_postgres_attribute_function_calls!, 'SELECT x.id FROM (SELECT id FROM users) x LIMIT 1')
-      end.not_to raise_error
+    it 'refuses T1-T8 PostgreSQL row-function attribute calls and preserves ordinary derived/CTE queries' do
+      [
+        'WITH a AS (SELECT id FROM users), x AS (SELECT * FROM users) SELECT x.concat FROM x LIMIT 1',
+        'SELECT "u".concat FROM users "u" LIMIT 1',
+        'SELECT 1 IS DISTINCT FROM 2, u.concat FROM users u LIMIT 1',
+        'WITH "x"AS (SELECT * FROM users) SELECT x.concat FROM x LIMIT 1',
+        'WITH é AS (SELECT * FROM users) SELECT é.concat FROM é LIMIT 1',
+        'SELECT x.concat FROM users x WHERE EXISTS (SELECT 1 FROM (SELECT 1 AS concat) x) LIMIT 1',
+        'SELECT x.concat FROM (SELECT ALL*, count(*) OVER concat FROM users WINDOW concat AS ()) x LIMIT 1',
+        'SELECT x.concat FROM posts p CROSS JOIN LATERAL (SELECT * FROM users) x LIMIT 1',
+        'SELECT t.concat FROM tenant2.people t LIMIT 1',
+        "SELECT concat('a', u.*, 'b') FROM users u"
+      ].each do |attack|
+        expect { executor.send(:refuse_postgres_attribute_function_calls!, attack) }
+          .to raise_error(Woods::Console::ValidationError), "Expected refusal for: #{attack}"
+      end
 
       expect do
-        executor.send(
-          :refuse_postgres_attribute_function_calls!,
-          'WITH t AS (SELECT user_id FROM orders) SELECT u.id FROM users u JOIN t ON t.user_id = u.id'
-        )
-      end.not_to raise_error
-
-      expect do
-        executor.send(
-          :refuse_postgres_attribute_function_calls!,
-          'SELECT x.concat FROM (SELECT * FROM users) x LIMIT 1'
-        )
+        executor.send(:refuse_composite_sql_projection!, 'SELECT 1 IS DISTINCT FROM 2, u::text FROM users u LIMIT 1')
       end.to raise_error(Woods::Console::ValidationError)
 
+      [
+        'SELECT x.id FROM (SELECT * FROM users) x LIMIT 1',
+        'SELECT x.lower FROM (SELECT lower(email) FROM users) x LIMIT 1',
+        'WITH t AS (SELECT user_id FROM orders) SELECT u.id FROM users u JOIN t ON t.user_id = u.id',
+        'SELECT u.id FROM users u WHERE u.id IN (SELECT u.user_id FROM posts u)'
+      ].each do |benign|
+        expect { executor.send(:refuse_postgres_attribute_function_calls!, benign) }
+          .not_to raise_error, "Unexpected refusal for: #{benign}"
+      end
+
+      pg_conn = double('PgConn', adapter_name: 'PostgreSQL', select_values: ['custom_row_leak'])
+      executor.instance_variable_set(:@connection, pg_conn)
       expect do
         executor.send(
           :refuse_postgres_attribute_function_calls!,
-          'SELECT x.concat FROM (SELECT id FROM users) x LIMIT 1'
+          'SELECT x.custom_row_leak FROM (SELECT * FROM users) x'
         )
-      end.to raise_error(Woods::Console::ValidationError)
-
-      expect do
-        executor.send(
-          :refuse_postgres_attribute_function_calls!,
-          'SELECT x.id FROM (SELECT id FROM users) x(a) LIMIT 1'
-        )
-      end.to raise_error(Woods::Console::ValidationError)
-
-      expect do
-        executor.send(:refuse_postgres_attribute_function_calls!, "SELECT concat('a', u.*, 'b') FROM users u")
       end.to raise_error(Woods::Console::ValidationError)
     end
 
@@ -165,11 +170,24 @@ RSpec.describe 'Wave 2 security hardening (2.1.2)' do
   end
 
   describe Woods::DiagnosticRedaction do
-    it 'preserves English "bearer token" prose while redacting real Bearer secrets' do
+    it 'preserves English "bearer token" prose while redacting real and dotted Bearer secrets (T9)' do
       msg = 'ConfigurationError: bearer token must be at least 32 characters (got 5)'
       expect(described_class.redact(msg)).to eq(msg)
       expect(described_class.redact('Authorization: Bearer tok-secret-999'))
         .to eq('Authorization: Bearer [REDACTED]')
+      %w[header.payload.signature token.xyz auth.secret credentials.abc].each do |dotted|
+        expect(described_class.redact("Bearer #{dotted}")).to eq('Bearer [REDACTED]')
+      end
+    end
+  end
+
+  describe 'GitCommand::CHILD_ENV propagation in GitProvenance and GitHistory' do
+    it 'passes CHILD_ENV to Open3 in GitProvenance#rev_parse and GitHistory#repository_prefix' do
+      ok = instance_double(Process::Status, success?: true)
+      expect(Open3).to receive(:capture3).with(Woods::GitCommand::CHILD_ENV, 'git', any_args).twice
+                                         .and_return(["main\n", '', ok])
+      Woods::GitProvenance.new(root: '/tmp').send(:rev_parse, 'HEAD')
+      Woods::GitHistory.new(root: '/tmp', logger: double.as_null_object).send(:repository_prefix)
     end
   end
 end
