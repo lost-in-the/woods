@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.6] - 2026-12-11
+
 ### Security
 
 - **Security:** Raw `console_sql` is now disabled by default behind an explicit `config.console_sql_enabled = true` / `WOODS_CONSOLE_SQL_ENABLED=true` opt-in (in addition to `console_embedded_read_tools = true` in embedded mode), while `console_query` remains available under `console_embedded_read_tools = true`; raw SQL column redaction is documented as best-effort alongside PostgreSQL attribute-notation, keyword-alias, and sequence-function (`nextval`, `setval`, `set_config`) defenses. See GHSA-grgf-cm4c-6pm9.
