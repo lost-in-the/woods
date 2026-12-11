@@ -7,6 +7,7 @@ require 'set'
 require_relative 'ast/parser'
 require_relative 'flow_analysis/operation_extractor'
 require_relative 'flow_document'
+require_relative 'index_file'
 
 module Woods
   # Orchestrates execution flow tracing from an entry point through the dependency graph.
@@ -372,6 +373,7 @@ module Woods
     #
     # @param unit_id [String] Unit identifier
     # @return [Hash, nil] symbolized unit data, or nil when no file matched
+    # @raise [IOError] see {#read_unit}
     def load_unit(unit_id)
       memoize(@unit_cache, unit_id) { read_unit(unit_id) }
     end
@@ -382,6 +384,13 @@ module Woods
     # Falls back to legacy {Extractor#safe_filename} for older indexes.
     # Searches across type subdirectories since the extractor writes to
     # `<output_dir>/<type>/<filename>.json`.
+    #
+    # The first entry found at a unit's file name is read through
+    # {IndexFile}, whatever it is, so a symlinked type directory or unit
+    # file, a unit path that is not a regular file, or a body naming another
+    # unit refuses the flow instead of being followed or passed over.
+    #
+    # @raise [IOError] when the unit's file cannot be trusted
     def read_unit(unit_id)
       base = unit_id.gsub('::', '__').gsub(/[^a-zA-Z0-9_-]/, '_')
       digest = Digest::SHA256.hexdigest(unit_id)[0, 8]
@@ -392,23 +401,49 @@ module Woods
 
       filenames.each do |filename|
         Dir.children(@extracted_dir).sort.each do |directory|
-          dir_path = File.join(@extracted_dir, directory)
-          next unless File.lstat(dir_path).directory?
+          next unless unit_entry?(directory, filename)
 
-          path = File.join(dir_path, filename)
-          begin
-            File.lstat(path)
-          rescue Errno::ENOENT
-            next
-          end
+          # IndexFile reads UTF-8 whatever the locale: the extractor writes the
+          # routes-comment header in source_code using Unicode box-drawing
+          # characters, which a US-ASCII read rejects before JSON parsing.
+          data = IndexFile.parse_json(read_unit_file(directory, filename), File.join(directory, filename),
+                                      symbolize_names: true)
+          raise IOError, "unit identity mismatch: #{directory}/" unless data.is_a?(Hash) && data[:identifier] == unit_id
 
-          return JSON.parse(AtomicFile.read_contained(path, root: @extracted_dir), symbolize_names: true)
-        rescue Errno::ENOENT, JSON::ParserError
+          return data
+        rescue JSON::ParserError
           next
         end
       end
 
       nil
+    end
+
+    # @param directory [String] a child of the extracted directory
+    # @param filename [String] a unit file name
+    # @return [Boolean] whether any entry, a link included, is at +filename+
+    #   in +directory+ (through +directory+ itself when it is a link), or
+    #   +directory+ is a link loop
+    def unit_entry?(directory, filename)
+      File.lstat(File.join(@extracted_dir, directory, filename))
+      true
+    rescue Errno::ELOOP
+      true
+    rescue SystemCallError
+      false
+    end
+
+    # @return [String] the unit file's content
+    # @raise [IOError] when the type directory or unit file is a symlink or
+    #   the unit path is not a regular file
+    def read_unit_file(directory, filename)
+      IndexFile.read(@extracted_dir, File.join(directory, filename))
+    rescue IndexFile::Refused => e
+      raise IOError, "symlink unit directory: #{directory}" if e.reason == :symlink && e.relative == directory
+      raise IOError, "symlink unit file: #{directory}/" if e.reason == :symlink
+      raise IOError, "non-regular unit file: #{directory}/" if e.reason == :non_regular
+
+      raise
     end
 
     # Extract route information from controller metadata.

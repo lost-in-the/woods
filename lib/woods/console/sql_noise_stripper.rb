@@ -36,7 +36,7 @@ module Woods
       #
       # @param sql [String] the SQL string to process
       # @return [String] a new string with all SQL comments removed
-      LINE_COMMENT   = /--[^\n]*/
+      LINE_COMMENT   = /--[^\n\r]*/
       BLOCK_COMMENT  = %r{/\*.*?\*/}m
 
       def self.strip_comments(sql)
@@ -78,7 +78,7 @@ module Woods
 
         # Strip dollar-quoted strings first so stray apostrophes inside them
         # do not interfere with the single-quote scanner.
-        out = dialect == :sqlite ? sql : sql.gsub(DOLLAR_QUOTED, "''")
+        out = dialect == :sqlite ? sql : strip_dollar_quoted(sql)
 
         pattern = dialect == :mysql ? SINGLE_QUOTED_MYSQL : SINGLE_QUOTED_POSTGRES
         out.gsub(pattern, "''")
@@ -128,9 +128,11 @@ module Woods
         end
 
         mysql = dialect == :mysql
+        postgres = dialect == :postgres
         out = +''
         i = 0
         len = sql.length
+        pg_escape_cont = false
 
         while i < len
           ch = sql[i]
@@ -138,14 +140,16 @@ module Woods
           output_start = out.length
 
           if ch == "'"
+            is_pg_escape = postgres && (pg_escape_cont || postgres_escape_string?(sql, i))
+            pg_escape_cont = false
             close = single_quote_end(
               sql, i,
-              backslash_escapes: (mysql && !no_backslash_escapes) ||
-                (dialect == :postgres && postgres_escape_string?(sql, i))
+              backslash_escapes: (mysql && !no_backslash_escapes) || is_pg_escape
             )
             if close
               out << "''"
               i = close
+              pg_escape_cont = postgres_escape_continues?(sql, i) if is_pg_escape
             else
               # Unterminated literal — never under-detect; keep the char.
               out << ch
@@ -187,7 +191,7 @@ module Woods
               i += 1
             end
           elsif dash_comment?(sql, i, mysql: mysql) || (mysql && ch == '#')
-            nl = sql.index("\n", i)
+            nl = line_comment_end(sql, i, postgres: dialect == :postgres)
             i = nl || len
           elsif sql[i, 3] == '/*!' || sql[i, 4] == '/*M!'
             close = block_comment_end(sql, i, nested: dialect == :postgres)
@@ -225,6 +229,7 @@ module Woods
               i += 1
             end
           else
+            pg_escape_cont = false unless ch.match?(/[ \t\f\v\n\r]/)
             out << ch
             i += 1
           end
@@ -263,6 +268,35 @@ module Woods
         modes = dialect == :mysql && mysql_modes.nil? ? MYSQL_QUOTE_MODES : [mysql_modes || {}]
         modes.map { |mode| strip_noise(sql, dialect: dialect, **mode) }.uniq
       end
+
+      # PostgreSQL's lexer terminates `--` line comments on CR (`\r`) as well
+      # as LF (`\n`). MySQL and SQLite terminate line comments on LF only.
+      def self.line_comment_end(sql, index, postgres:)
+        sql.index(postgres ? /[\n\r]/ : "\n", index)
+      end
+      private_class_method :line_comment_end
+
+      # Linear-time dollar-quoted literal stripper for {.strip_literals} (avoids
+      # catastrophic backtracking on repeated `$tag$` inputs).
+      def self.strip_dollar_quoted(sql)
+        return sql unless sql.include?('$')
+
+        out = +''
+        i = 0
+        len = sql.length
+        while i < len
+          if sql[i] == '$' && !preceded_by_word_char?(sql, i) && (tag = dollar_tag_at(sql, i)) &&
+             (close = sql.index(tag, i + tag.length))
+            out << "''"
+            i = close + tag.length
+          else
+            out << sql[i]
+            i += 1
+          end
+        end
+        out
+      end
+      private_class_method :strip_dollar_quoted
 
       # MySQL requires whitespace/control after --; otherwise it is subtraction.
       def self.dash_comment?(sql, index, mysql:)
@@ -349,6 +383,43 @@ module Woods
         quote_index < 2 || !sql[quote_index - 2].match?(/[A-Za-z0-9_$\u0080-\u{10ffff}]/u)
       end
       private_class_method :postgres_escape_string?
+
+      # PostgreSQL joins adjacent single-quoted literals separated by whitespace
+      # (and/or comments) containing at least one newline (`\n` or `\r`). When
+      # the leading literal is an `E'...'` escape string, every continuation
+      # segment stays in escape-string mode (`\'` escapes quotes).
+      def self.postgres_escape_continues?(sql, index) # rubocop:disable Metrics/CyclomaticComplexity,Metrics/MethodLength,Metrics/PerceivedComplexity
+        pos = index
+        len = sql.length
+        saw_newline = false
+        while pos < len
+          c = sql[pos]
+          if ["\n", "\r"].include?(c)
+            saw_newline = true
+            pos += 1
+          elsif [' ', "\t", "\f", "\v"].include?(c)
+            pos += 1
+          elsif sql[pos, 2] == '--'
+            nl = line_comment_end(sql, pos, postgres: true)
+            return false unless nl
+
+            saw_newline = true
+            pos = nl + 1
+          elsif sql[pos, 2] == '/*'
+            c_end = block_comment_end(sql, pos, nested: true)
+            return false unless c_end
+
+            saw_newline ||= sql[pos...c_end].match?(/[\n\r]/)
+            pos = c_end
+          elsif c == "'"
+            return saw_newline
+          else
+            return false
+          end
+        end
+        false
+      end
+      private_class_method :postgres_escape_continues?
     end # rubocop:enable Metrics/ModuleLength
   end
 end

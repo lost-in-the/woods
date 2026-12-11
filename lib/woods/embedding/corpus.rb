@@ -3,6 +3,7 @@
 require 'json'
 require_relative '../atomic_file'
 require_relative '../generation'
+require_relative '../index_file'
 
 module Woods
   class Error < StandardError; end unless defined?(Woods::Error)
@@ -21,7 +22,8 @@ module Woods
       def load
         native? ? published_units : legacy_units
       rescue IOError, SystemCallError, JSON::ParserError, EncodingError, ArgumentError => e
-        raise Incomplete, "Embedding input incomplete: #{e.message}. Repair or rebuild extraction before embedding."
+        raise Incomplete, "Embedding input incomplete: #{IndexFile.failure_detail(e)}. " \
+                          'Repair or rebuild extraction before embedding.', cause: IndexFile.failure_cause(e)
       end
 
       private
@@ -29,7 +31,8 @@ module Woods
       def native?
         path = File.join(@output_dir, Generation::FILENAME)
         if File.exist?(path)
-          marker = JSON.parse(AtomicFile.read(path))
+          text = IndexFile.read(@output_dir, Generation::FILENAME)
+          marker = Woods::IndexFile.parse_json(text, Generation::FILENAME, expect: Hash)
           raise IOError, 'invalid generation marker' unless marker.is_a?(Hash)
         end
 
@@ -79,14 +82,30 @@ module Woods
 
       # Pre-pointer indexes may use arbitrary filenames and have no manifest
       # or authoritative listing. Keep that input contract, but never silently
-      # omit unreadable JSON before reconciling persisted identities.
+      # omit unreadable JSON before reconciling persisted identities: a match
+      # the index read refuses (a symlink, a non-regular file) makes the input
+      # incomplete rather than being skipped.
       def legacy_units
-        Dir.glob(File.join(@output_dir, '**', '*.json')).filter_map do |path|
-          relative = path.delete_prefix("#{@output_dir}/")
-          next if relative.start_with?('dumps/', 'payloads/') || File.basename(path) == 'checkpoint.json'
+        refuse_linked_directories!
+        Dir.glob('**/*.json', base: @output_dir.to_s).filter_map do |relative|
+          next if relative.start_with?('dumps/', 'payloads/') || File.basename(relative) == 'checkpoint.json'
 
-          data = JSON.parse(AtomicFile.read(path))
+          data = Woods::IndexFile.parse_json(IndexFile.read(@output_dir, relative), relative)
           data if data.is_a?(Hash) && data.key?('type') && data.key?('identifier')
+        end
+      end
+
+      # `**` never descends a linked directory, so the units under one would
+      # be left out without a word. Name it instead. dumps/ (and payloads/)
+      # are not embedding input, and the layout lets them be contained links.
+      #
+      # @raise [IndexFile::Refused]
+      def refuse_linked_directories!
+        Dir.glob('**/*', File::FNM_DOTMATCH, base: @output_dir.to_s).each do |relative|
+          next if %w[dumps payloads].include?(relative) || relative.start_with?('dumps/', 'payloads/')
+
+          path = File.join(@output_dir.to_s, relative)
+          raise IndexFile::Refused.new(:symlink, relative) if File.symlink?(path) && File.directory?(path)
         end
       end
     end

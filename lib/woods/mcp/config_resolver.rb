@@ -184,6 +184,9 @@ module Woods
         opts[:host] = stored.embedding_provider[:host] if stored.embedding_provider[:host]
         opts[:num_ctx] = stored.embedding_provider[:num_ctx] if stored.embedding_provider[:num_ctx]
         opts[:read_timeout] = stored.embedding_provider[:read_timeout] if stored.embedding_provider[:read_timeout]
+        if stored.embedding_provider[:connection_wait_timeout]
+          opts[:connection_wait_timeout] = stored.embedding_provider[:connection_wait_timeout]
+        end
         if stored.dimension.positive?
           opts[provider_sym == :fake ? :dimension : :expected_dimensions] = stored.dimension
         end
@@ -255,6 +258,7 @@ module Woods
 
           require 'active_record'
           options[:connection] = ActiveRecord::Base.establish_connection(url).connection
+          options[:owns_connection] = true
         end
         config.vector_store_options = options unless options.empty?
       end

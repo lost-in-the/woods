@@ -49,8 +49,66 @@ cwd="${cwd%/}"
 [ -n "$cwd" ] || exit 0
 [ -d "$cwd" ] || exit 0
 configured_output="${WOODS_OUTPUT:-tmp/woods}"
-case "$configured_output" in /*) tmp_dir="$configured_output" ;; *) tmp_dir="$cwd/$configured_output" ;; esac
-[ -f "$tmp_dir/generation.json" ] || exit 0
+while [ "${configured_output#./}" != "$configured_output" ]; do
+  configured_output="${configured_output#./}"
+done
+while [ "$configured_output" != "/" ] && [ "${configured_output%/}" != "$configured_output" ]; do
+  configured_output="${configured_output%/}"
+done
+[ -n "$configured_output" ] || exit 0
+case "$configured_output" in
+  /*)
+    case "/$configured_output/" in */../*|*/./*) exit 0 ;; esac
+    tmp_dir="$configured_output"
+    ;;
+  *)
+    case "/$configured_output/" in */../*|*/./*|*//*) exit 0 ;; esac
+    tmp_dir="$cwd/$configured_output"
+    check_parent="$tmp_dir"
+    while [ "$check_parent" != "$cwd" ]; do
+      [ ! -L "$check_parent" ] || exit 0
+      check_parent="${check_parent%/*}"
+    done
+    ;;
+esac
+[ ! -L "$tmp_dir" ] || exit 0
+[ ! -L "$tmp_dir/generation.json" ] && [ -f "$tmp_dir/generation.json" ] || exit 0
+# Source roots the published index declares (woods-extract --source-root),
+# handed to the generated predicate; a missing or malformed manifest declares
+# none, and that is silent on purpose.
+declared_roots() {
+  local payload_dir manifest check_dir
+  if command -v jq >/dev/null 2>&1; then
+    payload_dir="$(jq -r '.payload // ""' "$tmp_dir/generation.json" 2>/dev/null)" || return 0
+  elif command -v ruby >/dev/null 2>&1; then
+    payload_dir="$(
+      ruby -EUTF-8:UTF-8 -rjson -e 'print JSON.parse(File.read(ARGV[0]))["payload"].to_s' \
+        "$tmp_dir/generation.json" 2>/dev/null
+    )" || return 0
+  else
+    return 0
+  fi
+  if [ -n "$payload_dir" ]; then
+    case "$payload_dir" in /*) return 0 ;; esac
+    case "/$payload_dir/" in */../*|*/./*|*//*) return 0 ;; esac
+    check_dir="$tmp_dir/$payload_dir"
+    while [ "$check_dir" != "$tmp_dir" ]; do
+      [ ! -L "$check_dir" ] || return 0
+      check_dir="${check_dir%/*}"
+    done
+  fi
+  manifest="$tmp_dir/${payload_dir:+$payload_dir/}source_inputs.json"
+  [ ! -L "$manifest" ] && [ -f "$manifest" ] || return 0
+  if command -v jq >/dev/null 2>&1; then
+    jq -r '(.extra_roots // []) | map(select(type == "string")) | join(":")' "$manifest" 2>/dev/null || true
+  else
+    ruby -EUTF-8:UTF-8 -rjson \
+      -e 'r = JSON.parse(File.read(ARGV[0]))["extra_roots"]; print Array(r).grep(String).join(":")' \
+      "$manifest" 2>/dev/null || true
+  fi
+}
+WOODS_DECLARED_ROOTS="$(declared_roots)"
+export WOODS_DECLARED_ROOTS
 source "$hook_dir/woods-input-rules.sh" || exit 0
 # Validate every member before publishing the event. Missing/deleted paths are
 # allowed; symlink components are deliberately unsupported, including escapes.
@@ -84,7 +142,17 @@ log="$tmp_dir/hook.log"
 queue="$tmp_dir/hook-pending"
 run_lock="$tmp_dir/hook.lock"
 run_lock_dir="$tmp_dir/hook.lock.d"
+legacy_pending="$tmp_dir/hook-pending.txt"
+legacy_lock="$tmp_dir/hook-pending.lock"
+legacy_lock_dir="$tmp_dir/hook-pending.lock.d"
+for guarded_path in "$log" "$queue" "$run_lock" "$run_lock_dir" "$legacy_pending" "$legacy_lock" "$legacy_lock_dir"; do
+  if [ -L "$guarded_path" ]; then
+    printf '[Woods hooks] Refusing symlinked hook state path; no refresh queued.\n' >&2
+    exit 0
+  fi
+done
 mkdir -p "$queue" || exit 0
+[ ! -L "$queue" ] && [ -d "$queue" ] || exit 0
 # Files are immutable once published. A killed worker never destroys its batch.
 enqueue() {
   event="$queue/$$.$RANDOM.$RANDOM"
@@ -171,21 +239,26 @@ run_batch() {
   set -m
   ( exec 8>&-; cd "$cwd" || exit 1; exec $rake "woods:hook_refresh[$encoded]" ) >>"$log" 2>&1 &
   runner=$!
+  # The runner may get TERM (a chance to shut down cleanly) because the timer
+  # sends it no sooner than a second after the fork, long after the runner has
+  # shed the hook's inherited traps. The timer itself is stopped with KILL.
   ( exec 8>&-; sleep "$remaining"; kill -TERM -- "-$runner" 2>/dev/null; sleep 1; kill -KILL -- "-$runner" 2>/dev/null ) >/dev/null 2>&1 &
   timer=$!
+  # Not a tracked job: bash prints "Terminated" for a tracked job it reaps
+  # between commands, which would reach the hook's stderr.
+  disown "$timer" 2>/dev/null || true
   wait "$runner" 2>/dev/null
   result=$?
   kill -KILL -- "-$runner" 2>/dev/null || true
   runner=""
-  kill -TERM -- "-$timer" 2>/dev/null || true
-  wait "$timer" 2>/dev/null || true
+  kill -KILL -- "-$timer" 2>/dev/null || true
   timer=""
   set +m
   return "$result"
 }
 cleanup() {
   [ -z "${runner:-}" ] || kill -KILL -- "-$runner" 2>/dev/null || true
-  [ -z "${timer:-}" ] || kill -TERM -- "-$timer" 2>/dev/null || true
+  [ -z "${timer:-}" ] || kill -KILL -- "-$timer" 2>/dev/null || true
   if [ "${legacy_directory_owned:-0}" = 1 ]; then
     rmdir "$tmp_dir/hook-pending.lock.d" 2>/dev/null || true
   fi
@@ -199,11 +272,14 @@ trap 'cleanup' EXIT
 # A crash during import can duplicate an event but cannot erase its obligation.
 legacy_pending="$tmp_dir/hook-pending.txt"
 if [ -s "$legacy_pending" ]; then
+  if [ -L "$legacy_pending" ] || [ -L "$legacy_lock" ] || [ -L "$legacy_lock_dir" ]; then
+    exit 0
+  fi
   if have_flock; then
-    exec 7>"$tmp_dir/hook-pending.lock"
+    exec 7>"$legacy_lock"
     flock -n 7 || exit 0
   else
-    if ! mkdir "$tmp_dir/hook-pending.lock.d" 2>/dev/null; then
+    if ! mkdir "$legacy_lock_dir" 2>/dev/null; then
       printf 'Legacy queue import deferred: hook-pending.lock.d is busy; both queues retained.\n' >>"$log"
       exit 0
     fi
@@ -241,6 +317,7 @@ while :; do
   batch_bytes=0
   batch_events=0
   for candidate in "${candidates[@]}"; do
+    [ ! -L "$candidate" ] && [ -f "$candidate" ] || continue
     event_bytes="$(wc -c <"$candidate")"
     if command -v jq >/dev/null 2>&1; then
       event_count="$(jq 'if type == "array" then length else 1 end' "$candidate")" || break

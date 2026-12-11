@@ -85,6 +85,14 @@ module Woods
         -> { config.console_embedded_read_tools }
       end
 
+      # Deferred raw-SQL opt-in flag for {Woods::Console::RackMiddleware},
+      # resolved when the embedded server is first built.
+      #
+      # @return [Proc] arity-0 proc returning the configured flag (or nil for env fallback)
+      def console_sql_enabled_proc
+        -> { config.console_sql_enabled }
+      end
+
       # The live configuration, initialized to defaults when the host never
       # called Woods.configure — the console stack is mounted in every app
       # now, so nothing here may assume a configure block ran.

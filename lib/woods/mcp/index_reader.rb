@@ -8,6 +8,7 @@ require 'pathname'
 require 'set'
 
 require_relative '../generation'
+require_relative '../index_file'
 require_relative '../source_inputs/status'
 require_relative 'search_results'
 require_relative '../retrieval/scope'
@@ -354,10 +355,7 @@ module Woods
       # @return [String, nil] SUMMARY.md content, or nil if not present
       def summary
         ensure_fresh!
-        @summary ||= begin
-          path = current_payload_dir.join('SUMMARY.md')
-          path.exist? || path.symlink? ? read_utf8(path) : nil
-        end
+        @summary ||= IndexFile.read_if_present(current_payload_dir, 'SUMMARY.md')
       end
 
       # @return [Woods::DependencyGraph] Graph loaded from disk
@@ -376,6 +374,9 @@ module Woods
       #
       # @param identifier [String] Unit identifier (e.g. "Post", "Api::V1::HealthController")
       # @return [Hash, nil] Full unit data or nil if not found
+      # @raise [IOError] when the unit file or its type directory is a
+      #   symlink, the unit path is not a regular file, or its body names
+      #   another identifier
       def find_unit(identifier, type: nil)
         if type
           return with_pinned_generation do
@@ -390,7 +391,12 @@ module Woods
         location = identifier_map[identifier]
         return nil unless location
 
-        load_unit(location[:type_dir], location[:filename])
+        unit = load_unit(location[:type_dir], location[:filename])
+        unless unit.is_a?(Hash) && unit['identifier'] == identifier
+          raise IOError, "unit identity mismatch: #{location[:type_dir]}/"
+        end
+
+        unit
       end
 
       # The unit +identifier+ names in a directory family, whatever its member
@@ -481,7 +487,10 @@ module Woods
       # dispatch thread indefinitely. Ruby 3.2+ can enforce a per-match limit
       # at the engine level (Regexp.new(timeout:)); on older Rubies the
       # pattern compiles without one and this constant is unused.
-      SEARCH_PATTERN_TIMEOUT = 1.0
+      SEARCH_PATTERN_TIMEOUT = 0.1
+      DEFAULT_SEARCH_PHASE1_MAX_SECONDS = 10
+      LEGACY_REGEX_MAX_LENGTH = 256
+      LEGACY_UNSAFE_REGEX = /[+*?{]|\\[1-9]|\\k</
 
       # Search units by case-insensitive pattern.
       #
@@ -536,14 +545,21 @@ module Woods
 
         # When only prefix/suffix are provided, the regex acts as a match-all
         # wildcard so the existing phase-1/phase-2 pipeline still works.
-        pattern = compile_search_pattern(query.to_s.empty? ? '.*' : query)
+        raw_query = query.to_s.empty? ? '.*' : query
+        legacy_literal_fallback = raw_query != '.*' && unsafe_legacy_regex?(raw_query)
+        pattern = compile_search_pattern(raw_query)
         max_scan_env = ENV.fetch('WOODS_SEARCH_MAX_SCAN', '').to_s.strip
         max_scan = max_scan_env.empty? ? DEFAULT_SEARCH_MAX_SCAN : max_scan_env.to_i
         max_scan = DEFAULT_SEARCH_MAX_SCAN if max_scan <= 0
 
         results = SearchResults.new(limit: limit)
         notes = []
+        if legacy_literal_fallback
+          notes << 'pattern fell back to literal match on Ruby < 3.2 ' \
+                   '(quantifiers/backreferences disabled without Regexp timeout)'
+        end
         phase2_scanned = 0
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
         begin
           dirs = types ? types.map { |type| UNIT_TYPE_TO_DIR.fetch(type) }.uniq : TYPE_DIRS
@@ -561,20 +577,20 @@ module Woods
                         else
                           entries
                         end
-              if entries.size > 1
-                matching_count = entries.count do |entry|
-                  identifier_passes_filters?(entry['identifier'], pattern, prefix, suffix)
-                end
-                if matching_count > entries.size / 2.0
-                  notes << "broad pattern matched #{matching_count}/#{entries.size} entries in #{dir}"
-                end
-              end
+              matching_count = 0
+              search_identifier = fields.include?('identifier')
 
               entries.each do |entry|
+                if Process.clock_gettime(Process::CLOCK_MONOTONIC) - started >= DEFAULT_SEARCH_PHASE1_MAX_SECONDS
+                  results.stop('scan_budget')
+                  throw :search_done
+                end
+
                 id = entry['identifier']
                 next unless identifier_passes_prefix_suffix?(id, prefix, suffix)
 
-                if fields.include?('identifier') && pattern.match?(id)
+                if search_identifier && pattern.match?(id)
+                  matching_count += 1
                   type_name = search_entry_type(entry, dir, results)
                   next unless type_name
 
@@ -582,10 +598,16 @@ module Woods
                   throw :search_done if results.result_limit_reached?
 
                   next
+                elsif !search_identifier && entries.size > 1 && pattern.match?(id)
+                  matching_count += 1
                 end
                 next unless fields.include?('metadata') || fields.include?('source_code')
 
                 (phase2_queues[dir] ||= []) << [entry, dir]
+              end
+
+              if entries.size > 1 && matching_count > entries.size / 2.0
+                notes << "broad pattern matched #{matching_count}/#{entries.size} entries in #{dir}"
               end
             end
 
@@ -969,15 +991,10 @@ module Woods
           return if expected_dir == @index_dir
 
           # Intentionally outlives this method; the last overlapping pin
-          # closes it in #release_payload_retention_pin.
-          manifest_path = expected_dir.join('manifest.json').to_s
-          flags = File::RDONLY | File::NONBLOCK
-          flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
-          file = File.open(manifest_path, flags) # rubocop:disable Style/FileOpen
-          unless file.stat.file?
-            file.close
-            raise IOError, "non-regular index artifact: #{manifest_path}"
-          end
+          # closes it in #release_payload_retention_pin. Opened through
+          # {IndexFile.open_file}: a linked or special manifest ends the loop
+          # as a refusal (corrupt_artifact) instead of being pinned or retried.
+          file = IndexFile.open_file(expected_dir.join('manifest.json'), File::RDONLY)
           file.flock(File::LOCK_SH)
           marker = published_marker
           resolved = resolve_payload_dir(marker)
@@ -1187,9 +1204,19 @@ module Woods
       # @param query [String] Raw regex pattern
       # @return [Regexp] Compiled case-insensitive pattern
       def compile_search_pattern(query)
-        compile_case_insensitive_pattern(query)
+        source = unsafe_legacy_regex?(query) ? Regexp.escape(query) : query
+        compile_case_insensitive_pattern(source)
       rescue RegexpError
         compile_case_insensitive_pattern(Regexp.escape(query))
+      end
+
+      def unsafe_legacy_regex?(query)
+        return false if Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.2')
+
+        str = query.to_s
+        return false if str == '.*'
+
+        str.bytesize > LEGACY_REGEX_MAX_LENGTH || str.match?(LEGACY_UNSAFE_REGEX)
       end
 
       # @param pattern [String] Regex source (already escaped when falling back)
@@ -1236,7 +1263,7 @@ module Woods
       # @return [Array, nil] opaque signature, or nil when there is no
       #   generation file
       def generation_signature
-        stat = File.stat(@generation.path)
+        stat = File.lstat(@generation.path)
         [stat.mtime.to_f, stat.ctime.to_f, stat.size, stat.ino]
       rescue Errno::ENOENT
         nil
@@ -1387,13 +1414,17 @@ module Woods
       # validated index must list +identifier+, and the unit body must name it
       # (see {#read_published_unit}). Callers hold the generation pin.
       def typed_unit(dir, identifier)
+        raise IOError, "symlink unit directory: #{dir}" if current_payload_dir.join(dir).symlink?
         return nil unless index_identifier_set(dir).include?(identifier)
 
         read_published_unit(dir, identifier)
       end
 
       def published_unit_entries(dir)
-        index_path = checked_index_path(dir)
+        raise IOError, "symlink unit directory: #{dir}" if current_payload_dir.join(dir).symlink?
+
+        index_path = current_payload_dir.join(dir, '_index.json')
+        raise IOError, "symlink unit index: #{dir}" if index_path.symlink?
 
         expected = manifest.dig('counts', dir)
         raise IOError, "missing unit index: #{dir}/_index.json" if !index_path.file? && expected.to_i.positive?
@@ -1410,23 +1441,23 @@ module Woods
       def read_published_unit(dir, identifier)
         base = identifier.gsub('::', '__').gsub(/[^a-zA-Z0-9_-]/, '_')
         filename = "#{base}_#{Digest::SHA256.hexdigest(identifier)[0, 8]}.json"
-        path = checked_unit_directory(dir).join(filename)
-        raise IOError, "symlink unit file: #{dir}/#{filename}" if path.symlink?
+        path = current_payload_dir.join(dir, filename)
+        raise IOError, "symlink unit file: #{dir}/" if path.symlink?
 
-        raise IOError, "non-regular unit file: #{dir}/#{filename}" unless path.lstat.file?
+        raise IOError, "non-regular unit file: #{dir}/" unless path.lstat.file?
 
-        data = open_unit(path.to_s) do |file|
+        data = File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+          raise IOError, "non-regular unit file: #{dir}/" unless file.stat.file?
+
           # Decode the checked descriptor's bytes as UTF-8, independent of the
           # process locale. JSON parsers may accept invalid UTF-8 verbatim, so
           # validate before parsing instead of replacing malformed source bytes.
           content = file.binmode.read.force_encoding(Encoding::UTF_8)
-          raise JSON::ParserError, "invalid UTF-8 in unit file: #{dir}/#{filename}" unless content.valid_encoding?
+          raise JSON::ParserError, "invalid UTF-8 in unit file: #{dir}/" unless content.valid_encoding?
 
-          JSON.parse(content)
+          Woods::IndexFile.parse_json(content, "#{dir}/#{filename}", expect: Hash)
         end
-        unless valid_published_unit?(data, dir, identifier)
-          raise IOError, "typed unit identity mismatch: #{dir}/#{filename}"
-        end
+        raise IOError, "typed unit identity mismatch: #{dir}/" unless valid_published_unit?(data, dir, identifier)
 
         data
       end
@@ -1435,15 +1466,19 @@ module Woods
         data.is_a?(Hash) && data['identifier'] == identifier && UNIT_TYPES_BY_DIR.fetch(dir).include?(data['type'])
       end
 
-      # Read and cache an _index.json file for a type directory.
+      # Read and cache an _index.json file for a type directory. Read through
+      # {IndexFile}, so a symlinked type directory or index file, or one that
+      # is not a regular file, raises instead of being listed.
       def read_index(dir)
-        path = checked_index_path(dir)
         @index_cache ||= {}
-        @index_cache[dir] ||= if path.file?
-                                open_unit(path.to_s) { |file| JSON.parse(file.read.force_encoding(Encoding::UTF_8)) }
-                              else
-                                []
-                              end
+        @index_cache[dir] ||= begin
+          text = IndexFile.read_if_present(current_payload_dir, File.join(dir, '_index.json'))
+          text ? Woods::IndexFile.parse_json(text, File.join(dir, '_index.json'), expect: Array) : []
+        rescue IndexFile::Refused => e
+          raise IOError, "symlink unit directory: #{dir}" if e.reason == :symlink && e.relative == dir
+
+          raise
+        end
       end
 
       # Load a unit JSON file with LRU cache eviction.
@@ -1460,13 +1495,26 @@ module Woods
       # wrong answer, but a leak.
       #
       # Values are unaffected either way: both threads parse the same file.
+      #
+      # The file is opened once without following a symlink and judged by
+      # its own descriptor, so the cache never answers for a path that is now
+      # a symlink, and the guards match {#read_published_unit}'s.
+      #
+      # @raise [IOError] when the type directory or unit file is a symlink, or
+      #   the unit path is not a regular file
       def load_unit(type_dir, filename)
+        raise IOError, "symlink unit directory: #{type_dir}" if current_payload_dir.join(type_dir).symlink?
+        raise IOError, "symlink unit index: #{type_dir}" if current_payload_dir.join(type_dir, '_index.json').symlink?
+
         cache_key = "#{type_dir}/#{filename}"
-        path = checked_index_path(type_dir).dirname.join(filename)
-        raise IOError, "symlink unit file: #{type_dir}/#{filename}" if path.symlink?
+        path = current_payload_dir.join(type_dir, filename)
+        raise IOError, "symlink unit file: #{type_dir}/" if path.symlink?
 
         open_unit(path.to_s) do |file|
-          signature = unit_file_signature(file.stat)
+          stat = file.stat
+          raise IOError, "non-regular unit file: #{type_dir}/" unless stat.file?
+
+          signature = unit_file_signature(stat)
           cached = @cache_mutex.synchronize do
             if @unit_cache.key?(cache_key) && @unit_cache_signatures[cache_key] == signature
               # Move to end (most recently used)
@@ -1482,7 +1530,7 @@ module Woods
           end
           return cached if cached
 
-          data = JSON.parse(file.read)
+          data = Woods::IndexFile.parse_json(file.read, "#{type_dir}/#{filename}", expect: Hash)
 
           @cache_mutex.synchronize do
             # Evict oldest if at capacity
@@ -1505,45 +1553,26 @@ module Woods
         [stat.dev, stat.ino, stat.size, stat.mtime.to_r, stat.ctime.to_r]
       end
 
-      def checked_index_path(dir)
-        path = checked_unit_directory(dir).join('_index.json')
-        raise IOError, "symlink unit index: #{dir}" if path.symlink?
-
-        path
-      end
-
-      def checked_unit_directory(dir)
-        directory = current_payload_dir.join(dir)
-        raise IOError, "symlink unit directory: #{dir}" if directory.symlink?
-
-        directory
-      end
-
       def open_unit(path)
-        File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
-          raise IOError, "symlink unit directory: #{File.dirname(path)}" if File.symlink?(File.dirname(path))
-          raise IOError, "non-regular unit file: #{path}" unless file.stat.file?
-
-          yield file.binmode
+        File.open(path, IndexFile::OPEN_FLAGS) do |file|
+          file.binmode
+          yield file
         end
-      end
-
-      # Read an index artifact as UTF-8, whatever the host locale.
-      #
-      # Read an index artifact as UTF-8, whatever the host locale, refusing
-      # symlinks and non-regular files at the opened file descriptor.
-      #
-      # @param path [Pathname] Artifact path inside the loaded generation
-      # @return [String] Contents, tagged UTF-8
-      def read_utf8(path)
-        Woods::AtomicFile.read_contained(path, root: current_payload_dir)
+      rescue Errno::ELOOP
+        raise IOError, "symlink unit file: #{Pathname.new(path).parent.basename}/", cause: nil
+      rescue Errno::ENAMETOOLONG => e
+        # The name was built from an identifier _index.json lists: name its
+        # type directory and the error class only.
+        raise IOError, "unreadable unit file: #{Pathname.new(path).parent.basename}/ (#{e.class})", cause: nil
       end
 
       # Parse a JSON payload file (manifest, graph, analysis) resolved through
-      # the loaded generation's {#payload_dir}.
+      # the loaded generation's {#payload_dir}, read through {IndexFile}: as
+      # UTF-8 whatever the host locale (a bare read under LANG=C tags the
+      # bytes US-ASCII and the first non-ASCII byte fails the parse), and
+      # never through a symlink.
       def parse_json(filename)
-        path = current_payload_dir.join(filename)
-        JSON.parse(read_utf8(path))
+        Woods::IndexFile.parse_json(IndexFile.read(current_payload_dir, filename), filename, expect: Hash)
       end
 
       # Deep-freeze a parsed JSON structure (hashes, arrays, and the strings

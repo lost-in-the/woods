@@ -94,7 +94,7 @@ RSpec.describe Woods::Extractor do
 
       expect(extractor.send(:publish_generation, 'incremental')).to be_nil
       expect { extractor.raise_on_publication_failure! }
-        .to raise_error(Woods::ExtractionError, /Could not publish generation.*EACCES.*read-only marker/)
+        .to raise_error(Woods::ExtractionError, /Could not publish generation.*\(Errno::EACCES on generation\.json\)/)
 
       marker = generation.current
       expect(marker.number).to eq(1)
@@ -2453,10 +2453,10 @@ RSpec.describe Woods::Extractor do
     # File.read tags content with the process's default external encoding,
     # which is US-ASCII under LANG=C). The graph_sha digest still read the
     # dependency graph through bare File.read.
-    it 'reads dependency_graph.json through AtomicFile for the graph_sha digest' do
+    it 'reads dependency_graph.json through IndexFile for the graph_sha digest' do
       extractor.instance_variable_set(:@graph_analysis, { hubs: [], orphans: [] })
-      expect(Woods::AtomicFile)
-        .to receive(:read).with(Pathname.new(File.join(output_dir, 'dependency_graph.json'))).and_call_original
+      expect(Woods::IndexFile)
+        .to receive(:binread).with(Pathname.new(output_dir), 'dependency_graph.json').and_call_original
 
       extractor.send(:write_graph_analysis)
     end
@@ -3576,9 +3576,9 @@ RSpec.describe Woods::Extractor do
 
     it 'reads each _index.json once for both callers' do
       reads = Hash.new(0)
-      allow(Woods::AtomicFile).to receive(:read).and_wrap_original do |original, path|
-        reads[path.to_s] += 1
-        original.call(path)
+      allow(Woods::IndexFile).to receive(:read).and_wrap_original do |original, root, relative|
+        reads[relative.to_s] += 1
+        original.call(root, relative)
       end
 
       extractor.send(:persisted_counts)

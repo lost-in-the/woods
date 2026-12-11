@@ -5,6 +5,7 @@ require 'time'
 require 'digest'
 require 'fileutils'
 require_relative '../atomic_file'
+require_relative '../index_file'
 require_relative '../payload_store'
 
 module Woods
@@ -34,10 +35,15 @@ module Woods
     #   store.diff("abc123", "def456") # => { added: [...], modified: [...], deleted: [...] }
     #
     class JsonSnapshotStore # rubocop:disable Metrics/ClassLength
+      # A snapshot that parses but has the wrong shape. Its message is the
+      # store's own, never the file's bytes.
+      class ShapeError < StandardError; end
+      private_constant :ShapeError
+
       def initialize(dir:, retention: nil)
         @dir = File.join(dir, 'snapshots')
         @retention = resolve_retention(retention)
-        FileUtils.mkdir_p(@dir)
+        IndexFile.writable_directory(File.dirname(@dir), File.basename(@dir))
       end
 
       def capture(manifest, unit_hashes)
@@ -139,7 +145,7 @@ module Woods
 
         retention_victims(summaries, overflow, protect).each { |sha| FileUtils.rm_f(snapshot_path(sha)) }
       rescue StandardError => e
-        warn "[Woods] Snapshot retention failed: #{e.message}"
+        warn "[Woods] Snapshot retention failed: #{Woods::IndexFile.failure_detail(e, on: 'snapshots/')}"
       end
 
       # Include unreadable snapshots in the bound. Only files named like a
@@ -244,7 +250,7 @@ module Woods
       end
 
       def snapshot_path(git_sha)
-        raise ArgumentError, "Invalid git SHA: #{git_sha}" unless git_sha.match?(/\A[0-9a-f]+\z/i)
+        raise ArgumentError, 'Invalid git SHA (expected hexadecimal)' unless git_sha.match?(/\A[0-9a-f]+\z/i)
 
         File.join(@dir, "#{git_sha}.json")
       end
@@ -255,7 +261,7 @@ module Woods
 
       def load_snapshot_with_units(git_sha)
         path = snapshot_path(git_sha)
-        return nil unless File.exist?(path)
+        return nil unless snapshot_present?(path)
 
         data = read_snapshot(path)
         data && symbolize_snapshot(data)
@@ -275,36 +281,58 @@ module Woods
         end
       end
 
+      # A snapshot is read through {IndexFile}, relative to the index
+      # directory, so a symlinked snapshot or snapshots/ directory is skipped
+      # with a warning, as a corrupt one is.
       def read_snapshot(path)
-        data = JSON.parse(AtomicFile.read(path))
+        data = JSON.parse(IndexFile.read(File.dirname(@dir), snapshot_relative(path)))
         validate_snapshot_shape!(data)
         unless data['git_sha'] == File.basename(path, '.json')
-          raise JSON::ParserError, 'git_sha does not match the snapshot filename'
+          raise ShapeError, 'git_sha does not match the snapshot filename'
         end
 
         data
-      rescue JSON::ParserError => e
+      rescue ShapeError => e
         warn "[Woods] Skipping corrupt snapshot #{File.basename(path)}: #{e.message}"
         nil
-      rescue SystemCallError => e
+      rescue JSON::ParserError => e
+        # The class, never the parser's message: it can quote the file's bytes.
+        warn "[Woods] Skipping corrupt snapshot #{File.basename(path)}: #{e.class}"
+        nil
+      rescue SystemCallError, IndexFile::Refused => e
         warn "[Woods] Skipping unreadable snapshot #{File.basename(path)}: #{e.message}"
         nil
+      end
+
+      # Whether a snapshot file is there. A symlinked snapshots/ directory is
+      # skipped with a warning, as {#read_snapshot} skips it for a listing.
+      def snapshot_present?(path)
+        IndexFile.present?(File.dirname(@dir), snapshot_relative(path))
+      rescue IndexFile::Refused => e
+        warn "[Woods] Skipping unreadable snapshot #{File.basename(path)}: #{e.message}"
+        false
+      end
+
+      # @param path [String] a snapshot file in {@dir}
+      # @return [String] its path relative to the index directory
+      def snapshot_relative(path)
+        File.join(File.basename(@dir), File.basename(path))
       end
 
       # Guard only shapes consumed by conversion, sorting, and the next capture.
       # Legacy files can omit units/timestamps and optional per-unit hashes;
       # bare unit keys still supply identifiers when the record does not.
       def validate_snapshot_shape!(data)
-        raise JSON::ParserError, 'expected a JSON object' unless data.is_a?(Hash)
+        raise ShapeError, 'expected a JSON object' unless data.is_a?(Hash)
 
         sha = data['git_sha']
         unless sha.is_a?(String) && sha.match?(/\A[0-9a-f]+\z/i)
-          raise JSON::ParserError, 'expected git_sha to be a hexadecimal string'
+          raise ShapeError, 'expected git_sha to be a hexadecimal string'
         end
 
         timestamp = data['extracted_at']
         unless timestamp.nil? || timestamp.is_a?(String)
-          raise JSON::ParserError, 'expected extracted_at to be a string or null'
+          raise ShapeError, 'expected extracted_at to be a string or null'
         end
 
         validate_snapshot_units!(data['units'])
@@ -313,10 +341,10 @@ module Woods
       def validate_snapshot_units!(units)
         return if units.nil?
 
-        raise JSON::ParserError, 'expected units to be an object or null' unless units.is_a?(Hash)
+        raise ShapeError, 'expected units to be an object or null' unless units.is_a?(Hash)
         return if units.each_value.all?(Hash)
 
-        raise JSON::ParserError, 'expected every unit record to be an object'
+        raise ShapeError, 'expected every unit record to be an object'
       end
 
       # @param exclude_sha [String, nil] SHA to leave out of the result

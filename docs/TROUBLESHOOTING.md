@@ -14,7 +14,7 @@ This guide covers the most common problems encountered when installing, extracti
 | `Connection refused (localhost:11434)` | Ollama not running | `ollama serve` |
 | `Connection refused (localhost:6333)` | Qdrant not running | Start Qdrant container |
 | Qdrant private/loopback URL rejected | SSRF guard is working | Add `allow_private_hosts: true` only for a deliberately trusted endpoint |
-| Missing `console_sql` / `console_query` | Read tools disabled | Enable `console_embedded_read_tools` |
+| Missing `console_query` / `console_sql` | Read tools or raw SQL disabled | Enable `console_embedded_read_tools` for `console_query`; also set `console_sql_enabled = true` (or `WOODS_CONSOLE_SQL_ENABLED=true`) for raw `console_sql` |
 | `database is locked` | SQLite concurrent access | Run one extraction at a time |
 | `Dimension mismatch` | Embedding model changed | Full re-index: extract + embed |
 | `401 Unauthorized` (Notion) | Invalid API token | Check `NOTION_API_TOKEN` env var |
@@ -139,6 +139,10 @@ can start immediately. The direct Ruby equivalent is `guard.reset!(:all)`.
 Scoped resets leave corrupt state untouched. Valid state keeps any unrelated
 operation entries, and missing state remains a no-op without creating a file.
 A permission failure must be corrected before repair can succeed.
+A guard whose state directory is a link, or not a directory, reports `cooldown_state_dir_refused`.
+Woods never reads or writes through that directory, so give the guard a real directory as its `state_dir`.
+On macOS `/tmp` is itself a link, so use a directory below it.
+A relative `state_dir` is resolved once, when the guard is built.
 
 This recovery is included in Woods `2.0.0`; check the installed version.
 Older versions report corrupt state as nothing to repair. Stop pipeline writers,
@@ -650,8 +654,10 @@ bundle exec rake woods:console
 **Cause:** Supported servers advertise only executable tools: 9 Tier 1 tools by
 default, plus SQL/query when explicitly enabled.
 
-**Fix:** Enable `console_embedded_read_tools` for `console_sql` and
-`console_query`. Tier 2, Tier 3, and eval remain inventory only.
+**Fix:** Enable `console_embedded_read_tools` for `console_query`; to also
+register raw `console_sql` (best-effort redaction), additionally set
+`config.console_sql_enabled = true` (or `WOODS_CONSOLE_SQL_ENABLED=true`).
+Tier 2, Tier 3, and eval remain inventory only.
 
 ---
 

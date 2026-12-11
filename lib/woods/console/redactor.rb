@@ -104,10 +104,10 @@ module Woods
       def positional_mask(columns, ctx)
         return nil unless columns.is_a?(Array)
 
-        redacted = ctx.redacted_columns
+        redacted = ctx.redacted_columns.map { |name| name.to_s.downcase }
         return nil if redacted.empty?
 
-        mask = columns.map { |name| redacted.include?(name.to_s) }
+        mask = columns.map { |name| redacted.include?(name.to_s.downcase) }
         mask.any? ? mask : nil
       end
 
@@ -132,8 +132,8 @@ module Woods
       # either column. Unambiguous headers get the key/value index pair;
       # duplicated headers get the unconditional mask list.
       def positional_kv_rule(names, pattern, ctx)
-        key_idxs = names.each_index.select { |i| names[i] == pattern['key_column'] }
-        val_idxs = names.each_index.select { |i| names[i] == pattern['value_column'] }
+        key_idxs = names.each_index.select { |i| names[i].casecmp?(pattern['key_column'].to_s) }
+        val_idxs = names.each_index.select { |i| names[i].casecmp?(pattern['value_column'].to_s) }
         return nil if key_idxs.empty? || val_idxs.empty?
         return { mask_idxs: val_idxs } unless key_idxs.one? && val_idxs.one?
 

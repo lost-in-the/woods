@@ -137,7 +137,7 @@ module Woods
 
     # @return [Symbol, nil] +:sync_f+ when `sync -f` exited 0
     def sync_f(directory)
-      :sync_f if system('sync', '-f', directory, out: File::NULL, err: File::NULL)
+      :sync_f if system('sync', '-f', '--', directory.to_s, out: File::NULL, err: File::NULL)
     rescue StandardError
       nil
     end
@@ -169,8 +169,10 @@ module Woods
     # @param path [String] file or directory to flush
     # @return [void]
     def fsync_path(path)
-      File.open(path, File::RDONLY, &:fsync)
-    rescue Errno::EINVAL, Errno::ENOTSUP, Errno::EISDIR, Errno::ENOENT, Errno::EACCES
+      flags = File::RDONLY | File::NONBLOCK
+      flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
+      File.open(path, flags, &:fsync)
+    rescue Errno::EINVAL, Errno::ENOTSUP, Errno::EISDIR, Errno::ENOENT, Errno::EACCES, Errno::ELOOP, Errno::ENXIO
       nil
     end
 

@@ -4,6 +4,7 @@ require 'json'
 require 'fileutils'
 require 'tempfile'
 require_relative 'store'
+require_relative '../index_file'
 
 module Woods
   module SessionTracer
@@ -24,19 +25,21 @@ module Woods
       DEFAULT_MAX_SESSIONS = 1_000
       DEFAULT_MAX_REQUESTS = 1_000
 
-      # @param base_dir [String] Directory for session JSONL files
+      # @param base_dir [String] Directory for session JSONL files: a real
+      #   directory, never a link, judged again before every operation
       def initialize(base_dir:, ttl: nil, max_sessions: DEFAULT_MAX_SESSIONS,
                      max_requests_per_session: DEFAULT_MAX_REQUESTS, clock: -> { Time.now })
         super()
         validate_limit!(:max_sessions, max_sessions)
         validate_limit!(:max_requests_per_session, max_requests_per_session)
-        @base_dir = base_dir
+        # Resolved once: a later chdir must not move the store.
+        @base_dir = File.expand_path(base_dir.to_s)
         @ttl = ttl
         @max_sessions = max_sessions
         @max_requests_per_session = max_requests_per_session
         @clock = clock
         @mutex = Mutex.new
-        FileUtils.mkdir_p(@base_dir)
+        store_directory!(create: true)
       end
 
       # Add a request record to a bounded session JSONL history.
@@ -56,11 +59,8 @@ module Woods
           # default external encoding and one non-ASCII request path (a
           # localized route) breaks `record`'s history join, `read`,
           # `sessions`, and the `session_trace` MCP tool under LANG=C (R1-1).
-          lines = if File.exist?(path)
-                    File.readlines(path, encoding: Encoding::UTF_8).last(@max_requests_per_session - 1)
-                  else
-                    []
-                  end
+          text = IndexFile.read_if_present(@base_dir, File.basename(path))
+          lines = text ? text.lines.last(@max_requests_per_session - 1) : []
           atomic_replace(path, (lines << line).join)
           prune_sessions!
         end
@@ -73,20 +73,20 @@ module Woods
       def read(session_id)
         lines = with_store_lock do
           path = migrate_legacy_session!(session_id)
-          return [] unless File.exist?(path)
+          return [] unless IndexFile.present?(@base_dir, File.basename(path))
 
           if expired?(path)
             FileUtils.rm_f(path)
             return []
           end
 
-          File.readlines(path, encoding: Encoding::UTF_8)
+          IndexFile.read(@base_dir, File.basename(path)).lines
         end
         lines.filter_map do |line|
           stripped = line.strip
           next if stripped.empty?
 
-          JSON.parse(stripped)
+          IndexFile.parse_json(stripped, 'a session trace file', expect: Hash)
         rescue JSON::ParserError
           nil
         end
@@ -100,7 +100,7 @@ module Woods
         files = with_store_lock do
           migrate_legacy_sessions!
           prune_expired!
-          session_files.sort_by { |file| -File.mtime(file).to_f }.first(limit)
+          session_files.sort_by { |file| -File.lstat(file).mtime.to_f }.first(limit)
         end
 
         files.map do |file|
@@ -140,9 +140,18 @@ module Woods
         Dir.glob(File.join(@base_dir, '*.jsonl'))
       end
 
+      # @raise [IndexFile::Refused] when +base_dir+ is a link or not a directory
+      def store_directory!(create:)
+        IndexFile.writable_directory(File.dirname(@base_dir), File.basename(@base_dir), create: create)
+      end
+
+      # Every operation runs here, so each one judges the directory again: one
+      # swapped for a link after construction is refused, never followed.
       def with_store_lock
         @mutex.synchronize do
-          File.open(File.join(@base_dir, '.woods-session-store.lock'), File::RDWR | File::CREAT, 0o600) do |lock|
+          store_directory!(create: false)
+          lock_path = File.join(@base_dir, '.woods-session-store.lock')
+          IndexFile.open_file(lock_path, File::RDWR | File::CREAT, 0o600) do |lock|
             lock.flock(File::LOCK_EX)
             yield
           end
@@ -167,8 +176,8 @@ module Woods
 
         if File.exist?(target)
           atomic_replace(target,
-                         File.read(legacy, encoding: Encoding::UTF_8) +
-                         File.read(target, encoding: Encoding::UTF_8))
+                         IndexFile.read(@base_dir, File.basename(legacy)) +
+                         IndexFile.read(@base_dir, File.basename(target)))
           FileUtils.rm_f(legacy)
         else
           File.rename(legacy, target)
@@ -205,7 +214,7 @@ module Woods
       end
 
       def expired?(path)
-        @ttl && @clock.call >= File.mtime(path) + @ttl
+        @ttl && @clock.call >= File.lstat(path).mtime + @ttl
       end
 
       def prune_expired!
@@ -214,7 +223,7 @@ module Woods
 
       def prune_sessions!
         prune_expired!
-        stale = session_files.sort_by { |file| -File.mtime(file).to_f }.drop(@max_sessions)
+        stale = session_files.sort_by { |file| -File.lstat(file).mtime.to_f }.drop(@max_sessions)
         stale.each { |file| FileUtils.rm_f(file) }
       end
 

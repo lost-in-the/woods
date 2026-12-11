@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require_relative '../source_inputs/consumer_errors'
+require_relative '../diagnostic_redaction'
+require_relative '../console/credential_scanner'
 
 require_relative 'shared_utility_methods'
 require_relative 'shared_dependency_scanner'
@@ -79,7 +81,7 @@ module Woods
         )
 
         unit.namespace = config_type
-        unit.source_code = annotate_source(source, identifier, config_type)
+        unit.source_code = redact_extracted_source(annotate_source(source, identifier, config_type))
         unit.metadata = extract_metadata(source, config_type)
         unit.dependencies = extract_dependencies(source)
 
@@ -94,6 +96,10 @@ module Woods
       # ──────────────────────────────────────────────────────────────────────
       # Identification
       # ──────────────────────────────────────────────────────────────────────
+
+      def redact_extracted_source(text)
+        (@credential_scanner ||= Woods::Console::CredentialScanner.new).scan(text).first
+      end
 
       # Build a readable identifier from the file path.
       #

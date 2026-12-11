@@ -54,7 +54,8 @@ RSpec.describe 'console_sql dialect-aware validation through the dispatch pipeli
       safe_context: Woods::Console::SafeContext.new(connection: conn),
       connection: conn,
       model_tables: model_tables,
-      read_tools_enabled: true
+      read_tools_enabled: true,
+      sql_enabled: true
     )
     [server, conn]
   end

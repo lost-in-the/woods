@@ -170,11 +170,17 @@ RSpec.describe 'Git enrichment over a linked worktree' do
       FileUtils.cp_r(File.join(main_repo, '.git'), mounted_common)
     end
 
+    def with_woods_git_dir(value)
+      previous = ENV.fetch('WOODS_GIT_DIR', nil)
+      ENV['WOODS_GIT_DIR'] = value
+      yield
+    ensure
+      previous.nil? ? ENV.delete('WOODS_GIT_DIR') : ENV['WOODS_GIT_DIR'] = previous
+    end
+
     it 'wins over an unreachable commondir and restores the git keys' do
       break_commondir!
-      stub_const('ENV', ENV.to_h.merge('WOODS_GIT_DIR' => @mounted_gitdir))
-
-      unit = enrich!
+      unit = with_woods_git_dir(@mounted_gitdir) { enrich! }
 
       expect(unit.metadata[:git][:commit_count]).to eq(2)
       expect(unit.metadata[:git][:recent_commits].map { |commit| commit[:message] })
@@ -183,9 +189,7 @@ RSpec.describe 'Git enrichment over a linked worktree' do
 
     it 'uses the relocated layout when the original shared directory is absent' do
       FileUtils.rm_rf(File.join(main_repo, '.git'))
-      stub_const('ENV', ENV.to_h.merge('WOODS_GIT_DIR' => @mounted_gitdir))
-
-      unit = enrich!
+      unit = with_woods_git_dir(@mounted_gitdir) { enrich! }
 
       expect(unit.metadata[:git][:recent_commits].first).to include(sha: @feature_sha[0, 8], message: 'feature post')
     end
@@ -206,9 +210,7 @@ RSpec.describe 'Git enrichment over a linked worktree' do
     end
 
     it 'is ignored when it is empty' do
-      stub_const('ENV', ENV.to_h.merge('WOODS_GIT_DIR' => ''))
-
-      unit = enrich!
+      unit = with_woods_git_dir('') { enrich! }
 
       expect(unit.metadata[:git][:commit_count]).to eq(2)
     end

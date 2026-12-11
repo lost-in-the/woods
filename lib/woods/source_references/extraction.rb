@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative '../index_file'
 require_relative 'pass'
 require_relative 'cache'
 
@@ -109,8 +110,9 @@ module Woods
 
       def source_reference_caller_record(type, identifier)
         key = self.class::TYPE_TO_EXTRACTOR_KEY.fetch(type)
-        path = payload_dir.join(key.to_s, collision_safe_filename(identifier))
-        data = JSON.parse(AtomicFile.read(path))
+        relative = File.join(key.to_s, collision_safe_filename(identifier))
+        path = payload_dir.join(relative)
+        data = Woods::IndexFile.parse_json(IndexFile.read(payload_dir, relative), relative, expect: Hash)
         unless data.is_a?(Hash) && data['type'] == type.to_s && data['identifier'] == identifier
           raise Woods::ExtractionError, "Source-reference unit identity mismatch for #{type}:#{identifier}"
         end

@@ -67,7 +67,8 @@ module WoodsConsoleOutputPolicyContract # rubocop:disable Metrics/ModuleLength
       model_validator: Woods::Console::ModelValidator.new(
         registry: models.to_h { |model| [model.name, model.column_names] }, table_names: tables
       ), connection: connection, safe_context: Woods::Console::SafeContext.new(connection: connection),
-      redacted_columns: ['secret'], redacted_key_values: redacted_key_values, read_tools_enabled: true,
+      redacted_columns: ['secret'], redacted_key_values: redacted_key_values,
+      read_tools_enabled: true, sql_enabled: true,
       model_tables: tables, model_reflections: { Preference.name => { 'user' => TABLES[0] } }
     )
   end

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'time'
+require_relative '../index_file'
 
 module Woods
   module MCP
@@ -157,11 +158,11 @@ module Woods
       # @return [Hash]
       def to_h
         h = { status: @status }
-        h[:reason] = "#{@reason.class}: #{@reason.message}" if @reason
+        h[:reason] = Woods::IndexFile.reported_failure(@reason) if @reason
         h[:hydrated_at] = @hydrated_at.iso8601 if @hydrated_at
         h[:degraded_since] = @degraded_since.iso8601 if @degraded_since
         if hydration_failed?
-          h[:hydration_failures] = @hydration_failures.transform_values { |e| "#{e.class}: #{e.message}" }
+          h[:hydration_failures] = @hydration_failures.transform_values { |e| Woods::IndexFile.reported_failure(e) }
         end
         h[:reload_failure] = @reload_failure.dup if @reload_failure
         h

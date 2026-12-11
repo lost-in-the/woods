@@ -105,6 +105,10 @@ RSpec.describe 'release-v2 public-surface inventory' do
     )
     expect(modes.fetch('embedded_read')).to contain_exactly(
       *Woods::Console::Server::TIER1_TOOLS.map { |name| "console_#{name}" },
+      'console_query'
+    )
+    expect(modes.fetch('embedded_read_sql')).to contain_exactly(
+      *Woods::Console::Server::TIER1_TOOLS.map { |name| "console_#{name}" },
       'console_sql',
       'console_query'
     )

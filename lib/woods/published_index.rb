@@ -236,14 +236,15 @@ module Woods
     #
     # @return [String] SHA-256 hex
     def external_dependency_checksum
-      Digest::SHA256.file(@payload_dir.join('manifest.json').to_s).hexdigest
+      Digest::SHA256.hexdigest(Woods::IndexFile.binread(@payload_dir, 'manifest.json'))
     end
 
     private
 
     # @return [void]
     def initialize_flat_index
-      raise ArgumentError, "No manifest.json found in: #{@index_dir}" unless @index_dir.join('manifest.json').file?
+      manifest = IndexFile.regular_file?(@index_dir, 'manifest.json')
+      raise ArgumentError, "No manifest.json found in: #{@index_dir}" unless manifest
 
       @generation_number = 0
       @payload_dir = @index_dir
@@ -259,7 +260,9 @@ module Woods
       end
 
       @generation_number = number
-      @payload_dir = dir
+      # The payload directory must stay inside the index root, as the
+      # generation pointer's payload does ({IndexFile.contained_directory}).
+      @payload_dir = Woods::IndexFile.contained_directory(@index_dir, Woods::PayloadStore.name_for(number)) || dir
       acquire_retention_lock!
     end
 
@@ -271,7 +274,7 @@ module Woods
     #
     # @return [void]
     def acquire_retention_lock!
-      @lock_file = File.open(@payload_dir.join('manifest.json').to_s, File::RDONLY)
+      @lock_file = IndexFile.open_file(@payload_dir.join('manifest.json'), File::RDONLY)
       @lock_file.flock(File::LOCK_SH)
     end
 

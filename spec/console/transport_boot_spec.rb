@@ -49,7 +49,9 @@ RSpec.describe 'Console transport boot configuration', :booted_app do
   it 'passes an HTTP request to Rails when HTTP Console is disabled' do
     script = <<~RUBY
       require 'rack/mock'
-      response = Rails.application.call(Rack::MockRequest.env_for('http://localhost/mcp/console'))
+      response = Rails.application.call(
+        Rack::MockRequest.env_for('http://localhost/mcp/console', 'HTTP_HOST' => 'localhost')
+      )
       puts "STATUS=\#{response.first}"
     RUBY
     out, err, status = boot(http: false, environment: 'test', script: script)
@@ -62,7 +64,9 @@ RSpec.describe 'Console transport boot configuration', :booted_app do
   it 'warns and rejects unauthenticated HTTP requests when HTTP Console is enabled' do
     script = <<~RUBY
       require 'rack/mock'
-      response = Rails.application.call(Rack::MockRequest.env_for('http://localhost/mcp/console'))
+      response = Rails.application.call(
+        Rack::MockRequest.env_for('http://localhost/mcp/console', 'HTTP_HOST' => 'localhost')
+      )
       puts "STATUS=\#{response.first}"
     RUBY
     out, err, status = boot(http: true, environment: 'test', script: script)
@@ -96,7 +100,8 @@ RSpec.describe 'Console transport boot configuration', :booted_app do
       }
       responses = requests.transform_values do |headers|
         env = Rack::MockRequest.env_for('http://localhost/mcp/console', method: 'POST', input: request)
-        env.update('CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json, text/event-stream')
+        env.update('HTTP_HOST' => 'localhost', 'CONTENT_TYPE' => 'application/json',
+                   'HTTP_ACCEPT' => 'application/json, text/event-stream')
         status, _, body = Rails.application.call(env.merge(headers))
         text = +''
         body.each { |chunk| text << chunk }

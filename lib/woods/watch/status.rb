@@ -5,6 +5,7 @@ require 'time'
 require 'socket'
 
 require_relative '../atomic_file'
+require_relative '../index_file'
 
 module Woods
   module Watch
@@ -78,11 +79,12 @@ module Woods
       #
       # @return [Hash] string-keyed status record
       def read
-        return { 'state' => 'stopped', 'reason' => 'no daemon has run' } unless File.exist?(@path)
+        text = IndexFile.read_if_present(File.dirname(@path), FILENAME)
+        return { 'state' => 'stopped', 'reason' => 'no daemon has run' } unless text
 
-        JSON.parse(AtomicFile.read(@path))
-      rescue JSON::ParserError, SystemCallError, EncodingError => e
-        { 'state' => 'stopped', 'reason' => "unreadable status file: #{e.message}" }
+        IndexFile.parse_json(text, FILENAME, expect: Hash)
+      rescue JSON::ParserError, SystemCallError, EncodingError, IndexFile::Refused => e
+        { 'state' => 'stopped', 'reason' => "unreadable status file: #{IndexFile.failure_detail(e, on: FILENAME)}" }
       end
 
       # Is a daemon currently maintaining this index?

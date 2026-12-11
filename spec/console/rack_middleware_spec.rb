@@ -147,7 +147,7 @@ RSpec.describe Woods::Console::RackMiddleware do
       let(:token) { 'console-middleware-spec-token-32-chars' }
       let(:authorized_env) do
         { 'REQUEST_METHOD' => 'POST', 'PATH_INFO' => '/mcp/console',
-          'HTTP_AUTHORIZATION' => "Bearer #{token}" }
+          'HTTP_HOST' => 'localhost', 'HTTP_AUTHORIZATION' => "Bearer #{token}" }
       end
 
       before do
@@ -197,7 +197,8 @@ RSpec.describe Woods::Console::RackMiddleware do
         custom = described_class.new(app, path: '/private-console')
         expect(custom).not_to receive(:ensure_transport)
 
-        expect(custom.call('PATH_INFO' => '/private-console', 'REQUEST_METHOD' => 'POST').first).to eq(401)
+        expect(custom.call('PATH_INFO' => '/private-console', 'REQUEST_METHOD' => 'POST',
+                           'HTTP_HOST' => 'localhost').first).to eq(401)
       end
 
       it 'passes through while HTTP is disabled without applying the guards' do

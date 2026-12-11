@@ -3,6 +3,7 @@
 require 'pathname'
 require 'tempfile'
 require 'woods/atomic_file'
+require 'woods/index_file'
 require 'woods/storage/vector_store'
 require 'woods/mcp/errors'
 require 'woods/version'
@@ -71,7 +72,7 @@ module Woods
           dump_dir = Pathname.new(dump_dir.to_s)
           bin_path = dump_dir.join('vectors.bin')
           idx_path = dump_dir.join('vectors.idx')
-          missing = [bin_path, idx_path].reject(&:exist?)
+          missing = [bin_path, idx_path].reject { |path| IndexFile.present?(dump_dir, path.basename.to_s) }
           return missing_dump_store(required, missing) if missing.any?
 
           load_from(bin_path, idx_path, resolved_config)
@@ -111,7 +112,7 @@ module Woods
           private
 
           def load_from(bin_path, idx_path, resolved_config)
-            bin_data = File.binread(bin_path.to_s)
+            bin_data = IndexFile.binread(bin_path.dirname, bin_path.basename.to_s)
             header, data_offset = parse_header(bin_data, bin_path)
             validate_magic!(header[:magic], bin_path)
             validate_schema_version!(header[:schema_version], bin_path)
@@ -169,7 +170,7 @@ module Woods
           end
 
           def parse_idx(idx_path)
-            idx_data = File.binread(idx_path.to_s)
+            idx_data = IndexFile.binread(idx_path.dirname, idx_path.basename.to_s)
             pairs = []
             pos = 0
             while pos < idx_data.bytesize
@@ -228,8 +229,8 @@ module Woods
             return if found == MAGIC
 
             raise Woods::MCP::UnsupportedArtifact.new(
-              "#{path}: invalid magic bytes (expected #{MAGIC.inspect}, found #{found.inspect})",
-              details: { path: path.to_s, expected: MAGIC, found: found }
+              "#{path}: invalid magic bytes (expected #{MAGIC.inspect})",
+              details: { path: path.to_s, expected: MAGIC }
             )
           end
 

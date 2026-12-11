@@ -62,11 +62,11 @@ module Woods
       # @return [Hash, nil]
       def read_manifest
         generation = Woods::Generation.new(output_dir: @output_dir)
-        path = generation.payload_dir(generation.current).join('manifest.json')
-        return nil unless File.exist?(path)
+        text = IndexFile.read_if_present(generation.payload_dir(generation.current), 'manifest.json')
+        return nil unless text
 
-        JSON.parse(AtomicFile.read(path))
-      rescue JSON::ParserError, EncodingError, SystemCallError
+        IndexFile.parse_json(text, 'manifest.json', expect: Hash)
+      rescue JSON::ParserError, EncodingError, SystemCallError, IndexFile::Refused
         nil
       end
 

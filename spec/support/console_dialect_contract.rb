@@ -8,7 +8,7 @@ module WoodsConsoleDialectContract
     context = Woods::Console::SafeContext.new(connection: connection, redacted_columns: ['secret'])
     executor = Woods::Console::EmbeddedExecutor.new(
       model_validator: Woods::Console::ModelValidator.new(registry: {}), safe_context: context,
-      connection: connection, read_tools_enabled: true, table_gate: gate
+      connection: connection, read_tools_enabled: true, sql_enabled: true, table_gate: gate
     )
     mysql = Woods::Console::AdapterFamily.for(connection) == :mysql
     queries = {

@@ -70,12 +70,13 @@ RSpec.describe Woods::Console::Server do
       )
     end
 
-    it 'adds only SQL and query in embedded read mode' do
-      executable = matrix.select { |row| row.fetch(:executable_modes).include?(:embedded_read) }
-      expected = described_class::TIER1_TOOLS.map { |name| "console_#{name}" } +
-                 %w[console_sql console_query]
+    it 'adds only console_query in embedded read mode and console_sql in embedded read SQL mode' do
+      read_only = matrix.select { |row| row.fetch(:executable_modes).include?(:embedded_read) }
+      read_sql = matrix.select { |row| row.fetch(:executable_modes).include?(:embedded_read_sql) }
+      base = described_class::TIER1_TOOLS.map { |name| "console_#{name}" }
 
-      expect(executable.map { |row| row.fetch(:name) }).to contain_exactly(*expected)
+      expect(read_only.map { |row| row.fetch(:name) }).to contain_exactly(*(base + %w[console_query]))
+      expect(read_sql.map { |row| row.fetch(:name) }).to contain_exactly(*(base + %w[console_sql console_query]))
     end
 
     it 'does not claim confirmation or audit for an executable tool' do

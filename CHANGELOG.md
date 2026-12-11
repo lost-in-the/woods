@@ -7,6 +7,101 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.2] - 2026-12-11
+
+### Security
+
+- **Security:** Raw `console_sql` is now disabled by default behind an explicit `config.console_sql_enabled = true` / `WOODS_CONSOLE_SQL_ENABLED=true` opt-in (in addition to `console_embedded_read_tools = true`), while `console_query` remains available under `console_embedded_read_tools = true`; raw SQL column redaction is documented as best-effort alongside expanded PostgreSQL attribute-notation, comment, and keyword-alias defenses. See GHSA-grgf-cm4c-6pm9.
+- Harden Console SQL & policy enforcement against PostgreSQL `--\r` line-comment termination, multiline `E'...'` string
+  continuations, `IS DISTINCT FROM` clause-tracking bypasses, qualifier-independent row-accepting attribute-notation
+  functions (built-in + live `pg_proc` catalog) and `alias.*` function arguments (GHSA-grgf-cm4c-6pm9), 3-part
+  catalog/composite table references, keyword-named columns in FROM/JOIN clauses, parenthesized comma-joins,
+  `NATURAL JOIN` / SQLite `MATCH`,
+  `sqlite_*` / `dbstat` system catalogs (enforced even when `console_blocked_tables` is empty), comment-hidden
+  `EXPLAIN ANALY[SZ]E` / `FOR CONNECTION` / executable comments, `repeat`/`lpad`/`rpad`, un-gated `console_schema` /
+  `console_pluck(distinct: true)`, case-insensitive redaction, decoded URL/Base64 credential scanning, and `0o600`
+  audit logs.
+- Harden git subprocess invocations (`core.fsmonitor=false`, `core.hooksPath=/dev/null`, `core.pager=cat`,
+  `diff.external=`, `protocol.ext.allow=never`, `protocol.file.allow=never`, `core.sshCommand=false`, `--no-ext-diff`,
+  and safe ref validation), enforce `SourceFile.read_contained` and `SafeYaml` alias-bomb bounds across extractors,
+  and redact runtime middleware secrets (`MiddlewareArgument`) and extracted config/rake credentials.
+- Enforce `IndexFile` containment on `PublishedIndex` generation catalogs and SQLite metadata-store subdirectories
+  (GHSA-rpgc-qqc3-hw7h; concurrent check-then-use replacement is out of scope; note that `cp -al` hard-linked index
+  copies are refused by in-place writers) and keep `ConnectionOwnership` exchange locking across HTTP providers
+  (GHSA-cgjr-cr5w-6qq3).
+- Require a non-empty `Host` header in `OriginPolicy` (HTTP/1.0 without `Host` returns 403), validate Qdrant
+  collection names against path/query/control injection (allowing `.` and `@`), block `::ffff:0.0.0.0` and numeric
+  SSRF hosts in `HostGuard`, bound MCP search timeouts and Ruby < 3.2 literal fallback (with `:note`), harden
+  `plugin/hooks/woods-refresh.sh`, sanitize `RubyAnalyzer::MermaidRenderer`, and raise runtime floors to
+  `json >= 2.21.2, < 3` and `msgpack >= 1.8.7, < 2`.
+- The Console `console_eval` guard now refuses a denied call or constant wherever Ruby would evaluate it.
+  That includes a hash key, value or `**splat`, string and heredoc interpolation, and a `yield` argument.
+  It also covers a later `rescue` branch, its exception list, the `else` of a `rescue` and a block-pass expression.
+  Default parameter values of a method, block or lambda are covered too.
+  So are a constant path under an expression, `class << expr`, `def (expr).name` and a `rescue => target`.
+  Before, with Prism, `{ key: ENV.to_h }` and `"#{Rails.application.credentials.secret_key_base}"` passed the check.
+- Refuse index files that could make a read return content from outside the index directory.
+  Reads of unit files, served artifacts, the `dumps/latest` pointer and the dumps it names, stored configs, legacy
+  embedding input, task records, snapshots and the snapshot database, session files, the watch status file, and the
+  previous-generation files an incremental run seeds and reads back now refuse a symbolic link below the index root,
+  an entry that is not a regular file, and a dump pointer naming anything but one entry of `dumps/`; unit reads also
+  refuse a body naming another identifier.
+  A refusal is an `IOError` (`corrupt_artifact` over MCP), the caller's existing corrupt-artifact error, or an
+  `ExtractionError` before publication, and names only the index-relative path.
+  The generation pointer, payload retention locks, lock files, the SQLite metadata database, the pipeline guard state
+  file and the session directory are opened the same way wherever they are configured: never through a symbolic link
+  at their name, and never as a special file. The guard's state directory, a lock directory of the lock's own and the
+  session directory must also be real directories, checked again before every session operation; a lock in the index
+  directory itself works when that directory is reached through a link, as every index read does.
+  A relative guard state or session directory such as `.` is resolved once, when it is created. A guard whose state
+  directory is refused reports `cooldown_state_dir_refused` to the pipeline tools and to `pipeline_repair`, naming the
+  remedy (a real `state_dir`), instead of corrupt state, and an unreadable state file is reported as permission denied.
+  The feedback and audit logs follow that rule below the configured output directory or an index directory they are
+  given, and the feedback log also below the index a server serves; elsewhere they are opened as before, so a log at
+  `/dev/stdout` still works.
+  An Obsidian vault below the index directory, its default location, is refused when it or a directory on the way to
+  it is a symbolic link, and its sweep never reads or deletes a note through a link; a vault configured outside the
+  index is written as before.
+  Before Woods creates, writes or removes files below the index root (payloads, type directories, `flows/`,
+  snapshots, task records, session files and `dumps/`), every existing directory there must be a real directory (a
+  payload or dump directory may also be a symbolic link resolving inside the index root), so a run never writes into or
+  deletes from a directory outside it.
+  These refusals cover symbolic links, files that are not regular files, and in-place writes to a hard-linked file;
+  reading a hard-linked file is allowed.
+  A malformed index file is named by its error class, never by the parser's message, which could quote its bytes: in
+  errors and their causes, warnings, `woods:validate` reports, the watch status, `woods_status`, task records and a
+  malformed `woods.json`, which stops the server with one configuration line.
+  `woods:validate`, `woods:stats` and `woods:flow` stop on such a file with one line naming it and the error class.
+  Every index file Woods parses, and every row of the SQLite stores in the index, goes through one helper, so the
+  error that reaches any output, rake's included, names the file and the class only.
+  An index file of the wrong top-level shape, such as an array where an object belongs, is refused the same way
+  before any method is called on it. A message about a value read from `woods.json`, a sync manifest or a dump
+  header names the field and what Woods accepts, never the value it read.
+  `woods_status`, boot and reload reasons, the pipeline log and the vault export name an error Woods did not raise
+  by its class only, since its message can carry a value read from a file.
+  Index-reading rake tasks now exit with one line, instead of raising the error, when an index file holds a value of
+  the wrong shape inside it: the line names the error class and the Woods source line; `rake --trace` shows the error.
+  A unit file that cannot be read is named by its type directory; a system error names the Woods file it concerns.
+  A system error is reported by its class, since its path can carry a name read from the index.
+  A payload moved to a new generation number is renamed into place, never moved into an existing entry at its name.
+  Woods 1.0.0 through 2.1.0 are affected; placing such a file requires write access to the index directory.
+- The Ollama and OpenAI adapters and the Qdrant store now give their persistent connection to one request at a time.
+  `woods-mcp-http` runs tool calls on several server threads, and they share one provider and one store.
+  Each adapter holds a per-instance lock across the whole exchange: client creation, the request, the response
+  read, a discard and the one retry.
+  A connection is reused only after an exchange that completed normally; any other exit closes it.
+  A connection opened before a fork is not reused or closed by the child; the child opens its own.
+  Waiting for a busy connection has a deadline, `connection_wait_timeout` (default 30 s).
+  A caller still waiting at the deadline fails at once with `embedding provider busy` (`Qdrant store busy` for Qdrant).
+  The embedding error is not retried, and the retry wrapper's circuit breaker counts it, so after five consecutive
+  failures new semantic calls are refused at once for a minute.
+  The pgvector store runs every statement on its one ActiveRecord connection under the same kind of lock.
+  It reconnects only a connection Woods opened itself (`WOODS_PG_URL`), never one the host passed in.
+  The in-memory vector store locks writes against searches.
+  This applies to semantic retrieval in `woods-mcp-http`; the stdio server and lexical mode are unchanged.
+  Until upgrading, run `woods-mcp-http` with `PUMA_MAX_THREADS=1`.
+  A host-injected provider or store must be thread-safe on its own; see the configuration reference.
+
 ## [2.1.1] - 2026-12-04
 
 ### Fixed
@@ -26,7 +121,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Isolate Console database work in a rolled-back transaction or savepoint on the leased connection, preserving caller transaction state and adapter timeout settings.
 - Harden Console SQL policy checks for SQLite parameter tokens, primary-key aliases and ambiguous duplicate output names. Refuse unresolved positional ordering/grouping over wildcard projections, including mixed projections and alternate integer spellings. Reject unterminated comments before applying fetch limits, and bound sparse Markdown table expansion before rendering. Existing ordinary reads remain available; newly refused ambiguous SQL should use declared unaliased columns or structured Console tools.
 - Preserve SQL result column identity when applying Console row caps across supported adapters. Report row-cap truncation explicitly and refuse unsupported row-count clauses. Keep diagnostic credential refresh and native adapter regression checks aligned across maintenance lines. Refuse ambiguous protected SQLite result headers.
-
 ## [2.1.0] - 2026-09-28
 
 ### Fixed

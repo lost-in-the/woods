@@ -47,6 +47,7 @@ class ConsoleBudgetProbe # rubocop:disable Metrics/ClassLength
         table_names: { 'ConsoleBudgetRecord' => ConsoleBudgetRecord.table_name }
       ), safe_context: Woods::Console::SafeContext.new(pool: ActiveRecord::Base.connection_pool),
       read_tools_enabled: true,
+      sql_enabled: true,
       model_tables: { 'ConsoleBudgetRecord' => ConsoleBudgetRecord.table_name }
     )
     @checks = []

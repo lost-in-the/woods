@@ -654,8 +654,9 @@ module Woods
           description: [
             'Execute read-only SQL against the live database (SELECT/WITH...SELECT only).',
             'SqlValidator blocks all DML/DDL. Every query runs inside a rolled-back transaction — no writes persist.',
-            'Requires embedded_read_tools: true on the rack middleware, or ' \
-            'config.console_embedded_read_tools = true for the stdio server ' \
+            'Disabled by default because raw SQL redaction is best-effort. ' \
+            'Requires BOTH embedded_read_tools: true (or config.console_embedded_read_tools = true) ' \
+            'AND explicit config.console_sql_enabled = true (or WOODS_CONSOLE_SQL_ENABLED=true) ' \
             '(see docs/CONSOLE_MCP_SETUP.md).',
             'Results include limit and truncated; only literal outer row-count clauses can be capped.',
             'Use console_query instead when you want ActiveRecord query builder rather than raw SQL.'
@@ -756,7 +757,8 @@ module Woods
 
       EXECUTABLE_MODES = {
         embedded: TIER1_TOOLS.map { |name| "console_#{name}" }.freeze,
-        embedded_read: (TIER1_TOOLS + %w[sql query]).map { |name| "console_#{name}" }.freeze
+        embedded_read: (TIER1_TOOLS + %w[query]).map { |name| "console_#{name}" }.freeze,
+        embedded_read_sql: (TIER1_TOOLS + %w[sql query]).map { |name| "console_#{name}" }.freeze
       }.freeze
 
       REPRESENTATIVE_ARGUMENT_VALUES = {

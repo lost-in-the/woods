@@ -114,7 +114,7 @@ RSpec.describe 'Woods::Railtie support logic' do
     end
 
     def request(stack, path, headers = {})
-      stack.call({ 'REQUEST_METHOD' => 'GET', 'PATH_INFO' => path }.merge(headers))
+      stack.call({ 'REQUEST_METHOD' => 'GET', 'PATH_INFO' => path, 'HTTP_HOST' => 'localhost' }.merge(headers))
     end
 
     context 'when the app never configured Woods (defaults)' do

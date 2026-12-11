@@ -43,11 +43,25 @@ RSpec.describe 'Woods::Console::Server.build_embedded' do
       )
     end
 
-    it 'adds only console_sql and console_query when embedded read tools are enabled' do
+    it 'adds only console_query when embedded read tools are enabled without sql opt-in' do
       server = Woods::Console::Server.build_embedded(
         model_validator: validator,
         safe_context: safe_context,
         read_tools_enabled: true
+      )
+      tools = server.instance_variable_get(:@tools)
+
+      expected = Woods::Console::Server::TIER1_TOOLS.map { |name| "console_#{name}" } +
+                 %w[console_query]
+      expect(tools.keys).to contain_exactly(*expected)
+    end
+
+    it 'adds console_sql only when both embedded read tools and sql_enabled are opted in' do
+      server = Woods::Console::Server.build_embedded(
+        model_validator: validator,
+        safe_context: safe_context,
+        read_tools_enabled: true,
+        sql_enabled: true
       )
       tools = server.instance_variable_get(:@tools)
 

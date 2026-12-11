@@ -340,7 +340,7 @@ RSpec.describe 'Console MCP contract matrix runtime', :booted_app do
   end
   let(:matrix) do
     Woods::Console::Server::CONTRACT_MATRIX.select do |row|
-      row.fetch(:executable_modes).include?(:embedded_read)
+      row.fetch(:executable_modes).include?(:embedded_read_sql)
     end
   end
   let(:direct_executor) do
@@ -348,7 +348,8 @@ RSpec.describe 'Console MCP contract matrix runtime', :booted_app do
       model_validator: validator,
       safe_context: safe_context,
       connection: connection,
-      read_tools_enabled: true
+      read_tools_enabled: true,
+      sql_enabled: true
     )
   end
 
@@ -393,6 +394,7 @@ RSpec.describe 'Console MCP contract matrix runtime', :booted_app do
       redacted_key_values: redacted_key_values,
       connection: connection,
       read_tools_enabled: true,
+      sql_enabled: true,
       model_tables: model_tables,
       model_reflections: model_reflections
     )
@@ -993,6 +995,7 @@ RSpec.describe 'Console MCP transport wiring applies the redaction policy to the
         ],
         connection: stub_connection,
         read_tools_enabled: true,
+        sql_enabled: true,
         model_tables: { 'Post' => 'posts' },
         model_reflections: {}
       )
@@ -1011,6 +1014,7 @@ RSpec.describe 'Console MCP transport wiring applies the redaction policy to the
           ConsoleContractMatrixRuntime::SETTINGS_EAV, ConsoleContractMatrixRuntime::POST_EAV
         ],
         read_tools_enabled: true,
+        sql_enabled: true,
         model_tables: { 'Post' => 'posts' },
         model_reflections: {}
       )
@@ -1063,6 +1067,7 @@ RSpec.describe 'Console MCP transport wiring applies a caller-carried redaction 
         redacted_key_values: [ConsoleContractMatrixRuntime::SETTINGS_EAV]
       ),
       read_tools_enabled: true,
+      sql_enabled: true,
       model_tables: { 'Post' => 'posts' },
       model_reflections: {}
     )

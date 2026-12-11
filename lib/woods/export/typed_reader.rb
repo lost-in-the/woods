@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'woods/index_file'
 require 'woods/mcp/index_reader'
 
 module Woods
@@ -21,7 +22,8 @@ module Woods
       rescue ArgumentError => e
         raise ExtractionError, "export reader requires typed lookup: #{e.message}"
       rescue IOError, SystemCallError, JSON::ParserError => e
-        raise ExtractionError, "export unit unreadable: #{type}:#{identifier}: #{e.message}"
+        raise ExtractionError, "export unit unreadable: #{type}:#{identifier}: #{IndexFile.failure_detail(e)}",
+              cause: IndexFile.failure_cause(e)
       end
 
       # IndexReader validates every published artifact, including mixed buckets.
@@ -30,7 +32,8 @@ module Woods
         units = @reader.respond_to?(:each_unit) ? @reader.each_unit : injected_units(only)
         units.select { |unit| !only || only.include?(unit['type']) }
       rescue IOError, SystemCallError, JSON::ParserError => e
-        raise ExtractionError, "export index incomplete: #{e.message}"
+        raise ExtractionError, "export index incomplete: #{IndexFile.failure_detail(e)}",
+              cause: IndexFile.failure_cause(e)
       end
 
       private

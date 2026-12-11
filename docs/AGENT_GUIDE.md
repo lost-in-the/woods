@@ -237,7 +237,7 @@ The default executable registers:
 - bounded records: `console_find`, `console_recent`, `console_sample`;
 - projections/counts: `console_pluck`, `console_count`, `console_aggregate`, `console_association_count`.
 
-`console_sql` and `console_query` appear only when embedded read tools are explicitly enabled. Tier 2 and Tier 3 inventory schemas and `console_eval` are not callable in supported packaged modes.
+`console_query` appears only when embedded read tools are explicitly enabled (`console_embedded_read_tools = true`). Raw `console_sql` is disabled by default and additionally requires explicit `console_sql_enabled = true` (or `WOODS_CONSOLE_SQL_ENABLED=true`), with best-effort redaction. Tier 2 and Tier 3 inventory schemas and `console_eval` are not callable in supported packaged modes.
 
 Before every Console call:
 

@@ -101,6 +101,20 @@ module Woods
           ENV['WOODS_CONSOLE_UNSAFE_EVAL'] == 'true'
         end
 
+        # Raw `console_sql` is disabled by default because text-based SQL
+        # validation cannot guarantee airtight column-redaction sandboxing across
+        # all database grammars. Explicit config wins over the environment in
+        # both directions.
+        #
+        # @return [Boolean]
+        def sql_enabled?
+          config = Woods.configuration if Woods.respond_to?(:configuration)
+          explicit = config&.console_sql_enabled
+          return explicit == true unless explicit.nil?
+
+          ENV['WOODS_CONSOLE_SQL_ENABLED'] == 'true'
+        end
+
         # Fail closed because no supported MCP mode registers console_eval.
         def enforce_unsafe_eval_contract!(legacy_options_present: false)
           return unless unsafe_eval_enabled? || legacy_options_present
@@ -139,14 +153,16 @@ module Woods
         # @param redacted_key_values [Array<Hash>] EAV redaction patterns. Each pattern:
         #   {key_column:, value_column:, sensitive_keys: []}. See SafeContext for semantics.
         # @param connection [Object, nil] Database connection for adapter detection
-        # @param read_tools_enabled [Boolean] Enable sql/query tools in embedded mode (default: false)
+        # @param read_tools_enabled [Boolean] Enable structured `console_query` in embedded mode (default: false)
+        # @param sql_enabled [Boolean, nil] Explicitly opt in to raw `console_sql`
+        #   when read tools are also enabled (default: nil, falling back to {.sql_enabled?})
         # @param unsafe_eval_confirmation [Confirmation, nil] Retained for API compatibility;
         #   no supported mode registers console_eval.
         # @param unsafe_eval_audit_log_path [String, Pathname, nil] Retained for API compatibility.
         # @return [MCP::Server] Configured server ready for transport
         def build_embedded(model_validator:, safe_context:, redacted_columns: [], # rubocop:disable Metrics/ParameterLists
                            redacted_key_values: [], connection: nil,
-                           read_tools_enabled: false, model_tables: {},
+                           read_tools_enabled: false, sql_enabled: nil, model_tables: {},
                            model_reflections: {},
                            unsafe_eval_confirmation: nil,
                            unsafe_eval_audit_log_path: nil)
@@ -155,6 +171,7 @@ module Woods
             legacy_options_present: unsafe_eval_confirmation || unsafe_eval_audit_log_path
           )
 
+          raw_sql_enabled = sql_enabled.nil? ? sql_enabled? : sql_enabled == true
           safe_ctx, render_ctx = policy_contexts(safe_context, redacted_columns, redacted_key_values)
           ctx = build_response_context(safe_ctx: render_ctx, model_tables: model_tables,
                                        model_reflections: model_reflections)
@@ -167,11 +184,18 @@ module Woods
           executor = EmbeddedExecutor.new(
             model_validator: model_validator, safe_context: safe_ctx,
             connection: connection, read_tools_enabled: read_tools_enabled,
+            sql_enabled: raw_sql_enabled,
             table_gate: ctx&.table_gate, error_log_scanner: diagnostic_scanner
           )
 
-          mode = read_tools_enabled ? :embedded_read : :embedded
+          mode = embedded_mode_for(read_tools_enabled: read_tools_enabled, sql_enabled: raw_sql_enabled)
           build_server(executor, ctx, tool_names: executable_tool_names(mode), diagnostic_scanner: diagnostic_scanner)
+        end
+
+        def embedded_mode_for(read_tools_enabled:, sql_enabled:)
+          return :embedded unless read_tools_enabled
+
+          sql_enabled ? :embedded_read_sql : :embedded_read
         end
 
         # Resolve the exact tool list for a supported embedded mode from the
@@ -295,10 +319,8 @@ module Woods
         def build_response_context(safe_ctx:, model_tables:, model_reflections: {})
           config = Woods.configuration if Woods.respond_to?(:configuration)
           blocked = Array(config&.console_blocked_tables)
-          table_gate = if blocked.any?
-                         TableGate.new(blocked_tables: blocked, model_tables: model_tables,
-                                       model_reflections: model_reflections)
-                       end
+          table_gate = TableGate.new(blocked_tables: blocked, model_tables: model_tables,
+                                     model_reflections: model_reflections)
 
           scanner = build_scanner(config)
 

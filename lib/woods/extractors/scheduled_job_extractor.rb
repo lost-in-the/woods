@@ -1,15 +1,11 @@
 # frozen_string_literal: true
 
 require_relative '../source_inputs/consumer_errors'
+require_relative '../safe_yaml'
+require_relative '../source_file'
 
-require 'yaml'
+require 'erb'
 require 'set'
-begin
-  require 'active_support/configuration_file'
-rescue LoadError
-  # Rails 6.0 predates ConfigurationFile.
-  require 'erb'
-end
 
 module Woods
   module Extractors
@@ -140,15 +136,15 @@ module Woods
       # @param format [Symbol] :solid_queue or :sidekiq_cron
       # @return [Array<ExtractedUnit>]
       def extract_yaml_schedule(file_path, format)
-        source = File.read(file_path)
+        source = SourceFile.read_contained(file_path, root: Rails.root)
+        return [] unless source
+
         data = if format == :solid_queue
-                 # Match Solid Queue's trusted Rails configuration loader: ERB
-                 # executes with its real filename (including require_relative).
-                 load_recurring_configuration(file_path, source)
+                 erb = ERB.new(source)
+                 erb.filename = file_path
+                 SafeYaml.load(erb.result, permitted_classes: [Symbol], aliases: true)
                else
-                 # Sidekiq remains safe-loaded; aliases allow shared defaults
-                 # without permitting additional deserialized classes (#203).
-                 YAML.safe_load(source, permitted_classes: [Symbol], aliases: true)
+                 SafeYaml.load(source, permitted_classes: [Symbol], aliases: true)
                end
 
         return [] unless data.is_a?(Hash) && data.any?
@@ -160,19 +156,6 @@ module Woods
           next unless config.is_a?(Hash)
 
           build_yaml_unit(task_name, config, file_path, source, format)
-        end
-      end
-
-      def load_recurring_configuration(file_path, source)
-        if defined?(ActiveSupport::ConfigurationFile)
-          ActiveSupport::ConfigurationFile.parse(file_path)
-        else
-          # Rails 6.0: preserve the same filename-aware ERB evaluation while
-          # retaining the existing scalar/hash YAML policy.
-          require 'erb'
-          erb = ERB.new(source)
-          erb.filename = file_path
-          YAML.safe_load(erb.result, permitted_classes: [Symbol], aliases: true)
         end
       end
 

@@ -61,6 +61,7 @@ RSpec.describe 'HTTP Console with a real Rails eager-load failure', :booted_app 
         end)
         request = lambda do |path, authorized, headers = {}|
           env = Rack::MockRequest.env_for("http://localhost#{path}")
+          env['HTTP_HOST'] = 'localhost'
           env['HTTP_ORIGIN'] = 'http://localhost'
           env['HTTP_AUTHORIZATION'] = 'Bearer woods-fixture-token-with-32-characters' if authorized
           env.update(headers)

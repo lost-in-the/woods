@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 require_relative '../source_inputs/consumer_errors'
+require_relative '../safe_yaml'
+require_relative '../source_file'
 
-require 'yaml'
 require 'pathname'
 
 module Woods
@@ -50,8 +51,10 @@ module Woods
       # @param file_path [String] absolute path to a package.yml
       # @return [ExtractedUnit, nil] nil when the file is not a YAML mapping
       def extract_package_file(file_path)
-        source = File.read(file_path)
-        data = YAML.safe_load(source, permitted_classes: [Symbol], aliases: true) || {}
+        source = SourceFile.read_contained(file_path, root: @rails_root)
+        return nil unless source
+
+        data = SafeYaml.load(source, permitted_classes: [Symbol]) || {}
         raise ArgumentError, 'package.yml is not a mapping' unless data.is_a?(Hash)
 
         name = package_name(file_path)
@@ -108,10 +111,17 @@ module Woods
           found = if patterns == DEFAULT_PACKAGE_PATHS && excludes == DEFAULT_EXCLUDE
                     default_package_files
                   else
-                    patterns.flat_map { |pattern| Dir.glob(@rails_root.join(pattern.to_s, PACKAGE_FILE).to_s) }
+                    patterns.flat_map { |pattern| safe_package_glob(pattern) }
                   end
           found.uniq.reject { |path| excluded?(relativize(path), excludes) }.sort
         end
+      end
+
+      def safe_package_glob(pattern)
+        raw = pattern.to_s
+        return [] if raw.start_with?('/') || raw.split(%r{[/\\]}).include?('..')
+
+        Dir.glob(@rails_root.join(raw, PACKAGE_FILE).to_s)
       end
 
       # Prune only the known default top-level exclusions before recursion.
@@ -138,7 +148,10 @@ module Woods
         path = @rails_root.join(PACKWERK_CONFIG)
         return {} unless path.file?
 
-        data = YAML.safe_load_file(path, permitted_classes: [Symbol], aliases: true)
+        source = SourceFile.read_contained(path, root: @rails_root)
+        return {} unless source
+
+        data = SafeYaml.load(source, permitted_classes: [Symbol])
         data.is_a?(Hash) ? data : {}
       rescue StandardError => e
         SourceInputs::ConsumerErrors.record(self)
