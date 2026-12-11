@@ -2786,7 +2786,9 @@ module Woods
     end
 
     def flow_inverse_present?
-      payload_dir.join('flows', 'by_unit.json').exist?
+      IndexFile.regular_file?(payload_dir, 'flows/by_unit.json')
+    rescue IndexFile::Refused
+      false
     end
 
     # Names (full identifiers and suffix variants) of units added, removed, or
@@ -3795,12 +3797,13 @@ module Woods
     def refresh_incremental_lexical_tallies(touched)
       return unless payload_dir.directory?
 
-      path = payload_dir.join(Retrieval::LexicalTallies::FILENAME)
-      return if touched.empty? && path.file?
+      filename = Retrieval::LexicalTallies::FILENAME
+      path = payload_dir.join(filename)
+      return if touched.empty? && regular_lexical_file?(filename)
 
       live_by_key = live_lexical_unit_locations
       changed_units = changed_lexical_units(touched, live_by_key)
-      previous = path.file? ? AtomicFile.read(path) : nil
+      previous = read_previous_lexical_tallies(filename)
       updated = Retrieval::LexicalTallies.update(
         previous,
         live_keys: live_by_key.keys.to_set,
@@ -3810,13 +3813,25 @@ module Woods
       Retrieval::LexicalTallies.write(path, updated, durable: payload_writes_durable?)
     end
 
+    def regular_lexical_file?(relative)
+      IndexFile.regular_file?(payload_dir, relative)
+    rescue IndexFile::Refused
+      false
+    end
+
+    def read_previous_lexical_tallies(filename)
+      IndexFile.read_if_present(payload_dir, filename)
+    rescue IndexFile::Refused, IOError, SystemCallError
+      nil
+    end
+
     def live_lexical_unit_locations
       @dependency_graph.typed_identifiers.each_with_object({}) do |(type, id), acc|
         extractor_key = TYPE_TO_EXTRACTOR_KEY[type.to_sym]
         next unless extractor_key
 
-        unit_path = payload_dir.join(extractor_key.to_s, collision_safe_filename(id))
-        next unless unit_path.file?
+        relative = File.join(extractor_key.to_s, collision_safe_filename(id))
+        next unless regular_lexical_file?(relative)
 
         acc[StorageIdentity.key(id, type)] = [extractor_key, id]
       end
@@ -3845,11 +3860,12 @@ module Woods
     end
 
     def read_lexical_unit_json(extractor_key, id)
-      path = payload_dir.join(extractor_key.to_s, collision_safe_filename(id))
-      return nil unless path.file?
+      relative = File.join(extractor_key.to_s, collision_safe_filename(id))
+      text = IndexFile.read_if_present(payload_dir, relative)
+      return nil unless text
 
-      JSON.parse(AtomicFile.read(path))
-    rescue JSON::ParserError, SystemCallError
+      Woods::IndexFile.parse_json(text, relative, expect: Hash)
+    rescue IndexFile::Refused, JSON::ParserError, IOError, SystemCallError
       nil
     end
 

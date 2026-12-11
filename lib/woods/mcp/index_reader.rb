@@ -516,12 +516,9 @@ module Woods
       # @return [String, nil]
       def read_lexical_tallies
         with_pinned_generation do
-          path = current_payload_dir.join('lexical_tallies.json')
-          return nil unless path.file? && !path.symlink?
-
-          read_utf8(path)
+          IndexFile.read_if_present(current_payload_dir, 'lexical_tallies.json')
         end
-      rescue StandardError
+      rescue IndexFile::Refused, IOError, SystemCallError
         nil
       end
 
