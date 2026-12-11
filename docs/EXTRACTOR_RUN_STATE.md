@@ -77,6 +77,7 @@ Reset in `prepare_incremental_run` only. `extract_all` never resets them, and no
 | `@hybrid_discovery_keys` | `extract_changed` | `prepare_incremental_run` (empty set) | changed-path dispatch, `re_extract_unit` | per-run |
 | `@active_record_names` | `active_record_names` (lazy) | `prepare_incremental_run` | incremental PORO paths | per-run |
 | `@baseline_extraction_config` | `prepare_incremental_run` | `prepare_incremental_run` (always reassigned) | `write_manifest(incremental: true)` | per-run |
+| `@declaration_recompute_paths` | `extract_changed` | `prepare_incremental_run` (empty set) | `updated_declaration_table` (WDS-245) | per-run |
 
 ## Set during a run, read only after it is set
 

@@ -35,7 +35,7 @@ RSpec.describe 'Extractor run state across reused entry points' do
     source_collector: :scalar,
     hybrid_discovery_keys: :set, active_record_names: :set, package_resolver: :scalar,
     persisted_index_stats: :hash, graph_sha: :scalar, flow_failures: :array,
-    symlinked_root: :scalar, symlinked_dirs: :hash
+    symlinked_root: :scalar, symlinked_dirs: :hash, declaration_recompute_paths: :set
   ).freeze
 
   let(:sentinel) { '__stale_from_previous_run__' }
