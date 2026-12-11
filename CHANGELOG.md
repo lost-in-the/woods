@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- Clarify the `2.2.1` `UnitFileRead` changelog entry and reopen `main` at `2.2.2.alpha` after the `2.2.1`, `2.1.2`, and `1.6.6` security releases.
+
 ## [2.2.1] - 2026-12-11
 
 ### Documentation
@@ -21,8 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A missing unit file raised `Errno::ENOENT`, one that would not open raised another `SystemCallError`
   (`Errno::EACCES`; `Errno::ELOOP` for a symlink at the name when it is opened), and one that would not parse or was
   not UTF-8 raised `JSON::ParserError`.
-  The message names the file inside the payload and the original error class (`missing unit file:
-  models/Post_a5554622.json (Errno::ENOENT)`), and the original error is the `cause`.
+  The message names the type directory and the original error class (`missing unit file: models/ (Errno::ENOENT)`),
+  and the `cause` is cleared when it could echo host paths or file bytes.
   An identifier the index does not list still answers nil, and MCP tools still answer `corrupt_artifact`.
 
 ### Security
