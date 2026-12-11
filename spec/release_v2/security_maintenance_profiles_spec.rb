@@ -44,16 +44,27 @@ RSpec.describe 'Approved 1.6.5 and 2.1.1 security maintenance profiles' do
     expect(ReleaseProfile::V2_MAINTENANCE_APPROVED_SHA).to eq('07442a730c3d8f305711d81b3242bcb136433bd3')
   end
 
-  it 'stages v1.6.6 and v2.1.2 disabled until their prepared SHAs are pinned on main' do
+  it 'pins v1.6.6 and v2.1.2 to their reviewed candidate SHAs on their own maintenance branches' do
     {
-      'v1.6.6' => ['v1.6.5', '72df35f87ec41f1706d564acacebbf1b8ed65118'],
-      'v2.1.2' => ['v2.1.1', '8b576a70f463da18d441b8c09db3728cb06a535f']
-    }.each do |tag, (base_tag, base_sha)|
+      'v1.6.6' => [
+        'v1.6.5',
+        '72df35f87ec41f1706d564acacebbf1b8ed65118',
+        'f6e4cdd9f242f1fefa8d5c353b2e9275d2239e17'
+      ],
+      'v2.1.2' => [
+        'v2.1.1',
+        '8b576a70f463da18d441b8c09db3728cb06a535f',
+        '98caed3b929672655db0962ecbca8acbe9813999'
+      ]
+    }.each do |tag, (base_tag, base_sha, approved_sha)|
       profile = ReleaseProfile.maintenance_profile(tag)
-      expect(profile).to include(base_tag: base_tag, base: base_sha, approved_sha: nil,
+      expect(profile).to include(base_tag: base_tag, base: base_sha, approved_sha: approved_sha,
                                  branch: "release/#{tag.delete_prefix('v')}")
-      expect { ReleaseProfile.validate_candidate!(tag, 'a' * 40) }
-        .to raise_error(ReleaseProfile::Error, /disabled until/)
+      expect { ReleaseProfile.validate_candidate!(tag, approved_sha) }.not_to raise_error
+      [base_sha, 'a' * 40, ReleaseProfile::V1_SECURITY_APPROVED_SHA].each do |candidate|
+        expect { ReleaseProfile.validate_candidate!(tag, candidate) }
+          .to raise_error(ReleaseProfile::Error, /differs from the approved maintenance SHA/)
+      end
     end
     expect(ReleaseProfile.exact_ci_jobs('v1.6.6')).to eq(ReleaseProfile::V1_PATCH_JOBS)
     expect(ReleaseProfile.package_mcp_floor('v1.6.6')).to eq('1.2.0')
