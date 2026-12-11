@@ -227,6 +227,15 @@ RSpec.describe 'Wave 2 security hardening (network, MCP, hooks, diagrams)' do
       expect(Woods::DiagnosticRedaction.redact(msg)).to eq(msg)
       expect(Woods::DiagnosticRedaction.redact('Authorization: Bearer tok-secret-999'))
         .to eq('Authorization: Bearer [REDACTED]')
+      %w[header.payload.signature token.xyz auth.secret credentials.abc].each do |dotted|
+        expect(Woods::DiagnosticRedaction.redact("Bearer #{dotted}")).to eq('Bearer [REDACTED]')
+      end
+    end
+
+    it 'rejects leading-hyphen Docker Compose service names in ClientEntry.checkout' do
+      %w[-T --rm].each do |flag|
+        expect { Woods::MCP::ClientEntry.checkout(service: flag) }.to raise_error(ArgumentError)
+      end
     end
 
     it 'sanitizes ASCII-8BIT paths and Unicode bidi characters in ServedIdentity under C locale' do
