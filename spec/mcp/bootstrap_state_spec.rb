@@ -156,8 +156,8 @@ RSpec.describe Woods::MCP::BootstrapState do
 
       before { state.mark(:degraded, reason: err, now: t) }
 
-      it 'includes reason as a class:message string' do
-        expect(state.to_h[:reason]).to eq('RuntimeError: connection refused')
+      it 'includes the reason by its class, as a message Woods did not write' do
+        expect(state.to_h[:reason]).to eq('RuntimeError')
       end
 
       it 'includes degraded_since as ISO8601 string' do

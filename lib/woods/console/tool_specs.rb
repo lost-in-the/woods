@@ -495,7 +495,10 @@ module Woods
           description: [
             'Execute read-only SQL against the live database (SELECT/WITH...SELECT only).',
             'SqlValidator blocks all DML/DDL. Every query runs inside a rolled-back transaction — no writes persist.',
-            'Requires embedded_read_tools: true in the rack middleware (see docs/CONSOLE_MCP_SETUP.md).',
+            'Disabled by default because raw SQL redaction is best-effort. ' \
+            'Requires BOTH embedded_read_tools: true (or config.console_embedded_read_tools = true) ' \
+            'AND explicit config.console_sql_enabled = true (or WOODS_CONSOLE_SQL_ENABLED=true) ' \
+            '(see docs/CONSOLE_MCP_SETUP.md).',
             'Use console_query instead when you want ActiveRecord query builder rather than raw SQL.'
           ].join(' '),
           properties: {

@@ -3,7 +3,7 @@
 require_relative 'lib/woods/version'
 
 # Prepared maintenance gems link their own reviewed tag; development stays on its target.
-release_ref = Woods::VERSION.end_with?('.alpha') ? 'release/1.6.5' : "v#{Woods::VERSION}"
+release_ref = Woods::VERSION.end_with?('.alpha') ? 'release/1.6.6' : "v#{Woods::VERSION}"
 
 Gem::Specification.new do |spec|
   spec.name          = 'woods'
@@ -54,8 +54,8 @@ Gem::Specification.new do |spec|
   # already contains an older otherwise-compatible 1.0.x release.
   spec.add_dependency 'crass', '>= 1.0.8', '< 2'
   # Supported Rails encoders pass quirks_mode, removed by JSON 3.
-  spec.add_dependency 'json', '>= 2.19.9', '< 3'
-  spec.add_dependency 'msgpack', '>= 1.5', '< 2'
+  spec.add_dependency 'json', '>= 2.21.2', '< 3'
+  spec.add_dependency 'msgpack', '>= 1.8.7', '< 2'
   # `prism` ships in stdlib on Ruby 3.3+; the gem fills the gap for 3.0–3.2.
   # EvalGuard reuses the existing Woods::Ast::Parser, which already auto-detects
   # Prism vs the parser gem — this dep guarantees the Prism path on the lower

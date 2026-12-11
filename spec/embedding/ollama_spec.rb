@@ -31,6 +31,7 @@ RSpec.describe Woods::Embedding::Provider::Ollama do
     allow(http_double).to receive(:keep_alive_timeout=)
     allow(http_double).to receive(:start).and_return(http_double)
     allow(http_double).to receive(:started?).and_return(false, true)
+    allow(http_double).to receive(:finish)
     allow(success_response).to receive(:is_a?).with(Net::HTTPSuccess).and_return(true)
     allow(batch_success_response).to receive(:is_a?).with(Net::HTTPSuccess).and_return(true)
   end
@@ -258,6 +259,7 @@ RSpec.describe Woods::Embedding::Provider::Ollama do
       allow(retry_http).to receive(:keep_alive_timeout=)
       allow(retry_http).to receive(:start).and_return(retry_http)
       allow(retry_http).to receive(:started?).and_return(true)
+      allow(retry_http).to receive(:finish)
     end
 
     it 'retries once on Errno::ECONNRESET and returns the embedding' do

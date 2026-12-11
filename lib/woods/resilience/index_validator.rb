@@ -2,6 +2,7 @@
 
 require 'json'
 require_relative '../filename_utils'
+require_relative '../index_file'
 
 module Woods
   module Resilience
@@ -70,12 +71,13 @@ module Woods
         type_name = File.basename(type_dir)
         index_path = File.join(type_dir, '_index.json')
 
-        unless File.exist?(index_path)
+        unless File.exist?(index_path) || File.symlink?(index_path)
           errors << "Missing _index.json in #{type_name}/"
           return
         end
 
-        index_entries = JSON.parse(File.read(index_path))
+        index_entries = IndexFile.parse_json(read_index_file(type_dir, '_index.json'),
+                                             File.join(type_name, '_index.json'), expect: Array)
         indexed_identifiers = Set.new
 
         index_entries.each do |entry|
@@ -85,6 +87,8 @@ module Woods
         end
 
         check_stale_files(type_dir, type_name, indexed_identifiers, warnings)
+      rescue IndexFile::Refused => e
+        errors << e.message
       end
 
       # Validate that a single index entry has a corresponding unit file with correct hash.
@@ -117,7 +121,7 @@ module Woods
           File.join(type_dir, "#{identifier}.json")
         ]
 
-        candidates.find { |path| File.exist?(path) }
+        candidates.find { |path| File.exist?(path) || File.symlink?(path) }
       end
 
       # Validate that the source_hash in a unit file matches the actual source_code.
@@ -126,7 +130,9 @@ module Woods
       # @param identifier [String] The unit identifier (for error messages)
       # @param errors [Array<String>] Accumulated errors
       def validate_content_hash(unit_file, identifier, errors)
-        data = JSON.parse(File.read(unit_file))
+        relative = File.join(File.basename(File.dirname(unit_file)), File.basename(unit_file))
+        data = IndexFile.parse_json(read_index_file(File.dirname(unit_file), File.basename(unit_file)), relative,
+                                    expect: Hash)
         source_code = data['source_code']
         stored_hash = data['source_hash']
 
@@ -137,6 +143,16 @@ module Woods
 
         errors << "Content hash mismatch for #{identifier}: expected #{expected_hash[0..7]}..., " \
                   "got #{stored_hash[0..7]}..."
+      rescue IndexFile::Refused => e
+        errors << e.message
+      end
+
+      # Read a file of a type directory through {IndexFile}, relative to the
+      # index directory, so a link there is reported instead of read.
+      #
+      # @raise [IndexFile::Refused]
+      def read_index_file(type_dir, name)
+        IndexFile.read(@index_dir, File.join(File.basename(type_dir), name))
       end
 
       # Check for unit files that exist on disk but aren't referenced in the index.

@@ -42,6 +42,7 @@ RSpec.describe Woods::Embedding::Provider::OpenAI do
     allow(http_double).to receive(:keep_alive_timeout=)
     allow(http_double).to receive(:start).and_return(http_double)
     allow(http_double).to receive(:started?).and_return(true)
+    allow(http_double).to receive(:finish)
     allow(success_response).to receive(:is_a?).with(Net::HTTPSuccess).and_return(true)
     allow(batch_success_response).to receive(:is_a?).with(Net::HTTPSuccess).and_return(true)
   end
@@ -182,6 +183,7 @@ RSpec.describe Woods::Embedding::Provider::OpenAI do
       allow(retry_http).to receive(:keep_alive_timeout=)
       allow(retry_http).to receive(:start).and_return(retry_http)
       allow(retry_http).to receive(:started?).and_return(true)
+      allow(retry_http).to receive(:finish)
       allow(retry_http).to receive(:request).and_return(success_response)
 
       result = provider.embed('hello')
@@ -199,6 +201,7 @@ RSpec.describe Woods::Embedding::Provider::OpenAI do
       allow(retry_http).to receive(:keep_alive_timeout=)
       allow(retry_http).to receive(:start).and_return(retry_http)
       allow(retry_http).to receive(:started?).and_return(true)
+      allow(retry_http).to receive(:finish)
       allow(retry_http).to receive(:request).and_raise(Errno::ECONNRESET)
 
       expect { provider.embed('hello') }.to raise_error(Errno::ECONNRESET)

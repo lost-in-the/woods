@@ -310,6 +310,7 @@ Tool failures return `isError: true` with machine-readable `_meta.error_code` so
 | `:not_configured` | A required config value is missing | Read `_meta.config_key` and `_meta.doc_link` |
 | `:not_found` | Unit, snapshot, or other entity doesn't exist | Check `_meta.identifier` / `_meta.git_sha`; use `search` or `list_snapshots` |
 | `:rate_limited` | PipelineGuard cooldown in effect | Wait `_meta.retry_after_seconds` and retry |
+| `:cooldown_state_dir_refused` | The PipelineGuard state directory is a link or not a directory | Give the guard a real directory as its `state_dir` |
 | `:unsupported_argument` | Enum value not allowed | See `_meta.allowed` for valid values |
 | `:internal_error` | Assembly or rendering raised an exception | Inspect the text message |
 | `:api_error` | External API (e.g. Notion) failed | Inspect the text message |
@@ -428,7 +429,8 @@ Set these in `config/initializers/woods.rb` (created by `rails generate woods:in
 | `extract_navigation_edges` | `true` | Navigation edges (`link_to`, `redirect_to`, `form_action`) included in extraction |
 | `session_tracer_enabled` | `false` | Required for `session_trace` tool |
 | `console_redacted_columns` | `[]` | Columns hidden from Console Server results |
-| `console_embedded_read_tools` | `false` | Unlocks `console_sql` / `console_query` in embedded transports |
+| `console_embedded_read_tools` | `false` | Unlocks structured `console_query` in embedded transports (and allows raw `console_sql` when `console_sql_enabled` is also set) |
+| `console_sql_enabled` | `nil` (`false`) | Explicit opt-in (`true` or `WOODS_CONSOLE_SQL_ENABLED=true`) for raw `console_sql` (best-effort redaction) |
 
 Storage presets set vector store, metadata store, and embedding together:
 

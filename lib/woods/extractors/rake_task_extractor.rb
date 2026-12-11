@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative '../diagnostic_redaction'
+require_relative '../console/credential_scanner'
 require_relative 'shared_utility_methods'
 require_relative 'shared_dependency_scanner'
 
@@ -294,7 +296,12 @@ module Woods
       def build_source_annotation(task_data, file_source)
         header = "# Rake task: #{task_data[:full_name]}"
         header += "\n# #{task_data[:description]}" if task_data[:description]
-        "#{header}\n#{file_source}"
+        "#{header}\n#{redact_source(file_source)}"
+      end
+
+      def redact_source(text)
+        @credential_scanner ||= Woods::Console::CredentialScanner.new
+        @credential_scanner.scan(text.to_s).first
       end
 
       # Build metadata hash for the unit.

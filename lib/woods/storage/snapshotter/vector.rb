@@ -2,6 +2,8 @@
 
 require 'pathname'
 require 'tempfile'
+require 'woods/index_file'
+require 'woods/index_write'
 require 'woods/storage/vector_store'
 require 'woods/mcp/errors'
 require 'woods/version'
@@ -48,7 +50,7 @@ module Woods
 
           bin_path = dump_dir.join('vectors.bin')
           idx_path = dump_dir.join('vectors.idx')
-          return VectorStore::InMemory.new unless bin_path.exist? && idx_path.exist?
+          return VectorStore::InMemory.new unless [bin_path, idx_path].all? { |path| dump_file_present?(path) }
 
           load_from(bin_path, idx_path, resolved_config)
         end
@@ -67,7 +69,7 @@ module Woods
           validate_dump_dir!(artifact, Pathname.new(dump_dir.to_s))
           model_name = resolved_config.respond_to?(:model_name) ? resolved_config.model_name.to_s : ''
           entries = store.each_entry.to_a
-          write_bin_and_idx(Pathname.new(dump_dir.to_s), entries, Woods::VERSION, model_name)
+          write_bin_and_idx(artifact, Pathname.new(dump_dir.to_s), entries, Woods::VERSION, model_name)
           nil
         end
 
@@ -75,7 +77,7 @@ module Woods
           private
 
           def load_from(bin_path, idx_path, resolved_config)
-            bin_data = File.binread(bin_path.to_s)
+            bin_data = read_dump_file(bin_path)
             header, data_offset = parse_header(bin_data, bin_path)
             validate_magic!(header[:magic], bin_path)
             validate_schema_version!(header[:schema_version], bin_path)
@@ -112,14 +114,30 @@ module Woods
 
           def raise_truncated(path, actual, expected)
             raise Woods::MCP::UnsupportedArtifact.new(
-              "#{path}: file truncated (got #{actual} bytes, need at least #{expected}) — " \
+              "#{dump_label(path)}: file truncated (got #{actual} bytes, need at least #{expected}) — " \
               'dump may have been interrupted mid-write; re-run woods:embed',
-              details: { path: path.to_s, actual_bytes: actual, needed_bytes: expected }
+              details: { path: dump_label(path), actual_bytes: actual, needed_bytes: expected }
             )
           end
 
+          # A dump file named relative to the index ("dumps/<dump>/<file>"), so a
+          # boot error printed for it carries no absolute host path.
+          def dump_label(path)
+            File.join('dumps', path.dirname.basename.to_s, path.basename.to_s)
+          end
+
+          # Whether anything, even a dangling link, is at a dump file's path.
+          def dump_file_present?(path)
+            Woods::IndexFile.present?(path.dirname, path.basename.to_s)
+          end
+
+          # A dump file, read without following a symlink ({Woods::IndexFile}).
+          def read_dump_file(path)
+            Woods::IndexFile.binread(path.dirname, path.basename.to_s)
+          end
+
           def parse_idx(idx_path)
-            idx_data = File.binread(idx_path.to_s)
+            idx_data = read_dump_file(idx_path)
             pairs = []
             pos = 0
             while pos < idx_data.bytesize
@@ -145,8 +163,8 @@ module Woods
             return if found == MAGIC
 
             raise Woods::MCP::UnsupportedArtifact.new(
-              "#{path}: invalid magic bytes (expected #{MAGIC.inspect}, found #{found.inspect})",
-              details: { path: path.to_s, expected: MAGIC, found: found }
+              "#{dump_label(path)}: invalid magic bytes (expected #{MAGIC.inspect})",
+              details: { path: dump_label(path), expected: MAGIC, found_bytes: found.to_s.bytesize }
             )
           end
 
@@ -154,9 +172,9 @@ module Woods
             return if version <= SCHEMA_VERSION_SUPPORTED
 
             raise Woods::MCP::UnsupportedArtifact.new(
-              "#{path}: schema_version #{version} > supported max #{SCHEMA_VERSION_SUPPORTED}; " \
+              "#{dump_label(path)}: schema_version #{version} > supported max #{SCHEMA_VERSION_SUPPORTED}; " \
               'upgrade the woods gem to read this artifact',
-              details: { path: path.to_s, artifact_version: version, max_supported: SCHEMA_VERSION_SUPPORTED }
+              details: { path: dump_label(path), artifact_version: version, max_supported: SCHEMA_VERSION_SUPPORTED }
             )
           end
 
@@ -164,17 +182,17 @@ module Woods
             return if stored == expected
 
             raise Woods::MCP::DimensionMismatch.new(
-              "#{path}: stored dimension #{stored} ≠ provider dimension #{expected}",
-              details: { path: path.to_s, stored_dimension: stored, provider_dimension: expected }
+              "#{dump_label(path)}: stored dimension #{stored} ≠ provider dimension #{expected}",
+              details: { path: dump_label(path), stored_dimension: stored, provider_dimension: expected }
             )
           end
 
-          def write_bin_and_idx(dump_dir, entries, gem_version, model_name)
+          def write_bin_and_idx(artifact, dump_dir, entries, gem_version, model_name)
             header = build_header(entries, gem_version, model_name)
             float_blob = entries.flat_map { |(_id, vector, _meta)| vector }.pack('e*')
             idx_data = build_idx(entries, header.bytesize)
-            atomic_write(dump_dir.join('vectors.bin'), header + float_blob, binary: true)
-            atomic_write(dump_dir.join('vectors.idx'), idx_data, binary: true)
+            atomic_write(artifact, dump_dir.join('vectors.bin'), header + float_blob)
+            atomic_write(artifact, dump_dir.join('vectors.idx'), idx_data)
           end
 
           def build_header(entries, gem_version, model_name)
@@ -201,19 +219,13 @@ module Woods
             buf
           end
 
-          def atomic_write(path, content, binary: false)
-            FileUtils.mkdir_p(path.dirname) unless path.dirname.exist?
-            tmp = Tempfile.new('.woods-vec-', path.dirname.to_s)
-            tmp.binmode if binary
-            tmp.write(content)
-            tmp.flush
-            tmp.fsync
-            tmp.close
-            File.rename(tmp.path, path.to_s)
-          rescue StandardError
-            tmp&.close
-            tmp&.unlink
-            raise
+          # A dump file renamed into place through {Woods::IndexWrite}, relative
+          # to the index root, so a link at the file or a dump directory linked
+          # outside the index refuses the write.
+          def atomic_write(artifact, path, content)
+            root = artifact.output_dir.expand_path
+            Woods::IndexWrite.write(root, path.expand_path.relative_path_from(root), content,
+                                    contained: true, mode: 0o600, durable: true, prefix: '.woods-vec-')
           end
 
           def validate_store!(store)

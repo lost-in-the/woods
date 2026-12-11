@@ -19,6 +19,7 @@ RSpec.describe Woods::Storage::VectorStore::Qdrant do
     allow(http).to receive(:keep_alive_timeout=)
     allow(http).to receive(:start).and_return(http)
     allow(http).to receive(:started?).and_return(true)
+    allow(http).to receive(:finish)
   end
 
   describe '#initialize' do

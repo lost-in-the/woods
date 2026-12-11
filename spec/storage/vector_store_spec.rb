@@ -326,4 +326,45 @@ RSpec.describe Woods::Storage::VectorStore do
       end
     end
   end
+
+  # The interface requires thread-safe stores: a search never reads the
+  # parallel buffers halfway through another thread's write.
+  describe Woods::Storage::VectorStore::InMemory, 'from several threads' do
+    let(:store) { described_class.new.tap { |s| s.store('a', [1.0, 0.0], {}) } }
+    let(:inside) { Queue.new }
+    let(:release) { Queue.new }
+
+    it 'keeps a write out while another thread iterates the entries' do
+      reader = Thread.new do
+        store.each_entry do
+          inside << true
+          release.pop
+        end
+      end
+      inside.pop
+      writer = Thread.new { store.store('b', [0.0, 1.0], {}) }
+
+      expect(writer.join(0.2)).to be_nil
+      release << true
+      expect([reader.join(5), writer.join(5)]).to all(be_a(Thread))
+      expect(store.count).to eq(2)
+    end
+
+    it 'keeps a search out until a bulk load in progress has finished' do
+      entries = Enumerator.new do |out|
+        out << { id: 'b', vector: [0.0, 1.0] }
+        inside << true
+        release.pop
+        out << { id: 'c', vector: [0.1, 1.0] }
+      end
+      writer = Thread.new { store.bulk_load(entries) }
+      inside.pop
+      searcher = Thread.new { store.search([0.0, 1.0], limit: 5).map(&:id) }
+
+      expect(searcher.join(0.2)).to be_nil
+      release << true
+      expect(writer.join(5)).to be_a(Thread)
+      expect(searcher.join(5)&.value).to include('b', 'c')
+    end
+  end
 end

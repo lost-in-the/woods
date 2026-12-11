@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative '../diagnostic_redaction'
+require_relative '../console/credential_scanner'
 require_relative 'shared_utility_methods'
 require_relative 'shared_dependency_scanner'
 require_relative 'behavioral_profile'
@@ -116,6 +118,7 @@ module Woods
       # @return [String]
       def annotate_source(source, identifier, config_type)
         gem_refs = detect_gem_references(source)
+        safe_source = redact_source(source)
 
         <<~ANNOTATION
           # ╔═══════════════════════════════════════════════════════════════════════╗
@@ -124,8 +127,13 @@ module Woods
           # ║ Gems: #{gem_refs.join(', ').ljust(62)}║
           # ╚═══════════════════════════════════════════════════════════════════════╝
 
-          #{source}
+          #{safe_source}
         ANNOTATION
+      end
+
+      def redact_source(text)
+        @credential_scanner ||= Woods::Console::CredentialScanner.new
+        @credential_scanner.scan(text.to_s).first
       end
 
       # ──────────────────────────────────────────────────────────────────────

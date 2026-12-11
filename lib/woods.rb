@@ -22,6 +22,9 @@
 #   end
 #
 require_relative 'woods/version'
+require_relative 'woods/diagnostic_redaction'
+require_relative 'woods/safe_yaml'
+require_relative 'woods/source_file'
 
 module Woods
   class Error < StandardError; end
@@ -131,6 +134,7 @@ module Woods
                   :console_max_value_bytes, :console_max_response_bytes,
                   :console_redacted_columns,
                   :console_redacted_key_values, :console_embedded_read_tools,
+                  :console_sql_enabled,
                   :console_blocked_tables, :console_disabled_scanner_patterns,
                   :console_credential_defense_enabled,
                   :console_credential_rotation_warning, :console_unsafe_eval_enabled,
@@ -182,6 +186,7 @@ module Woods
       @console_redacted_columns = DEFAULT_CONSOLE_REDACTED_COLUMNS.dup
       @console_redacted_key_values = []
       @console_embedded_read_tools = false
+      @console_sql_enabled = nil # nil = fall back to env WOODS_CONSOLE_SQL_ENABLED
       @console_blocked_tables = DEFAULT_CONSOLE_BLOCKED_TABLES.dup
       @console_disabled_scanner_patterns = []
       @console_credential_defense_enabled = true

@@ -7,6 +7,7 @@ require_relative 'bootstrap_state'
 require_relative 'config_resolver'
 require_relative 'provider_probe'
 require_relative '../index_artifact'
+require_relative '../index_file'
 require_relative '../builder'
 require_relative '../resolved_config'
 require_relative '../storage/snapshotter'
@@ -55,11 +56,12 @@ module Woods
         db_path = File.join(index_dir, 'woods.sqlite3')
         enabled = ENV['WOODS_SNAPSHOTS'] == 'true' ||
                   Woods.configuration.enable_snapshots ||
-                  File.exist?(db_path)
+                  Woods::IndexFile.present?(index_dir, 'woods.sqlite3')
 
         return nil unless enabled
 
         begin
+          refuse_unsafe_snapshot_database!(index_dir)
           require 'sqlite3'
           require_relative '../db/migrator'
           require_relative '../temporal/snapshot_store'
@@ -69,16 +71,55 @@ module Woods
 
           Woods::Db::Migrator.new(connection: db).migrate!
           Woods::Temporal::SnapshotStore.new(connection: db)
+        rescue Woods::IndexFile::Refused => e
+          warn "[woods-mcp] snapshot tools are off: #{e.message}"
+          nil
         rescue LoadError
           warn 'Note: sqlite3 gem not available, using JSON file-based snapshot store.'
-          require_relative '../temporal/json_snapshot_store'
-          Woods::Temporal::JsonSnapshotStore.new(dir: index_dir)
+          json_snapshot_store(index_dir)
         rescue StandardError => e
-          warn "Note: SQLite snapshot store failed (#{e.class}: #{e.message}), using JSON fallback."
-          require_relative '../temporal/json_snapshot_store'
-          Woods::Temporal::JsonSnapshotStore.new(dir: index_dir)
+          warn "Note: SQLite snapshot store failed (#{Woods::IndexFile.failure_summary(e, file: 'woods.sqlite3')}), " \
+               'using JSON fallback.'
+          json_snapshot_store(index_dir)
         end
       end
+
+      # The JSON fallback, or nil with one line when its snapshots/ directory
+      # is refused ({Woods::IndexWrite}): a link resolving outside the index.
+      def self.json_snapshot_store(index_dir)
+        require_relative '../temporal/json_snapshot_store'
+        Woods::Temporal::JsonSnapshotStore.new(dir: index_dir)
+      rescue Woods::IndexFile::Refused => e
+        warn "[woods-mcp] snapshot tools are off: #{e.message}"
+        nil
+      end
+      private_class_method :json_snapshot_store
+
+      # SQLite opens the database and its journal files by name and writes to
+      # them, so each must be a regular file or absent: a symlink there would
+      # put the schema, and every snapshot served, in a file outside the index.
+      #
+      # @param index_dir [String, Pathname]
+      # @return [void]
+      # @raise [Woods::IndexFile::Refused] when one is a symlink or not a regular file
+      def self.refuse_unsafe_snapshot_database!(index_dir)
+        require_relative '../temporal/snapshot_store'
+        Woods::Temporal::SnapshotStore::DATABASE_FILES.each do |name|
+          Woods::IndexFile.regular_file?(index_dir, name, writable: true)
+        end
+      end
+      private_class_method :refuse_unsafe_snapshot_database!
+
+      # The cause of a hydration failure for its one warning line. A parser's
+      # message quotes the file's bytes, so only its class is named.
+      #
+      # @param error [StandardError]
+      # @param file [String] the index file the store hydrates from
+      # @return [String]
+      def self.hydration_failure(error, file)
+        Woods::IndexFile.client_detail(error, file: file)
+      end
+      private_class_method :hydration_failure
 
       # Build a retriever for MCP semantic search.
       #
@@ -111,9 +152,7 @@ module Woods
         state.mark(:hydrating)
 
         artifact = build_artifact(index_dir)
-        config, _source = ConfigResolver.resolve(Woods.configuration,
-                                                 artifact: artifact,
-                                                 ollama_probe: method(:ollama_reachable?))
+        config, _source = resolve_config(artifact)
         return [nil, state] unless config.embedding_provider
 
         # Build the provider once so {ResolvedConfig.from_configuration} can
@@ -133,7 +172,26 @@ module Woods
         warn "[woods-mcp] semantic search: #{state.status} (#{config.embedding_provider})"
 
         [retriever, state]
+      rescue Woods::IndexFile::Refused => e
+        # The exes print a BootstrapError as one operator line; the refusal
+        # names the index-relative path, never the file's bytes.
+        raise UnsupportedArtifact, "#{e.message} (Woods will not read a symbolic link or special file there; " \
+                                   'replace it with the file woods:embed wrote, or run woods:embed again)',
+              cause: nil
       end
+
+      # {ConfigResolver.resolve} over the artifact's woods.json. A woods.json
+      # that does not parse is an unsupported artifact, reported without the
+      # parser's message, which quotes the file's bytes.
+      #
+      # @raise [UnsupportedArtifact] when woods.json does not parse
+      def self.resolve_config(artifact)
+        ConfigResolver.resolve(Woods.configuration, artifact: artifact, ollama_probe: method(:ollama_reachable?))
+      rescue JSON::ParserError => e
+        raise UnsupportedArtifact, "#{Woods::IndexFile.client_detail(e)}; run woods:embed again to rewrite it",
+              cause: nil
+      end
+      private_class_method :resolve_config
 
       # Backwards-compatible wrapper — existing callers (exe/woods-mcp and
       # exe/woods-mcp-http) just want the retriever. They rescue typed
@@ -314,8 +372,7 @@ module Woods
       def self.hydrated_graph_store(config, artifact)
         return nil unless artifact
 
-        graph_json = artifact.output_dir.join('dependency_graph.json')
-        return nil unless graph_json.exist? || graph_json.symlink?
+        return nil unless Woods::IndexFile.present?(artifact.output_dir, 'dependency_graph.json')
 
         require_relative '../atomic_file'
         require_relative '../dependency_graph'
@@ -329,13 +386,15 @@ module Woods
                 'stores. Populate the durable backend via the extraction write path instead.'
         end
 
-        raw_graph = Woods::AtomicFile.read_contained(graph_json, root: artifact.output_dir)
-        graph = Woods::DependencyGraph.from_h(JSON.parse(raw_graph))
+        graph = Woods::DependencyGraph.from_h(
+          Woods::IndexFile.parse_json(Woods::IndexFile.read(artifact.output_dir, 'dependency_graph.json'),
+                                      'dependency_graph.json', expect: Hash)
+        )
         Woods::Storage::GraphStore::Memory.new(graph)
       rescue Woods::Storage::InapplicableBackend
         raise
       rescue StandardError => e
-        warn "[woods-mcp] graph hydration failed (#{e.class}: #{e.message}); starting with empty store"
+        warn "[woods-mcp] graph hydration failed (#{hydration_failure(e, 'dependency_graph.json')}); starting with empty store"
         nil
       end
       private_class_method :hydrated_graph_store
@@ -387,7 +446,7 @@ module Woods
         # not a transient I/O issue. Operators must see these.
         raise
       rescue StandardError => e
-        warn "[woods-mcp] vector hydration failed (#{e.class}: #{e.message}); starting with empty store"
+        warn "[woods-mcp] vector hydration failed (#{hydration_failure(e, 'vectors.bin')}); starting with empty store"
         nil
       end
       private_class_method :hydrated_vector_store
@@ -400,7 +459,7 @@ module Woods
       rescue Woods::MCP::BootstrapError, ArgumentError
         raise
       rescue StandardError => e
-        warn "[woods-mcp] metadata hydration failed (#{e.class}: #{e.message}); starting with empty store"
+        warn "[woods-mcp] metadata hydration failed (#{hydration_failure(e, 'metadata.msgpack')}); starting with empty store"
         nil
       end
       private_class_method :hydrated_metadata_store

@@ -66,11 +66,17 @@ RSpec.describe 'console_eval packaged boundary' do
       expect(registered_tools(server)).not_to have_key('console_eval')
     end
 
-    it 'never registers console_eval in embedded read mode' do
+    it 'never registers console_eval in embedded read mode and gates console_sql behind sql_enabled' do
       server = Woods::Console::Server.build_embedded(model_validator: validator, safe_context: safe_context,
                                                      read_tools_enabled: true)
       expect(registered_tools(server)).not_to have_key('console_eval')
-      expect(registered_tools(server)).to include('console_sql', 'console_query')
+      expect(registered_tools(server)).not_to have_key('console_sql')
+      expect(registered_tools(server)).to include('console_query')
+
+      sql_server = Woods::Console::Server.build_embedded(model_validator: validator, safe_context: safe_context,
+                                                         read_tools_enabled: true, sql_enabled: true)
+      expect(registered_tools(sql_server)).not_to have_key('console_eval')
+      expect(registered_tools(sql_server)).to include('console_sql', 'console_query')
     end
 
     it 'never registers console_eval in bridge mode' do

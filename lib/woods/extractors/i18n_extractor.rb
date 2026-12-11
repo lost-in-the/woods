@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 require 'yaml'
-
+require_relative '../safe_yaml'
+require_relative '../source_file'
 require_relative 'shared_utility_methods'
 
 module Woods
@@ -44,8 +45,10 @@ module Woods
       # @param file_path [String] Path to the YAML locale file
       # @return [ExtractedUnit, nil] The extracted unit or nil on failure
       def extract_i18n_file(file_path)
-        source = File.read(file_path)
-        data = YAML.safe_load(source, permitted_classes: [Symbol, Date, Time, Regexp])
+        source = SourceFile.read_contained(file_path, root: Rails.root)
+        return nil unless source
+
+        data = SafeYaml.load(source, permitted_classes: [Symbol, Date, Time, Regexp])
 
         return nil unless data.is_a?(Hash) && data.any?
 

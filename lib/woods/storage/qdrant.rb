@@ -1,11 +1,14 @@
 # frozen_string_literal: true
 
+require 'cgi'
 require 'ipaddr'
 require 'net/http'
 require 'json'
 require 'socket'
 require 'uri'
 require_relative 'vector_store'
+require_relative '../diagnostic_redaction'
+require_relative '../embedding/provider'
 require_relative '../util/host_guard'
 
 module Woods
@@ -24,6 +27,9 @@ module Woods
       #
       class Qdrant # rubocop:disable Metrics/ClassLength
         include Interface
+        include Embedding::Provider::ConnectionOwnership
+
+        private :with_http_client, :discard_http_client
 
         # URL schemes allowed for the Qdrant endpoint. `file://`, `gopher://`,
         # and anything else would let a misconfigured or attacker-controlled
@@ -66,6 +72,8 @@ module Woods
 
         # Hostnames that always map to loopback regardless of DNS.
         PRIVATE_HOSTNAMES = %w[localhost localhost. ip6-localhost ip6-loopback].freeze
+        COLLECTION_NAME_PATTERN = %r{\A(?!.*\.\.)[^\s/\\?#%\x00-\x1f\x7f]{1,255}\z}
+        private_constant :COLLECTION_NAME_PATTERN
 
         # @param url [String] Qdrant server URL
         # @param collection [String] Collection name
@@ -80,12 +88,25 @@ module Woods
         #   by default to block the common SSRF footgun. Set to true when the
         #   operator intentionally runs Qdrant on `localhost:6333` or inside
         #   a private network.
-        def initialize(url:, collection:, api_key: nil, dimensions: nil, allow_private_hosts: false)
+        # @param connection_wait_timeout [Numeric, nil] seconds a caller waits
+        #   for another caller's request on the shared connection (default 30)
+        def initialize(url:, collection:, api_key: nil, dimensions: nil, allow_private_hosts: false, # rubocop:disable Metrics/ParameterLists
+                       connection_wait_timeout: nil)
+          @connection_wait_timeout = validated_connection_wait_timeout(connection_wait_timeout)
           @uri = self.class.validate_url!(url, allow_private_hosts: allow_private_hosts)
           @url = url
-          @collection = collection
+          @collection = self.class.validate_collection!(collection)
           @api_key = api_key
           @dimensions = dimensions
+        end
+
+        def self.validate_collection!(collection)
+          name = collection.to_s
+          unless COLLECTION_NAME_PATTERN.match?(name)
+            raise Woods::ConfigurationError, "Invalid Qdrant collection name: #{name.inspect}"
+          end
+
+          name
         end
 
         # Validate a Qdrant endpoint URL — scheme in {ALLOWED_SCHEMES} and,
@@ -98,7 +119,7 @@ module Woods
           validate_host_visibility!(uri.host.to_s, allow_private_hosts: allow_private_hosts)
           uri
         rescue URI::InvalidURIError => e
-          raise ArgumentError, "Qdrant URL is not a valid URI: #{e.message}"
+          raise ArgumentError, "Qdrant URL is not a valid URI: #{Woods::DiagnosticRedaction.redact(e.message)}"
         end
 
         def self.validate_scheme!(uri)
@@ -111,7 +132,7 @@ module Woods
         def self.validate_host_present!(uri, url)
           return unless uri.host.nil? || uri.host.empty?
 
-          raise ArgumentError, "Qdrant URL must include a host: #{url.inspect}"
+          raise ArgumentError, "Qdrant URL must include a host: #{Woods::DiagnosticRedaction.redact(url.to_s).inspect}"
         end
 
         def self.validate_host_visibility!(host, allow_private_hosts:)
@@ -173,8 +194,6 @@ module Woods
           return ip unless ip.to_string.start_with?('0000:0000:0000:0000:0000:ffff:')
 
           mapped_ipv4 = ip.to_i & 0xffff_ffff
-          return ip unless mapped_ipv4.positive?
-
           IPAddr.new(mapped_ipv4, Socket::AF_INET)
         end
 
@@ -192,7 +211,7 @@ module Woods
               distance: 'Cosine'
             }
           }
-          request(:put, "/collections/#{@collection}", body)
+          request(:put, collection_path, body)
         end
 
         # Store or update a vector with metadata payload.
@@ -212,7 +231,7 @@ module Woods
               }
             ]
           }
-          request(:put, "/collections/#{@collection}/points", body)
+          request(:put, collection_path('/points'), body)
         end
 
         # Store multiple vectors in a single batch upsert request.
@@ -240,7 +259,7 @@ module Woods
               { id: entry[:id], vector: entry[:vector], payload: entry[:metadata] || {} }
             end
           }
-          request(:put, "/collections/#{@collection}/points", body)
+          request(:put, collection_path('/points'), body)
         end
 
         # Search for similar vectors.
@@ -258,7 +277,7 @@ module Woods
           }
           body[:filter] = build_filter(filters) unless filters.empty?
 
-          response = request(:post, "/collections/#{@collection}/points/search", body)
+          response = request(:post, collection_path('/points/search'), body)
           results = response['result'] || []
 
           results.map do |hit|
@@ -273,22 +292,27 @@ module Woods
         # @see Interface#delete
         def delete(id)
           body = { points: [id] }
-          request(:post, "/collections/#{@collection}/points/delete", body)
+          request(:post, collection_path('/points/delete'), body)
         end
 
         # @see Interface#delete_by_filter
         def delete_by_filter(filters)
           body = { filter: build_filter(filters) }
-          request(:post, "/collections/#{@collection}/points/delete", body)
+          request(:post, collection_path('/points/delete'), body)
         end
 
         # @see Interface#count
         def count
-          response = request(:post, "/collections/#{@collection}/points/count", { exact: true })
+          response = request(:post, collection_path('/points/count'), { exact: true })
           response['result']['count']
         end
 
         private
+
+        def collection_path(suffix = '')
+          encoded = CGI.escape(@collection).gsub('+', '%20')
+          "/collections/#{encoded}#{suffix}"
+        end
 
         # Cap interpolated response bodies so misconfigured Qdrant responses
         # (e.g. proxied HTML error pages) don't unbounded-leak into logs or
@@ -299,7 +323,8 @@ module Woods
         def truncate_response_body(body)
           return '' if body.nil?
 
-          s = body.to_s
+          s = Woods::DiagnosticRedaction.redact(body.to_s)
+          s = s.gsub(@api_key, '[REDACTED]') if @api_key && !@api_key.empty?
           s.length > 500 ? "#{s[0, 500]}... [truncated]" : s
         end
 
@@ -341,39 +366,48 @@ module Woods
         # @raise [Woods::Error] if the API returns a non-success status
         def request(method, path, body = nil)
           req = build_request(method, path, body)
-          response = http_client.request(req)
+          with_http_client do
+            response = http_client.request(req)
 
-          unless response.is_a?(Net::HTTPSuccess)
-            raise Woods::Error, "Qdrant API error: #{response.code} #{truncate_response_body(response.body)}"
+            unless response.is_a?(Net::HTTPSuccess)
+              raise Woods::Error, "Qdrant API error: #{response.code} #{truncate_response_body(response.body)}"
+            end
+
+            JSON.parse(response.body)
+          rescue Errno::ECONNRESET, Net::OpenTimeout, IOError
+            # Connection dropped — reset and retry once
+            close_http_client
+            response = http_client.request(req)
+            unless response.is_a?(Net::HTTPSuccess)
+              raise Woods::Error, "Qdrant API error: #{response.code} #{truncate_response_body(response.body)}"
+            end
+
+            JSON.parse(response.body)
           end
+        end
 
-          JSON.parse(response.body)
-        rescue Errno::ECONNRESET, Net::OpenTimeout, IOError
-          # Connection dropped — reset and retry once
-          @http_client = nil
-          response = http_client.request(req)
-          unless response.is_a?(Net::HTTPSuccess)
-            raise Woods::Error, "Qdrant API error: #{response.code} #{truncate_response_body(response.body)}"
-          end
-
-          JSON.parse(response.body)
+        def connection_busy_error(held_for)
+          Embedding::Provider::ConnectionBusy.new(
+            "Qdrant store busy: another request has held its connection for #{held_for.round} s", held_for: held_for
+          )
         end
 
         # Return a reusable, started HTTP client for the Qdrant server.
         # Calling http.start opens a persistent TCP connection so
         # keep_alive_timeout actually takes effect across requests.
+        # Callers hold {#with_http_client}.
         #
         # @return [Net::HTTP]
         def http_client
-          return @http_client if @http_client&.started?
-
-          http = Net::HTTP.new(@uri.host, @uri.port)
-          http.use_ssl = @uri.scheme == 'https'
-          http.open_timeout = 10
-          http.read_timeout = 30
-          http.keep_alive_timeout = 30
-          http.start
-          @http_client = http
+          owned_http_client do
+            http = Net::HTTP.new(@uri.host, @uri.port)
+            http.use_ssl = @uri.scheme == 'https'
+            http.open_timeout = 10
+            http.read_timeout = 30
+            http.keep_alive_timeout = 30
+            http.start
+            http
+          end
         end
 
         # Build an HTTP request with headers and body.

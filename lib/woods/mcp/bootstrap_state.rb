@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'time'
+require_relative '../index_file'
 
 module Woods
   module MCP
@@ -84,10 +85,22 @@ module Woods
       # @return [Hash]
       def to_h
         h = { status: @status }
-        h[:reason] = "#{@reason.class}: #{@reason.message}" if @reason
+        h[:reason] = reason_text if @reason
         h[:hydrated_at] = @hydrated_at.iso8601 if @hydrated_at
         h[:degraded_since] = @degraded_since.iso8601 if @degraded_since
         h
+      end
+
+      private
+
+      # The reason as a client may see it: the class, or the message Woods
+      # wrote, plus an unreachable provider's machine-readable reason code
+      # ("timeout", "connection_refused"). Its URL can come from woods.json,
+      # so it is left out.
+      def reason_text
+        text = Woods::IndexFile.client_detail(@reason)
+        code = @reason.respond_to?(:reason) ? @reason.reason : nil
+        code.is_a?(String) && code.match?(/\A[a-z0-9_]+\z/) ? "#{text} (#{code})" : text
       end
     end
   end

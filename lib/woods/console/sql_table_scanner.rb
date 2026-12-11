@@ -42,6 +42,14 @@ module Woods
         (?:ONLY(?=[\s("`])\s*\(?\s*)?
         (?:
           (?:
+            `(?<jcat_bt>(?:``|[^`])+)` |
+            "(?<jcat_dq>(?:""|[^"])+)" |
+            (?<jcat_bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+)
+          )
+          \s* \. \s*
+        )?
+        (?:
+          (?:
             `(?<jschema_bt>(?:``|[^`])+)` |
             "(?<jschema_dq>(?:""|[^"])+)" |
             (?<jschema_bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+)
@@ -51,7 +59,7 @@ module Woods
         (?:
           `(?<backtick>(?:``|[^`])+)` |
           "(?<double>(?:""|[^"])+)"   |
-          (?<bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+(?:\.[A-Za-z0-9_$\u0080-\u{10ffff}]+)?)
+          (?<bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+(?:\.[A-Za-z0-9_$\u0080-\u{10ffff}]+){0,2})
         )
       /xi
 
@@ -85,6 +93,14 @@ module Woods
         \A
         (?:
           (?:
+            `(?<cat_bt>(?:``|[^`])+)` |
+            "(?<cat_dq>(?:""|[^"])+)" |
+            (?<cat_bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+)
+          )
+          \s* \. \s*
+        )?
+        (?:
+          (?:
             `(?<schema_bt>(?:``|[^`])+)` |
             "(?<schema_dq>(?:""|[^"])+)" |
             (?<schema_bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+)
@@ -94,7 +110,7 @@ module Woods
         (?:
           `(?<backtick>(?:``|[^`])+)` |
           "(?<double>(?:""|[^"])+)"   |
-          (?<bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+(?:\.[A-Za-z0-9_$\u0080-\u{10ffff}]+)?)
+          (?<bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+(?:\.[A-Za-z0-9_$\u0080-\u{10ffff}]+){0,2})
         )
       /xi
 
@@ -123,6 +139,14 @@ module Woods
         (?:ONLY(?=[\s("`])\s*\(?\s*)?
         (?:
           (?:
+            `(?<cat_bt>(?:``|[^`])+)` |
+            "(?<cat_dq>(?:""|[^"])+)" |
+            (?<cat_bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+)
+          )
+          \s* \. \s*
+        )?
+        (?:
+          (?:
             `(?<schema_bt>(?:``|[^`])+)` |
             "(?<schema_dq>(?:""|[^"])+)" |
             (?<schema_bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+)
@@ -132,7 +156,7 @@ module Woods
         (?:
           `(?<backtick>(?:``|[^`])+)` |
           "(?<double>(?:""|[^"])+)"   |
-          (?<bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+(?:\.[A-Za-z0-9_$\u0080-\u{10ffff}]+)?)
+          (?<bare>[A-Za-z0-9_$\u0080-\u{10ffff}]+(?:\.[A-Za-z0-9_$\u0080-\u{10ffff}]+){0,2})
         )
       /xi
 
@@ -175,7 +199,10 @@ module Woods
       # @return [Array<String>]
       def self.relation_factors(sql)
         sql.to_enum(:scan, /\b(?:FROM|(?:STRAIGHT_)?JOIN)(?=[\s("`])\s*/i).flat_map do
-          suffix = sql[Regexp.last_match.end(0)..]
+          match = Regexp.last_match
+          next [] if match[0].match?(/\AFROM\b/i) && sql[0...match.begin(0)].match?(/\bDISTINCT\s+\z/i)
+
+          suffix = sql[match.end(0)..]
           split_top_level_commas(relation_clause(suffix))
         end
       end
@@ -204,7 +231,7 @@ module Woods
 
       def self.relation_keyword_boundary?(prefix, rest, token)
         return false unless token.match?(/\A[A-Za-z]/)
-        return false if prefix.strip.empty? || prefix.match?(/(?:,|\bAS)\s*\z/i) || rest.lstrip.start_with?(',')
+        return false if prefix.strip.empty? || prefix.match?(/(?:\.|,|\bAS)\s*\z/i) || rest.lstrip.start_with?(',')
         return rest.match?(/\A\s+BY\b/i) if %w[GROUP ORDER].include?(token.upcase)
         return rest.match?(/\A\s+[A-Za-z0-9_$\u0080-\u{10ffff}]+\s+AS\b/i) if token.casecmp?('WINDOW')
 
@@ -249,11 +276,39 @@ module Woods
       # @api private
       def self.collect_from_identifiers(sql, results)
         relation_factors(sql).each do |chunk|
-          ident = lead_identifier(chunk)
-          results << ident if ident
+          collect_factor_identifiers(chunk, results)
         end
       end
       private_class_method :collect_from_identifiers
+
+      def self.collect_factor_identifiers(chunk, results)
+        trimmed = chunk.to_s.strip
+        if trimmed.start_with?('(')
+          inner = unwrap_parenthesized_factor(trimmed)
+          if inner && !inner.lstrip.match?(/\A(?:SELECT|WITH|TABLE)\b/i)
+            split_top_level_commas(inner).each { |part| collect_factor_identifiers(part, results) }
+            return
+          end
+        end
+
+        ident = lead_identifier(trimmed)
+        results << ident if ident
+      end
+      private_class_method :collect_factor_identifiers
+
+      def self.unwrap_parenthesized_factor(chunk)
+        depth = 0
+        chunk.to_enum(:scan, /"(?:[^"]|"")*"|`(?:[^`]|``)*`|''|[()]/).each do
+          tok = Regexp.last_match[0]
+          depth += 1 if tok == '('
+          next unless tok == ')'
+
+          depth -= 1
+          return chunk[1...Regexp.last_match.begin(0)] if depth.zero?
+        end
+        nil
+      end
+      private_class_method :unwrap_parenthesized_factor
 
       # @api private
       # Collect identifiers referenced by the standalone `TABLE name`
@@ -321,7 +376,10 @@ module Woods
         schema = decoded_identifier(captures['schema_bt'] || captures['jschema_bt'],
                                     captures['schema_dq'] || captures['jschema_dq'],
                                     captures['schema_bare'] || captures['jschema_bare'])
-        schema ? "#{schema}.#{table}" : table
+        catalog = decoded_identifier(captures['cat_bt'] || captures['jcat_bt'],
+                                     captures['cat_dq'] || captures['jcat_dq'],
+                                     captures['cat_bare'] || captures['jcat_bare'])
+        [catalog, schema, table].compact.join('.')
       end
       private_class_method :qualified_identifier
 

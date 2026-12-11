@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'woods'
+require 'woods/index_file'
 require_relative 'client'
 require_relative 'mapper'
 require_relative 'rate_limiter'
@@ -116,7 +117,7 @@ module Woods
             @page_id_cache[entry['identifier']] = page_id
             synced += 1
           rescue StandardError => e
-            errors << "#{entry['identifier']}: #{e.message}"
+            errors << "#{entry['identifier']}: #{IndexFile.failure_detail(e)}"
           end
         end
 
@@ -152,7 +153,7 @@ module Woods
           upsert_page(database_id: database_id, title_value: column['name'], properties: properties)
           synced += 1
         rescue StandardError => e
-          errors << "#{entry['identifier']}.#{column['name']}: #{e.message}"
+          errors << "#{entry['identifier']}.#{column['name']}: #{IndexFile.failure_detail(e)}"
         end
 
         [synced, errors]

@@ -75,7 +75,9 @@ module Woods
       def app_source?(path, app_root)
         return false unless path
 
-        path.start_with?(app_root) && !path.include?('/vendor/') && !path.include?('/node_modules/')
+        root = app_root.to_s
+        prefix = root.end_with?(File::SEPARATOR) ? root : "#{root}#{File::SEPARATOR}"
+        path.start_with?(prefix) && !path.include?('/vendor/') && !path.include?('/node_modules/')
       end
 
       # Resolve the source file for a class using reliable introspection,

@@ -2,8 +2,9 @@
 
 module Woods
   module Util
-    # Shared host-header / URL-host canonicalization used by {MCP::OriginGuard}
-    # and the {Storage::VectorStore::Qdrant} URL validator.
+    # Numeric-host checks shared by {MCP::OriginPolicy} and the
+    # {Storage::VectorStore::Qdrant} URL validator. Qdrant also uses the URL
+    # canonicalization helper; HTTP authorities retain SDK matching semantics.
     #
     # Both components need to reject numeric IPv4 notations that `URI` and
     # `getaddrinfo` accept but `IPAddr` does not — hex (`0x7f000001`),
@@ -12,49 +13,44 @@ module Woods
     # Keeping the logic in one place prevents drift between the two
     # defenses (which previously had slightly different regex lists).
     module HostGuard
-      # Non-canonical numeric IPv4 forms that legitimate clients never
-      # emit but `getaddrinfo` will happily resolve — rejecting the form
-      # is safer than trying to intuit the intended IPv4.
-      NUMERIC_HOST_BYPASS = Regexp.union(
-        /\A0x[0-9a-f]+\z/,           # hex: `0x7f000001`
-        /\A\d+\z/,                   # bare integer: `2130706433`
-        /\A0[0-7]+\z/,               # bare octal: `017700000001`
-        /\A\d+\.\d+\z/,              # short-form two-part: `127.1`
-        /\A\d+\.\d+\.\d+\z/          # short-form three-part: `127.0.1`
-      ).freeze
-
-      # Octets inside a four-part dotted form that tag the form as
-      # non-canonical: leading zero (octal interpretation), or `0x`
-      # prefix (hex interpretation).
-      SUSPICIOUS_OCTET = Regexp.union(
-        /\A0\d+\z/,                  # leading-zero octal: `0177`
-        /\A0x[0-9a-f]+\z/            # hex octet: `0x7f`
-      ).freeze
+      # Any single numeric label accepted by `inet_aton` / `getaddrinfo`:
+      # decimal, leading-zero octal, or `0x`-prefixed hexadecimal.
+      NUMERIC_LABEL = /\A(?:0x[0-9a-f]+|0[0-7]*|[1-9]\d*)\z/
+      # Canonical dotted-decimal IPv4 octet (no leading zeros, no hex).
+      CANONICAL_DECIMAL_OCTET = /\A(?:0|[1-9]\d*)\z/
+      private_constant :NUMERIC_LABEL, :CANONICAL_DECIMAL_OCTET
 
       module_function
 
-      # Canonicalize a host string: downcase, strip port, strip the
-      # FQDN trailing dot, drop IPv6 brackets. Returns a plain host.
+      # Canonicalize a host string: downcase, strip port (preserving bare IPv6
+      # colons), strip the FQDN trailing dot, drop IPv6 brackets.
       #
       # @param host [String, nil]
       # @return [String] canonical host, lowercase, without port/brackets.
       def canonicalize(host)
-        host.to_s.downcase.sub(/:\d+\z/, '').sub(/\.\z/, '').delete('[]')
+        text = host.to_s.downcase
+        stripped = if (match = text.match(/\A\[([^\]]+)\](?::\d+)?\z/))
+                     match[1]
+                   elsif text.count(':') <= 1
+                     text.sub(/:\d+\z/, '')
+                   else
+                     text
+                   end
+        stripped.sub(/\.\z/, '').delete('[]')
       end
 
       # Does this canonicalized host smuggle a private IP via a notation
-      # that `IPAddr.new` won't parse? Callers should reject any match
-      # rather than try to resolve it.
+      # that `IPAddr.new` won't parse (1-to-4 part hex/octal/decimal forms
+      # such as `0x7f.1`, `0xa9.0xfea9fe`, `0177.0.0.1`, `127.1`)?
       #
       # @param canonical [String] Output of {.canonicalize}.
       # @return [Boolean]
       def suspicious_numeric_host?(canonical)
-        return true if canonical.match?(NUMERIC_HOST_BYPASS)
+        labels = canonical.split('.', -1)
+        return false unless (1..4).cover?(labels.size)
+        return false unless labels.all? { |label| label.match?(NUMERIC_LABEL) }
 
-        four_octet = canonical.match(/\A(\w+)\.(\w+)\.(\w+)\.(\w+)\z/)
-        return false unless four_octet
-
-        four_octet.captures.any? { |octet| octet.match?(SUSPICIOUS_OCTET) }
+        !(labels.size == 4 && labels.all? { |label| label.match?(CANONICAL_DECIMAL_OCTET) })
       end
     end
   end

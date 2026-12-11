@@ -31,7 +31,7 @@ RSpec.describe 'Woods::Console::Server.build_embedded' do
       expect(server).to be_a(MCP::Server)
     end
 
-    it 'registers every inventoried tool except console_eval (same as bridge-based build)' do
+    it 'registers every inventoried tool except console_eval and default-off console_sql' do
       server = Woods::Console::Server.build_embedded(
         model_validator: validator,
         safe_context: safe_context
@@ -41,9 +41,10 @@ RSpec.describe 'Woods::Console::Server.build_embedded' do
       expected_count = Woods::Console::Server::TIER1_TOOLS.size +
                        Woods::Console::Server::TIER2_TOOLS.size +
                        Woods::Console::Server::TIER3_TOOLS.size +
-                       Woods::Console::Server::TIER4_TOOLS.size - 1
+                       Woods::Console::Server::TIER4_TOOLS.size - 2
       expect(tools.size).to eq(expected_count)
       expect(tools).not_to have_key('console_eval')
+      expect(tools).not_to have_key('console_sql')
     end
 
     it 'registers all Tier 1 tool names' do

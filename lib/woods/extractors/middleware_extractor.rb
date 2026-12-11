@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'middleware_argument'
+
 module Woods
   module Extractors
     # MiddlewareExtractor handles Rack middleware stack extraction via runtime introspection.
@@ -89,7 +91,7 @@ module Woods
                end
 
         args = if middleware.respond_to?(:args)
-                 middleware.args.map(&:to_s)
+                 middleware.args.map { |arg| MiddlewareArgument.render(arg) }
                else
                  []
                end

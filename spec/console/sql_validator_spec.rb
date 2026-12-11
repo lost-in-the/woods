@@ -195,6 +195,16 @@ RSpec.describe Woods::Console::SqlValidator do
         expect { validator.validate!('SELECT sleep(10)') }
           .to raise_error(Woods::Console::SqlValidationError, /dangerous function/i)
       end
+
+      it 'rejects nextval' do
+        expect { validator.validate!("SELECT nextval('s')") }
+          .to raise_error(Woods::Console::SqlValidationError, /dangerous function nextval/i)
+      end
+
+      it 'rejects setval' do
+        expect { validator.validate!("SELECT setval('s', 1)") }
+          .to raise_error(Woods::Console::SqlValidationError, /dangerous function setval/i)
+      end
     end
 
     context 'with comment-hidden semicolons' do
@@ -263,6 +273,64 @@ RSpec.describe Woods::Console::SqlValidator do
 
     it 'still accepts plain EXPLAIN SELECT' do
       expect { validator.validate!('EXPLAIN SELECT 1') }.not_to raise_error
+    end
+  end
+
+  describe 'attribute notation after a parenthesised expression' do
+    let(:checkers) do
+      [validator, described_class.new(dialect: :postgres), described_class.new(dialect: :mysql),
+       described_class.new(dialect: :sqlite)]
+    end
+
+    [
+      'SELECT (id).abs FROM users',
+      'SELECT (id) . abs FROM users',
+      "SELECT (id)\n.\nabs FROM users",
+      'SELECT (id)."abs" FROM users',
+      'SELECT (tags)[1].lower FROM users',
+      'SELECT id::text.length FROM users',
+      'SELECT (SELECT id FROM users LIMIT 1).abs',
+      'WITH t AS (SELECT (id).abs FROM users) SELECT * FROM t',
+      'SELECT (id)/**/.abs FROM users',
+      'SELECT (id)/*!*/.abs FROM users',
+      "SELECT * FROM (\nSELECT (id).abs FROM users\n) AS _limited LIMIT 5"
+    ].each do |sql|
+      it "rejects #{sql.inspect}" do
+        expect { validator.validate!(sql) }
+          .to raise_error(Woods::Console::SqlValidationError, /attribute notation/)
+        expect { described_class.new(dialect: :postgres).validate!(sql) }
+          .to raise_error(Woods::Console::SqlValidationError, /attribute notation/)
+      end
+    end
+
+    [
+      'SELECT users.id FROM users',
+      'SELECT u.id FROM users u',
+      'SELECT count(*) FROM users',
+      'SELECT id FROM public.users',
+      'SELECT 1.5',
+      'SELECT (price * 1.5) FROM items',
+      "SELECT id FROM users WHERE name = 'a).b'",
+      'SELECT id FROM users -- ).x',
+      'SELECT (a.id) FROM users a',
+      'SELECT COALESCE(a.id, 0) FROM users a',
+      'EXPLAIN SELECT * FROM users'
+    ].each do |sql|
+      it "still accepts #{sql.inspect}" do
+        checkers.each { |checker| expect { checker.validate!(sql) }.not_to raise_error }
+      end
+    end
+
+    it 'rejects attribute notation under the MySQL and SQLite dialects too' do
+      [described_class.new(dialect: :mysql, mysql_modes: {}), described_class.new(dialect: :sqlite)].each do |checker|
+        expect { checker.validate!('SELECT (id).abs FROM users') }
+          .to raise_error(Woods::Console::SqlValidationError, /attribute notation/)
+      end
+    end
+
+    it 'still accepts a MySQL backtick-qualified column' do
+      sql = 'SELECT `u`.`id` FROM `users` `u`'
+      expect { described_class.new(dialect: :mysql, mysql_modes: {}).validate!(sql) }.not_to raise_error
     end
   end
 end

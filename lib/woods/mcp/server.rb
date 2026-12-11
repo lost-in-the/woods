@@ -9,7 +9,9 @@ require 'time'
 require 'set'
 require_relative '../tasks'
 require_relative '../filename_utils'
+require_relative '../index_file'
 require_relative '../update_check'
+require_relative 'errors'
 require_relative 'index_reader'
 require_relative 'tool_response_renderer'
 require_relative 'version_aware_tool_dispatch'
@@ -60,6 +62,9 @@ module Woods
                   bootstrap_state: nil, response_format: nil, warmup: true, retriever_reloader: nil)
           reader = IndexReader.new(index_dir)
           reader.warmup! if warmup
+          # The feedback log is judged against the index served here as well
+          # as the configured output directory.
+          feedback_store.add_index_dir(index_dir) if feedback_store.respond_to?(:add_index_dir)
           config = Woods.configuration
           format = response_format || (config.respond_to?(:context_format) ? config.context_format : nil) || :markdown
           renderer = ToolResponseRenderer.for(format)
@@ -183,6 +188,13 @@ module Woods
           ::MCP::Tool::Response.new([{ type: 'text', text: text }])
         end
 
+        # A tool's answer when an index read raises IOError: a refused read
+        # ({Woods::IndexFile}) or a unit body naming another identifier. The
+        # message names the index-relative path, never the file's content.
+        def index_read_error(tool, error)
+          error_response("#{tool} failed: #{error.message}", code: :internal_error, tool: tool)
+        end
+
         # Build a structured error response that carries machine-readable
         # metadata alongside the human-readable text. Agents can branch on
         # `_meta.error_code` (e.g. `:not_configured`, `:not_found`,
@@ -249,13 +261,14 @@ module Woods
 
           return Integer(value, 10) if value.is_a?(String) && value.match?(INTEGER_STRING)
 
-          raise ArgumentError, "expected integer, got #{value.class}: #{value.inspect}"
+          raise InvalidToolArgument, "expected integer, got #{value.class}: #{value.inspect}"
         end
 
         # Load a precomputed flow document written by FlowPrecomputer, when
         # `config.precompute_flows` was enabled during extraction. Returns nil
         # when the entry point is missing a method suffix, the JSON file isn't
-        # on disk, or the file can't be parsed — callers fall back to
+        # on disk, the file can't be parsed, or the read refuses it (a symlink
+        # or a non-regular file, see {Woods::IndexFile}) — callers fall back to
         # FlowAssembler.
         #
         # @param index_dir [String]
@@ -272,10 +285,11 @@ module Woods
           # flows/) using the SAME transform FlowPrecomputer writes with, so a
           # legitimately precomputed flow always resolves to the file on disk.
           filename = Woods::FilenameUtils.flow_filename(controller, action)
-          path = File.join(index_dir, 'flows', filename)
+          text = Woods::IndexFile.read_if_present(index_dir, File.join('flows', filename))
+          return nil unless text
 
-          Woods::FlowDocument.from_h(JSON.parse(Woods::AtomicFile.read_contained(path, root: index_dir)))
-        rescue JSON::ParserError, Errno::ENOENT
+          Woods::FlowDocument.from_h(Woods::IndexFile.parse_json(text, File.join('flows', filename), expect: Hash))
+        rescue JSON::ParserError, Errno::ENOENT, Woods::IndexFile::Refused
           nil
         end
 
@@ -291,17 +305,20 @@ module Woods
           original = container[key]
           return unless original.is_a?(Array)
 
-          sliced = offset.positive? ? original.drop(offset) : original
-          container[key] = limit ? truncate_section(sliced, limit) : sliced
-          if original.size > offset + (limit || original.size)
+          safe_offset = [offset.to_i, 0].max
+          safe_limit = limit.nil? ? nil : [limit.to_i, 0].max
+          sliced = safe_offset.positive? ? original.drop(safe_offset) : original
+          container[key] = safe_limit ? truncate_section(sliced, safe_limit) : sliced
+          if original.size > safe_offset + (safe_limit || original.size)
             container["#{key}_total"] = original.size
             container["#{key}_truncated"] = true
           end
-          container["#{key}_offset"] = offset if offset.positive?
+          container["#{key}_offset"] = safe_offset if safe_offset.positive?
         end
 
         def define_lookup_tool(server, reader, respond, respond_err, renderer)
           coerce = method(:coerce_array)
+          index_error = method(:index_read_error)
           server.define_tool(
             name: 'lookup',
             description: 'Look up a code unit by its exact identifier. Returns full source code, metadata, ' \
@@ -354,12 +371,15 @@ module Woods
                 hint: 'Use `search` to find identifiers by pattern, then `lookup` on the exact match.'
               )
             end
+          rescue IOError => e
+            index_error.call('lookup', e)
           end
         end
 
         def define_search_tool(server, reader, respond, respond_err, renderer)
           coerce = method(:coerce_array)
           coerce_int = method(:coerce_integer)
+          index_error = method(:index_read_error)
           server.define_tool(
             name: 'search',
             description: 'Find code units whose identifiers (or source/metadata) match a regex. ' \
@@ -427,12 +447,15 @@ module Woods
             payload[:note] = search_result[:note] if search_result[:note]
             payload[:partial] = true if search_result[:partial]
             respond.call(renderer.render(:search, payload))
+          rescue IOError => e
+            index_error.call('search', e)
           end
         end
 
         def define_traversal_tool(server, reader, respond, renderer, name:, description:, reader_method:, render_key:)
           coerce = method(:coerce_array)
           coerce_int = method(:coerce_integer)
+          index_error = method(:index_read_error)
           server.define_tool(
             name: name,
             description: description,
@@ -465,10 +488,13 @@ module Woods
                 "Identifier '#{identifier}' not found in the index. Use 'search' to find valid identifiers."
             end
             respond.call(renderer.render(render_key, result))
+          rescue IOError => e
+            index_error.call(name, e)
           end
         end
 
         def define_structure_tool(server, reader, respond, renderer)
+          index_error = method(:index_read_error)
           server.define_tool(
             name: 'structure',
             description: 'Get codebase structure overview. Returns manifest (counts, versions, git info) and optionally the full summary.',
@@ -484,12 +510,15 @@ module Woods
             result = { manifest: reader.manifest, template_engines: reader.template_engines }
             result[:summary] = reader.summary if (detail || 'summary') == 'full'
             respond.call(renderer.render(:structure, result))
+          rescue IOError => e
+            index_error.call('structure', e)
           end
         end
 
         def define_graph_analysis_tool(server, reader, respond, renderer)
           paginate = method(:paginate_section)
           coerce_int = method(:coerce_integer)
+          index_error = method(:index_read_error)
           server.define_tool(
             name: 'graph_analysis',
             description: 'Get structural analysis of the dependency graph: orphans, dead ends, hubs, cycles, and bridges.',
@@ -528,12 +557,15 @@ module Woods
                      end
 
             respond.call(renderer.render(:graph_analysis, result))
+          rescue IOError => e
+            index_error.call('graph_analysis', e)
           end
         end
 
         def define_domain_clusters_tool(server, reader, respond, renderer)
           coerce = method(:coerce_array)
           coerce_int = method(:coerce_integer)
+          index_error = method(:index_read_error)
           server.define_tool(
             name: 'domain_clusters',
             description: 'Group code units into semantic domains by namespace and graph connectivity. ' \
@@ -561,12 +593,15 @@ module Woods
             clusters = analyzer.domain_clusters(min_size: min_size, types: types)
 
             respond.call(renderer.render(:domain_clusters, { clusters: clusters, total: clusters.size }))
+          rescue IOError => e
+            index_error.call('domain_clusters', e)
           end
         end
 
         def define_pagerank_tool(server, reader, respond, renderer)
           coerce = method(:coerce_array)
           coerce_int = method(:coerce_integer)
+          index_error = method(:index_read_error)
           server.define_tool(
             name: 'pagerank',
             description: 'Get PageRank importance scores for code units. Higher scores indicate more structurally important nodes.',
@@ -603,11 +638,14 @@ module Woods
               results: ranked.first(effective_limit)
             }
             respond.call(renderer.render(:pagerank, result))
+          rescue IOError => e
+            index_error.call('pagerank', e)
           end
         end
 
         def define_framework_tool(server, reader, respond, renderer)
           coerce_int = method(:coerce_integer)
+          index_error = method(:index_read_error)
           server.define_tool(
             name: 'framework',
             description: 'Search Rails framework source units by concept keyword. Matches against identifier, ' \
@@ -628,12 +666,15 @@ module Woods
                                            result_count: results.size,
                                            results: results
                                          }))
+          rescue IOError => e
+            index_error.call('framework', e)
           end
         end
 
         def define_recent_changes_tool(server, reader, respond, renderer)
           coerce = method(:coerce_array)
           coerce_int = method(:coerce_integer)
+          index_error = method(:index_read_error)
           server.define_tool(
             name: 'recent_changes',
             description: 'List recently modified code units sorted by git last_modified timestamp. ' \
@@ -655,10 +696,13 @@ module Woods
                                            result_count: results.size,
                                            results: results
                                          }))
+          rescue IOError => e
+            index_error.call('recent_changes', e)
           end
         end
 
         def define_reload_tool(server, reader, respond, retriever_reloader)
+          index_error = method(:index_read_error)
           server.define_tool(
             name: 'reload',
             description: 'Reload extraction data from disk. Use after re-running extraction or woods:embed to pick ' \
@@ -680,10 +724,12 @@ module Woods
               begin
                 payload[:retriever] = retriever_reloader.call
               rescue StandardError => e
-                payload[:retriever] = { error: "#{e.class}: #{e.message}" }
+                payload[:retriever] = { error: Woods::IndexFile.client_detail(e) }
               end
             end
             respond.call(JSON.pretty_generate(payload))
+          rescue IOError => e
+            index_error.call('reload', e)
           end
         end
 
@@ -817,7 +863,7 @@ module Woods
             # successful response — consistent with session_trace and
             # codebase_retrieve.
             respond_err.call(
-              "trace_flow failed: #{e.message}",
+              "trace_flow failed: #{Woods::IndexFile.client_detail(e)}",
               code: :internal_error,
               data: { entry_point: entry_point, exception: e.class.name }
             )
@@ -861,7 +907,7 @@ module Woods
             respond.call(doc.to_markdown)
           rescue StandardError => e
             respond_err.call(
-              "Session trace failed: #{e.message}",
+              "Session trace failed: #{Woods::IndexFile.client_detail(e)}",
               code: :internal_error,
               tool: 'session_trace',
               session_id: session_id
@@ -919,6 +965,9 @@ module Woods
             end
 
             guard = operator[:pipeline_guard]
+            refusal = Woods::MCP::Server.send(:state_dir_refusal, guard, 'pipeline_extract')
+            next refusal if refusal
+
             if guard && !guard.allow?(:extraction)
               next respond_err.call(
                 'Extraction is rate-limited. Try again later.',
@@ -941,7 +990,8 @@ module Woods
             end
 
             # Lock acquired — now it's safe to record the run.
-            guard&.record!(:extraction)
+            failed = Woods::MCP::Server.send(:record_run, guard, :extraction, 'pipeline_extract')
+            next failed if failed
 
             Thread.new do
               extractor = Woods::Extractor.new(
@@ -950,7 +1000,7 @@ module Woods
               incremental ? extractor.extract_changed(files) : extractor.extract_all
             rescue StandardError => e
               logger = defined?(Rails) ? Rails.logger : Logger.new($stderr)
-              logger.error("[Woods] Pipeline extract failed: #{e.message}")
+              logger.error("[Woods] Pipeline extract failed: #{Woods::IndexFile.failure_detail(e)}")
             ensure
               Woods::MCP::Server.send(:pipeline_finish, :extraction)
             end
@@ -975,6 +1025,9 @@ module Woods
             next op_missing.call('pipeline_embed') unless operator
 
             guard = operator[:pipeline_guard]
+            refusal = Woods::MCP::Server.send(:state_dir_refusal, guard, 'pipeline_embed')
+            next refusal if refusal
+
             if guard && !guard.allow?(:embedding)
               next respond_err.call(
                 'Embedding is rate-limited. Try again later.',
@@ -994,7 +1047,8 @@ module Woods
               )
             end
 
-            guard&.record!(:embedding)
+            failed = Woods::MCP::Server.send(:record_run, guard, :embedding, 'pipeline_embed')
+            next failed if failed
 
             Thread.new do
               # Share the rake-task wiring so the MCP path picks up the
@@ -1006,7 +1060,7 @@ module Woods
               incremental ? indexer.index_incremental : indexer.index_all
             rescue StandardError => e
               logger = defined?(Rails) ? Rails.logger : Logger.new($stderr)
-              logger.error("[Woods] Pipeline embed failed: #{e.message}")
+              logger.error("[Woods] Pipeline embed failed: #{Woods::IndexFile.failure_detail(e)}")
             ensure
               Woods::MCP::Server.send(:pipeline_finish, :embedding)
             end
@@ -1037,6 +1091,35 @@ module Woods
 
         def pipeline_finish(kind)
           @pipeline_mutex.synchronize { @pipeline_in_flight.delete(kind) }
+        end
+
+        # A guard whose state directory is a link (or not a directory) can
+        # record no run: Woods never writes through it.
+        COOLDOWN_STATE_DIR_REFUSED = 'Pipeline cooldown state directory is a link or not a directory, so Woods ' \
+                                     'will not read or write it. Give the pipeline guard a real directory as its ' \
+                                     'state_dir, or replace the link with the directory it points to.'
+        private_constant :COOLDOWN_STATE_DIR_REFUSED
+
+        # @return [MCP::Tool::Response, nil] the refusal for a guard whose
+        #   state directory is refused, or nil
+        def state_dir_refusal(guard, tool)
+          return nil unless guard.respond_to?(:state_dir_refused?) && guard.state_dir_refused?
+
+          error_response(COOLDOWN_STATE_DIR_REFUSED, code: :cooldown_state_dir_refused, tool: tool)
+        end
+
+        # Record a started run with the guard. A failed record ends the run
+        # before it starts, so the pipeline is never left marked running.
+        #
+        # @return [MCP::Tool::Response, nil] the error for a failed record, or nil
+        def record_run(guard, kind, tool)
+          guard&.record!(kind)
+          nil
+        rescue StandardError => e
+          pipeline_finish(kind)
+          # A refusal names the index-relative file; any other error only its class.
+          reason = e.is_a?(Woods::IndexFile::Refused) ? Woods::IndexFile.failure_detail(e) : e.class.name
+          error_response("Could not record the #{kind} run: #{reason}", code: :internal_error, tool: tool)
         end
 
         def define_pipeline_status_tool(server, operator, respond, respond_err, op_missing)
@@ -1379,7 +1462,7 @@ module Woods
                                               }))
           rescue StandardError => e
             respond_err.call(
-              "Notion sync failed: #{e.message}",
+              "Notion sync failed: #{Woods::IndexFile.failure_detail(e)}",
               code: :api_error,
               tool: 'notion_sync'
             )

@@ -51,8 +51,15 @@ begin
   retriever, bootstrap_state = Woods::MCP::Bootstrapper.build_retriever(index_dir: index_dir)
   snapshot_store = Woods::MCP::Bootstrapper.build_snapshot_store(index_dir)
 rescue Woods::MCP::BootstrapError, Woods::ConfigurationError => e
-  warn "[woods-mcp-http] #{e.class.name.split('::').last}: #{e.message}"
-  warn "[woods-mcp-http] details: #{e.details.inspect}" if e.respond_to?(:details) && !e.details.empty?
+  warn "[woods-mcp-http] #{e.class.name.split('::').last}: #{Woods::DiagnosticRedaction.redact(e.message)}"
+  if e.respond_to?(:details) && !e.details.empty?
+    warn "[woods-mcp-http] details: #{Woods::DiagnosticRedaction.redact(e.details.inspect)}"
+  end
+  exit 2
+rescue StandardError => e
+  # Any other failure is named by its class: its message can quote a value
+  # read from the index (a NoMethodError's receiver before Ruby 3.3).
+  warn "[woods-mcp-http] could not start: #{Woods::IndexFile.client_detail(e)}"
   exit 2
 end
 
@@ -60,6 +67,10 @@ port = (ENV['PORT'] || 9292).to_i
 host = ENV['HOST'] || 'localhost'
 token = ENV.fetch('WOODS_MCP_HTTP_TOKEN', nil)
 token = nil if token && token.empty?
+
+if token && token.bytesize < Woods::MCP::BearerAuth::MIN_TOKEN_LENGTH
+  abort "[woods-mcp-http] WOODS_MCP_HTTP_TOKEN must be at least #{Woods::MCP::BearerAuth::MIN_TOKEN_LENGTH} characters."
+end
 
 loopback = %w[localhost 127.0.0.1 ::1].include?(host)
 if !loopback && token.nil?

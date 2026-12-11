@@ -131,7 +131,7 @@ module Woods
       when :in_memory then Storage::VectorStore::InMemory.new
       when :pgvector then Storage::VectorStore::Pgvector.new(**(@config.vector_store_options || {}))
       when :qdrant then Storage::VectorStore::Qdrant.new(**(@config.vector_store_options || {}))
-      else raise ArgumentError, "Unknown vector_store: #{@config.vector_store}"
+      else raise ArgumentError, 'Unknown vector_store; expected :in_memory, :pgvector or :qdrant'
       end
     end
 
@@ -149,7 +149,7 @@ module Woods
       case @config.embedding_provider
       when :openai then Embedding::Provider::OpenAI.new(**opts)
       when :ollama then Embedding::Provider::Ollama.new(**opts)
-      else raise ArgumentError, "Unknown embedding_provider: #{@config.embedding_provider}"
+      else raise ArgumentError, 'Unknown embedding_provider; expected :openai or :ollama'
       end
     end
 
@@ -293,7 +293,7 @@ module Woods
       case @config.metadata_store
       when :in_memory then Storage::MetadataStore::InMemory.new
       when :sqlite then Storage::MetadataStore::SQLite.new(**(@config.metadata_store_options || {}))
-      else raise ArgumentError, "Unknown metadata_store: #{@config.metadata_store}"
+      else raise ArgumentError, 'Unknown metadata_store; expected :in_memory or :sqlite'
       end
     end
 
@@ -304,7 +304,7 @@ module Woods
     def build_graph_store
       case @config.graph_store
       when :in_memory then Storage::GraphStore::Memory.new
-      else raise ArgumentError, "Unknown graph_store: #{@config.graph_store}"
+      else raise ArgumentError, 'Unknown graph_store; expected :in_memory'
       end
     end
 

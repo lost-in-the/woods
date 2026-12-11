@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require_relative '../storage/inapplicable_backend'
+require_relative '../index_file'
+require_relative '../diagnostic_redaction'
 
 module Woods
   module MCP
@@ -70,7 +72,12 @@ module Woods
     #     "woods.json schema_version 3 > supported max 1",
     #     details: { artifact_version: 3, max_supported: 1, path: config_path.to_s }
     #   )
-    class UnsupportedArtifact < BootstrapError; end
+    #
+    # Its message is Woods' own: it names the artifact and the field, never a
+    # value read from it.
+    class UnsupportedArtifact < BootstrapError
+      include Woods::IndexFile::OwnMessage
+    end
 
     # Raised when +woods.json+ is absent from +output_dir+ and the operator has
     # opted into strict mode with +WOODS_REQUIRE_INDEX=1+. By default an absent
@@ -84,6 +91,12 @@ module Woods
     #     details: { output_dir: "/app/tmp/woods" }
     #   )
     class MissingArtifact < BootstrapError; end
+
+    # A tool argument the client sent that the tool cannot use. Its message
+    # quotes only the client's own argument, so it reaches the client.
+    class InvalidToolArgument < ArgumentError
+      include Woods::IndexFile::OwnMessage
+    end
 
     # Raised when the configured embedding provider cannot be reached at boot.
     # This is a **recoverable** sibling of {BootstrapError} — it is deliberately
@@ -115,12 +128,16 @@ module Woods
       # message is derived. The positional form exists for callers that
       # already have a formatted message.
       def initialize(message = nil, url: nil, reason: nil, details: {})
-        @url = url || details[:url] || details['url']
+        raw_url = url || details[:url] || details['url']
+        @url = raw_url ? Woods::DiagnosticRedaction.redact(raw_url.to_s) : nil
         @reason = reason || details[:reason] || details['reason']
-        @details = details.dup
+        @details = details.transform_values do |v|
+          v.is_a?(String) ? Woods::DiagnosticRedaction.redact(v) : v
+        end
         @details[:url] = @url if @url && !@details.key?(:url) && !@details.key?('url')
         @details[:reason] = @reason if @reason && !@details.key?(:reason) && !@details.key?('reason')
-        super(message || default_message)
+        redacted_msg = message ? Woods::DiagnosticRedaction.redact(message.to_s) : nil
+        super(redacted_msg || default_message)
       end
 
       private

@@ -2,6 +2,8 @@
 
 require 'json'
 require 'fileutils'
+require_relative '../index_file'
+require_relative '../index_write'
 
 module Woods
   module Unblocked
@@ -89,15 +91,12 @@ module Woods
       # Persist the manifest atomically (temp file + rename) so an interrupted
       # write never leaves a torn file in the CI cache.
       def save
-        FileUtils.mkdir_p(File.dirname(@path))
         payload = JSON.generate(
           'version' => VERSION,
           'collection_id' => @collection_id,
           'documents' => @documents
         )
-        tmp = "#{@path}.tmp"
-        File.write(tmp, payload)
-        File.rename(tmp, @path)
+        IndexWrite.write(File.dirname(@path), File.basename(@path), payload)
       end
 
       private
@@ -109,19 +108,22 @@ module Woods
       #
       # @return [Hash{String=>Hash}] uri => { 'hash' =>, 'document_id' => }
       def load
-        return {} unless File.exist?(@path)
+        text = IndexFile.read_if_present(File.dirname(@path), File.basename(@path))
+        return {} unless text
 
-        parsed = JSON.parse(File.read(@path))
+        parsed = IndexFile.parse_json(text, File.basename(@path), expect: nil)
         return discard('not a JSON object') unless parsed.is_a?(Hash)
-        return discard("schema version #{parsed['version'].inspect}, expected #{VERSION}") unless
+        return discard("schema version is not #{VERSION}") unless
           parsed['version'] == VERSION
-        return discard("written for collection #{parsed['collection_id'].inspect}, expected #{@collection_id}") unless
+        return discard("written for another collection, expected #{@collection_id}") unless
           parsed['collection_id'] == @collection_id
 
         documents = parsed['documents']
         documents.is_a?(Hash) ? documents : {}
       rescue JSON::ParserError
         discard('unparseable JSON')
+      rescue IndexFile::Refused => e
+        discard(e.message)
       end
 
       # @param reason [String] Why the persisted manifest is unusable

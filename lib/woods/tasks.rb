@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
+require 'json'
 require_relative 'builder'
 require_relative 'embedding/indexer'
 require_relative 'embedding/text_preparer'
 require_relative 'resolved_config'
+require_relative 'index_file'
 
 module Woods
   # Small helpers invoked from `lib/tasks/woods.rake`.
@@ -80,6 +82,74 @@ module Woods
       puts "  Processed: #{stats[:processed]}"
       puts "  Skipped:   #{stats[:skipped]}"
       puts "  Errors:    #{stats[:errors]}"
+    end
+
+    # What a task tells the operator after an index file it could not use.
+    REMEDY = 'Run woods:extract again, then retry.'
+
+    # Run a task body, ending the task with one line when a read of the
+    # index is refused ({IndexFile::Refused}): the index-relative path and
+    # the reason, never a backtrace or the file's bytes. An index file that
+    # does not parse or has the wrong shape ({IndexFile.parse_json}) ends it
+    # the same way, with the remedy.
+    #
+    # @param task [String] task name for the message
+    # @return [Object] the block's value
+    def abort_on_refused_index_file(task)
+      yield
+    rescue IndexFile::Refused => e
+      abort "#{task} refused a file in the index: #{e.message}"
+    rescue JSON::ParserError => e
+      abort "#{task}: #{IndexFile.client_detail(e)}. #{REMEDY}"
+    end
+
+    # What a task says after an unexpected value: the index may be damaged,
+    # or the task has a bug that --trace shows.
+    UNEXPECTED_VALUE_REMEDY = 'If the index may be damaged, run woods:extract again. ' \
+                              'Otherwise rerun with --trace and report it.'
+
+    # Run the body of a task that reads the index, ending it in one line as
+    # {.abort_on_refused_index_file} does. A NoMethodError, TypeError or
+    # KeyError raised in the body ends it too, naming the class and the
+    # first source location in the gem's lib/, never the error's message:
+    # before Ruby 3.3 a NoMethodError's message quotes its receiver, which can
+    # be a value read from the index. Under --trace the error is raised as it
+    # is, so the operator who asks for it sees it whole.
+    #
+    # @param task [String] task name for the message
+    # @return [Object] the block's value
+    def reading_index(task, &block)
+      abort_on_refused_index_file(task, &block)
+    rescue *IndexFile::UNEXPECTED_SHAPE => e
+      raise if rake_trace?
+
+      line = "#{task} stopped on an unexpected value while reading the index " \
+             "(#{e.class}#{IndexFile.source_location(e)}). #{UNEXPECTED_VALUE_REMEDY}"
+      warn line
+      # No cause: the error's message is what this line leaves out.
+      raise SystemExit.new(1, line), cause: nil
+    end
+
+    # @return [Boolean] whether rake runs with --trace
+    def rake_trace?
+      defined?(Rake.application) && Rake.application.options.trace ? true : false
+    end
+
+    # Parse a JSON file in the index for a task, ending the task with one
+    # line when the read is refused or the file does not parse. The parser's
+    # message is not printed: it quotes the file's bytes.
+    #
+    # @param output_dir [String, Pathname] the index directory
+    # @param relative [String] the file, relative to +output_dir+
+    # @param task [String] task name for the message
+    # @param expect [Class] the file's top-level shape, Hash or Array
+    # @return [Object] the parsed JSON
+    def read_index_json(output_dir, relative, task:, expect:)
+      abort_on_refused_index_file(task) do
+        IndexFile.parse_json(IndexFile.read(output_dir, relative), relative, expect: expect)
+      end
+    rescue JSON::ParserError => e
+      abort "#{task}: #{IndexFile.client_detail(e)}. #{REMEDY}"
     end
   end
 end

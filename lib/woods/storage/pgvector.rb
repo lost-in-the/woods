@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'monitor'
 require_relative 'vector_store'
 
 module Woods
@@ -20,12 +21,47 @@ module Woods
       class Pgvector # rubocop:disable Metrics/ClassLength
         include Interface
 
+        # The store's connection, used by one caller at a time.
+        #
+        # One exchange at a time per connection. ActiveRecord does not
+        # serialize threads that share a connection object (its adapter lock
+        # is a no-op outside pinned test connections), so every call the store
+        # makes on its connection, a transaction block included, runs under
+        # one reentrant lock. Code outside Woods that uses the same connection
+        # from another thread is not covered.
+        #
+        # The connection is the host's, so a failed call is re-raised and the
+        # connection is never reconnected: `reconnect!` would discard the
+        # host's open transaction.
+        class ExclusiveConnection
+          # @param connection [Object] an ActiveRecord connection or a compatible object
+          def initialize(connection)
+            @connection = connection
+            @lock = Monitor.new
+          end
+
+          def respond_to_missing?(name, include_private = false)
+            @connection.respond_to?(name, include_private) || super
+          end
+
+          def method_missing(name, ...)
+            return super unless @connection.respond_to?(name)
+
+            @lock.synchronize { @connection.public_send(name, ...) }
+          end
+        end
+        private_constant :ExclusiveConnection
+
         TABLE = 'woods_vectors'
 
         # @param connection [Object] ActiveRecord database connection
         # @param dimensions [Integer] Size of the embedding vectors
         def initialize(connection:, dimensions:)
-          @connection = connection
+          unless dimensions.is_a?(Integer) && dimensions.positive?
+            raise ArgumentError, "dimensions must be a positive Integer, got #{dimensions.inspect}"
+          end
+
+          @connection = ExclusiveConnection.new(connection)
           @dimensions = dimensions
         end
 

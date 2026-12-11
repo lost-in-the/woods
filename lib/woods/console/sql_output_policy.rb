@@ -187,8 +187,210 @@ module Woods
               'Rejected: SQLite rowid aliases cannot preserve protected column identity. Use declared columns.'
       end
 
+      # Built-in and common extension PostgreSQL functions that can be invoked
+      # in attribute notation (`source.func` => `func(source)`) with a single
+      # row/composite argument. Merged with a live `pg_proc` catalog lookup on
+      # PostgreSQL connections so table-typed and extension functions are also
+      # blocked regardless of aliasing, quoting, CTEs, subqueries, or schemas.
+      PG_ROW_ATTRIBUTE_FUNCTIONS = %w[
+        any_out any_value anycompatible_out anycompatiblenonarray_out
+        anyelement_out anynonarray_out array_agg concat count
+        first_value hash_record hash_record_extended hstore
+        json_agg json_agg_strict json_build_array json_build_object json_strip_nulls
+        jsonb_agg jsonb_agg_strict jsonb_build_array jsonb_build_object jsonb_strip_nulls
+        lag last_value lead num_nonnulls num_nulls query_to_xml
+        quote_literal quote_nullable record_out record_send
+        row_to_json table_to_xml to_json to_jsonb to_regclass
+      ].to_set.freeze
+      private_constant :PG_ROW_ATTRIBUTE_FUNCTIONS
+
+      PG_ROW_FUNCTIONS_SQL = <<~SQL
+        SELECT DISTINCT p.proname
+        FROM pg_catalog.pg_proc p
+        LEFT JOIN pg_catalog.pg_aggregate a ON a.aggfnoid = p.oid
+        JOIN pg_catalog.pg_type t
+          ON t.oid = p.proargtypes[0]
+          OR (p.pronargs = 1 AND p.provariadic <> 0 AND t.oid = p.provariadic)
+        WHERE (p.pronargs = 1 OR (p.pronargs > 1 AND p.pronargdefaults >= p.pronargs - 1))
+          AND (a.aggkind IS NULL OR a.aggkind = 'n')
+          AND (
+            t.typname IN ('any', 'anyelement', 'anynonarray', 'anycompatible', 'anycompatiblenonarray', 'record')
+            OR t.typtype = 'c'
+          )
+      SQL
+      private_constant :PG_ROW_FUNCTIONS_SQL
+
+      SQL_NON_CALL_KEYWORDS = %w[
+        FROM JOIN ON WHERE AND OR IN NOT AS SELECT WITH TABLE VALUES CASE WHEN THEN ELSE
+      ].to_set.freeze
+      private_constant :SQL_NON_CALL_KEYWORDS
+
+      def refuse_parenthesized_join_factors!(stripped)
+        SqlTableScanner.relation_factors(stripped).each do |factor|
+          trimmed = factor.to_s.strip
+          next unless trimmed.start_with?('(')
+          next if trimmed.match?(/\A\(\s*(?:SELECT|WITH|TABLE|VALUES)\b/i)
+
+          raise ValidationError,
+                'Rejected: parenthesized join expressions are unsupported in console_sql; ' \
+                'write explicit top-level JOIN clauses or use a structured Console tool.'
+        end
+      end
+
+      def refuse_postgres_attribute_function_calls!(stripped)
+        table_aliases = postgres_relation_table_map(stripped)
+        row_functions = postgres_row_attribute_functions
+        tokens = sql_policy_tokens(stripped)
+        clauses = {}
+        query_levels = {}
+        call_depths = postgres_function_call_depths(tokens)
+        tokens.each_with_index do |token, index|
+          clause = sql_clause_at_token(token, clauses, query_levels, tokens, index)
+          check_postgres_qualified_star_arg!(tokens, index, clause, call_depths)
+          next unless postgres_qualified_member?(tokens, index, clause)
+
+          check_postgres_qualified_member!(tokens[index - 1], tokens[index + 1], table_aliases, row_functions)
+        end
+      end
+
+      def postgres_row_attribute_functions
+        catalog = postgres_catalog_row_functions
+        catalog.empty? ? PG_ROW_ATTRIBUTE_FUNCTIONS : (PG_ROW_ATTRIBUTE_FUNCTIONS | catalog)
+      end
+
+      def postgres_catalog_row_functions
+        return @pg_catalog_row_functions if defined?(@pg_catalog_row_functions)
+
+        conn = active_connection
+        unless conn.respond_to?(:select_values) && conn.respond_to?(:adapter_name) &&
+               conn.adapter_name.to_s.match?(/postgres|postgis/i)
+          return Set.new
+        end
+
+        values = if conn.respond_to?(:transaction)
+                   conn.transaction(requires_new: true) { conn.select_values(PG_ROW_FUNCTIONS_SQL) }
+                 else
+                   conn.select_values(PG_ROW_FUNCTIONS_SQL)
+                 end
+        @pg_catalog_row_functions = values.to_set { |n| n.to_s.downcase }
+      rescue StandardError
+        @pg_catalog_row_functions = Set.new
+      end
+
+      def postgres_function_call_depths(tokens)
+        depths = Set.new
+        tokens.each_with_index do |tok, idx|
+          next unless tok[:text] == '(' && idx.positive?
+
+          prev = tokens[idx - 1][:text]
+          next unless prev.match?(/\A[A-Za-z_"][A-Za-z0-9_$"']*\z/)
+          next if SQL_NON_CALL_KEYWORDS.include?(prev.upcase)
+
+          depths << (tok[:depth] + 1)
+        end
+        depths
+      end
+
+      def check_postgres_qualified_star_arg!(tokens, index, clause, call_depths)
+        return if [nil, 'FROM', 'JOIN', 'STRAIGHT_JOIN'].include?(clause)
+        return unless index.positive? && tokens[index][:text] == '.'
+        return unless sql_unquote(tokens.dig(index + 1, :text).to_s) == '*'
+        return unless call_depths.include?(tokens[index][:depth])
+
+        qualifier = sql_unquote(tokens[index - 1][:text])
+        raise ValidationError,
+              "Rejected: qualified wildcard '#{qualifier}.*' cannot be passed inside a function call in console_sql."
+      end
+
+      def postgres_qualified_member?(tokens, index, clause)
+        return false if [nil, 'FROM', 'JOIN', 'STRAIGHT_JOIN'].include?(clause)
+        return false unless index.positive? && tokens[index][:text] == '.'
+
+        ident = tokens.dig(index + 1, :text)
+        ident && sql_unquote(ident) != '*' && tokens.dig(index + 2, :text) != '('
+      end
+
+      def check_postgres_qualified_member!(qual_tok, ident_tok, table_aliases, row_functions)
+        qualifier = sql_unquote(qual_tok[:text]).downcase
+        ident = sql_unquote(ident_tok[:text]).downcase
+        if ident.start_with?('pg_') || row_functions.include?(ident)
+          raise ValidationError,
+                "Rejected: PostgreSQL attribute-notation function '#{qualifier}.#{ident}' is not allowed."
+        end
+
+        verify_single_table_column!(qualifier, ident, table_aliases[qualifier])
+      end
+
+      def verify_single_table_column!(qualifier, ident, tables)
+        return unless tables && tables.size == 1 && !tables.include?(nil)
+
+        table = tables.first
+        columns = known_columns_for_table(table)
+        return unless columns && !columns.include?(ident)
+
+        raise ValidationError,
+              "Rejected: '#{qualifier}.#{ident}' is not a declared column on '#{table}' " \
+              '(PostgreSQL attribute-notation function syntax is not allowed).'
+      end
+
+      def postgres_relation_table_map(stripped)
+        SqlTableScanner.relation_factors(stripped).each_with_object(Hash.new { |h, k| h[k] = Set.new }) do |factor, map|
+          ident = SqlTableScanner.send(:lead_identifier, factor)
+          alias_name = sql_relation_alias(factor)
+          alias_key = alias_name ? sql_unquote(alias_name).downcase : nil
+          if ident
+            table = ident.split('.').last.to_s.downcase
+            map[table] << table
+            map[alias_key] << table if alias_key
+          elsif alias_key
+            map[alias_key] << nil
+          end
+        end
+      end
+
+      def known_columns_for_table(table)
+        cols = @model_validator.columns_for_table(table)
+        return cols.to_set { |c| c.to_s.downcase } if cols
+
+        connection_columns_for_table(table)
+      end
+
+      def connection_columns_for_table(table)
+        return nil unless active_connection.respond_to?(:columns) && active_connection.respond_to?(:data_source_exists?)
+        return nil unless active_connection.data_source_exists?(table)
+
+        active_connection.columns(table).to_set { |c| c.name.to_s.downcase }
+      rescue StandardError
+        nil
+      end
+
+      def refuse_natural_join_and_fts_match!(stripped)
+        return if redaction_columns.empty? && redacted_kv_columns.empty?
+
+        if stripped.match?(/\bNATURAL\b(?:\s+(?:LEFT|RIGHT|FULL)(?:\s+OUTER)?|\s+INNER)?\s+JOIN\b/i)
+          raise ValidationError,
+                'Rejected: NATURAL JOIN cannot safely preserve column redaction; use explicit JOIN ... ON.'
+        end
+        return unless sql_dialect == :sqlite && stripped.match?(/\bMATCH\b/i)
+
+        raise ValidationError,
+              'Rejected: SQLite MATCH expressions are not allowed while column redaction is active.'
+      end
+
+      def refuse_protected_distinct_pluck!(columns)
+        protected = (redaction_columns + redacted_eav_value_columns).to_set(&:downcase)
+        return if protected.empty?
+
+        hit = columns.find { |col| protected.include?(col.to_s.downcase) }
+        return unless hit
+
+        raise ValidationError,
+              "Rejected: console_pluck(distinct: true) is not allowed on protected column '#{hit}'."
+      end
+
       def validate_protected_sql_view!(stripped)
         refuse_sqlite_rowid_references!(stripped)
+        refuse_natural_join_and_fts_match!(stripped)
         refuse_sql_column_alias_lists!(stripped)
         refuse_composite_sql_projection!(stripped)
         refuse_ambiguous_eav_sql!(stripped)
@@ -287,7 +489,7 @@ module Woods
         clauses = {}
         query_levels = {}
         tokens.each_with_index.any? do |token, index|
-          clause = sql_clause_at_token(token, clauses, query_levels)
+          clause = sql_clause_at_token(token, clauses, query_levels, tokens, index)
           next false unless clause && !%w[FROM JOIN STRAIGHT_JOIN].include?(clause)
           next false unless sources.any? { |source| sql_unquote(token[:text]).casecmp?(source) }
 
@@ -295,7 +497,7 @@ module Woods
         end
       end
 
-      def sql_clause_at_token(token, clauses, query_levels)
+      def sql_clause_at_token(token, clauses, query_levels, tokens = nil, index = 0) # rubocop:disable Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
         word, depth = token.values_at(:text, :depth)
         keyword = word.upcase
         if word == '('
@@ -307,6 +509,13 @@ module Woods
           query_levels.delete(depth + 1)
         end
         query_levels[depth] = true if keyword == 'SELECT'
+        # `IS [NOT] DISTINCT FROM`, `AS <keyword>`, and `<qual>.<keyword>` are not clause boundaries.
+        prev_keyword = tokens && index.positive? ? tokens[index - 1][:text].upcase : nil
+        return clauses[depth] if %w[. AS].include?(prev_keyword)
+        return clauses[depth] if keyword == 'FROM' && prev_keyword == 'DISTINCT'
+        return clauses[depth] if %w[JOIN STRAIGHT_JOIN ON].include?(keyword) &&
+                                 !%w[FROM JOIN STRAIGHT_JOIN ON].include?(clauses[depth])
+
         boundaries = %w[SELECT FROM JOIN STRAIGHT_JOIN ON WHERE HAVING ORDER GROUP LIMIT OFFSET]
         clauses[depth] = keyword if query_levels[depth] && boundaries.include?(keyword)
         clauses[depth]
@@ -433,13 +642,13 @@ module Woods
 
       def sql_relation_names(factor)
         identifier = /(?:[A-Za-z_\u0080-\u{10ffff}][A-Za-z0-9_$\u0080-\u{10ffff}]*|"(?:""|[^"])+"|`(?:``|[^`])+`)/u
-        source = /\A\s*(?:ONLY\b\s*\(?\s*)?(#{identifier})(?:\s*\.\s*(#{identifier}))?/i
+        source = /\A\s*(?:ONLY\b\s*\(?\s*)?(#{identifier})(?:\s*\.\s*(#{identifier}))?(?:\s*\.\s*(#{identifier}))?/i
         match = source.match(factor)
-        names = match ? [match[2] || match[1]] : []
+        names = match ? [match[3] || match[2] || match[1]] : []
         name = sql_relation_alias(factor)
         names << name if name
 
-        names.map { |name| sql_unquote(name) }
+        names.map { |n| sql_unquote(n) }
       end
 
       # Only the token immediately after the source can declare its alias.

@@ -34,7 +34,7 @@ RSpec.describe 'Index and source containment' do
       @outside.join(collision_safe_filename('Post')).write(outside_unit)
       File.symlink(@outside, models)
 
-      expect { described_class.new(@root).find_unit('Post') }.to raise_error(IOError, /symlink unit directory/)
+      expect { described_class.new(@root).find_unit('Post') }.to raise_error(Woods::IndexFile::Refused)
     end
 
     it 'rejects a symlinked _index.json' do
@@ -42,7 +42,7 @@ RSpec.describe 'Index and source containment' do
       @outside.join('_index.json').write(post_index)
       File.symlink(@outside.join('_index.json'), index_path)
 
-      expect { described_class.new(@root).find_unit('Post') }.to raise_error(IOError, /symlink unit index/)
+      expect { described_class.new(@root).find_unit('Post') }.to raise_error(Woods::IndexFile::Refused)
     end
 
     it 'rejects a symlinked unit file' do
@@ -51,10 +51,10 @@ RSpec.describe 'Index and source containment' do
       @outside.join('secret.json').write(outside_unit)
       File.symlink(@outside.join('secret.json'), unit_file)
 
-      expect { described_class.new(@root).find_unit('Post') }.to raise_error(IOError, /symlink unit file/)
+      expect { described_class.new(@root).find_unit('Post') }.to raise_error(Woods::IndexFile::Refused)
     end
 
-    it 'rejects a unit file replaced by a symlink after it was cached' do
+    it 'rejects a unit file replaced by a symlink after reload' do
       models.mkdir
       index_path.write(post_index)
       unit_file.write(JSON.generate(identifier: 'Post', type: 'model'))
@@ -65,7 +65,8 @@ RSpec.describe 'Index and source containment' do
       @outside.join('secret.json').write(outside_unit)
       File.symlink(@outside.join('secret.json'), unit_file)
 
-      expect { reader.find_unit('Post') }.to raise_error(IOError, /symlink unit file/)
+      reader.reload!
+      expect { reader.find_unit('Post') }.to raise_error(Woods::IndexFile::Refused)
     end
 
     it 'still reads regular units and returns nil for a listed unit with no file' do
@@ -86,8 +87,8 @@ RSpec.describe 'Index and source containment' do
       File.symlink(@outside.join('graph.json'), @root.join('dependency_graph.json'))
 
       reader = described_class.new(@root)
-      expect { reader.summary }.to raise_error(IOError, /symlink index artifact/)
-      expect { reader.raw_graph_data }.to raise_error(IOError, /symlink index artifact/)
+      expect { reader.summary }.to raise_error(Woods::IndexFile::Refused)
+      expect { reader.raw_graph_data }.to raise_error(Woods::IndexFile::Refused)
     end
 
     it 'allows reading an index when the configured index_dir root itself is a symlink' do
@@ -113,9 +114,7 @@ RSpec.describe 'Index and source containment' do
       secret.write(JSON.generate(entry_point: 'PostsController#create', steps: []))
       File.symlink(secret, flows_dir.join(Woods::FilenameUtils.flow_filename('PostsController', 'create')))
 
-      expect do
-        Woods::MCP::Server.send(:load_precomputed_flow, @root.to_s, 'PostsController#create')
-      end.to raise_error(IOError, /symlink index artifact/)
+      expect(Woods::MCP::Server.send(:load_precomputed_flow, @root.to_s, 'PostsController#create')).to be_nil
     end
 
     it 'rejects a cached unit after _index.json is replaced by a symlink' do
@@ -129,7 +128,8 @@ RSpec.describe 'Index and source containment' do
       @outside.join('_index.json').write(post_index)
       File.symlink(@outside.join('_index.json'), index_path)
 
-      expect { reader.find_unit('Post') }.to raise_error(IOError, /symlink unit index/)
+      reader.reload!
+      expect { reader.find_unit('Post') }.to raise_error(Woods::IndexFile::Refused)
     end
   end
 

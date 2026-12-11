@@ -17,9 +17,10 @@ RSpec.describe 'Console MCP Server Safety Stack', :integration do
       tier2 = Woods::Console::Server::TIER2_TOOLS.size
       tier3 = Woods::Console::Server::TIER3_TOOLS.size
       tier4 = Woods::Console::Server::TIER4_TOOLS.size
-      unregistered = Woods::Console::Server::UNREGISTERED_TOOLS.size
+      unregistered = Woods::Console::Server::UNREGISTERED_TOOLS.size + 1
 
       expect(tools.size).to eq(tier1 + tier2 + tier3 + tier4 - unregistered)
+      expect(tools).not_to have_key('console_sql')
     end
 
     it 'prefixes all tool names with console_' do
@@ -31,7 +32,7 @@ RSpec.describe 'Console MCP Server Safety Stack', :integration do
       end
     end
 
-    it 'registers tools from all four tiers except console_eval' do
+    it 'registers tools from all four tiers except console_eval and default-off console_sql' do
       server = Woods::Console::Server.build(config: config)
       tools = server.instance_variable_get(:@tools)
 
@@ -40,12 +41,13 @@ RSpec.describe 'Console MCP Server Safety Stack', :integration do
         Woods::Console::Server::TIER2_TOOLS +
         Woods::Console::Server::TIER3_TOOLS +
         Woods::Console::Server::TIER4_TOOLS
-      ).map { |t| "console_#{t}" } - Woods::Console::Server::UNREGISTERED_TOOLS
+      ).map { |t| "console_#{t}" } - Woods::Console::Server::UNREGISTERED_TOOLS - ['console_sql']
 
       all_expected.each do |name|
         expect(tools).to have_key(name), "Expected tool '#{name}' to be registered"
       end
       expect(tools).not_to have_key('console_eval')
+      expect(tools).not_to have_key('console_sql')
     end
   end
 

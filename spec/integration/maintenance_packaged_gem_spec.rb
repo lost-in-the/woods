@@ -91,7 +91,7 @@ RSpec.describe 'Installed maintenance package', :maintenance_package do
       crass = Gem.loaded_specs.fetch('crass').version
       abort 'unsafe Crass dependency' unless Gem::Requirement.new('>= 1.0.8', '< 2').satisfied_by?(crass)
       json = Gem.loaded_specs.fetch('json').version
-      abort 'incompatible JSON dependency' unless Gem::Requirement.new('>= 2.19.9', '< 3').satisfied_by?(json)
+      abort 'incompatible JSON dependency' unless Gem::Requirement.new('>= 2.21.2', '< 3').satisfied_by?(json)
       puts "JSON_ARTIFACT_VERSION=\#{json}"
       puts "MCP_ARTIFACT_VERSION=\#{mcp}"
       puts "CRASS_ARTIFACT_VERSION=\#{crass}"
@@ -114,7 +114,7 @@ RSpec.describe 'Installed maintenance package', :maintenance_package do
   end
 
   it 'constrains serialization and framework dependencies to the supported major lines' do
-    { 'crass' => ['1.0.8', '2.0.0'], 'json' => ['2.19.9', '3.0.0'], 'msgpack' => ['1.5.0', '2.0.0'],
+    { 'crass' => ['1.0.8', '2.0.0'], 'json' => ['2.21.2', '3.0.0'], 'msgpack' => ['1.8.7', '2.0.0'],
       'railties' => ['6.0.0', '9.0.0'] }.each do |name, (floor, next_major)|
       dependency = @package.spec.dependencies.find { |item| item.name == name }
       expect(dependency).not_to be_nil

@@ -654,6 +654,7 @@ config.notion_database_ids = {
 | HTTP transport returns `403 Origin not allowed` | Origin header not in allow-list | Set `WOODS_MCP_HTTP_ORIGINS="https://example.com"` |
 | Tool returns `error_code: :not_configured` | Feature flag or credential not set | Check `config_key` in `_meta` and the linked `doc_link` |
 | Tool returns `error_code: :rate_limited` | `PipelineGuard` 5-min cooldown hit | Wait `retry_after_seconds` from `_meta`, then retry |
+| Tool returns `error_code: :cooldown_state_dir_refused` | `PipelineGuard` state directory is a link or not a directory; Woods never reads or writes through it | Give the guard a real directory as its `state_dir` (on macOS `/tmp` is itself a link, so use a directory below it) |
 
 ### First-Pass Diagnostics
 

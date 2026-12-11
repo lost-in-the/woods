@@ -118,6 +118,27 @@ gem 'tokenizers', '~> 0.5'
 
 See [EMBEDDING_MODELS.md](EMBEDDING_MODELS.md) for the full model comparison and the procedure for adding a new model to the registry.
 
+### A slow or hung embedding service
+
+Each Ollama, OpenAI and Qdrant adapter keeps one persistent connection and gives it to one request at a time.
+A connection is reused only after an exchange that completed normally; any other exit closes it.
+A server that runs tool calls on several threads or fibers (`woods-mcp-http`) queues concurrent semantic calls on it.
+A caller waits at most `connection_wait_timeout` seconds (default 30) for the request ahead of it, then fails with
+`Woods::Embedding::Provider::ConnectionBusy` ("embedding provider busy", or "Qdrant store busy").
+The setting must be a positive number; anything else raises `Woods::ConfigurationError`.
+`Woods::Resilience::RetryableProvider` does not retry the busy error, and a circuit breaker around the provider counts
+it as a failure.
+`woods-mcp-http` wraps the provider in neither, so each waiting caller holds its server thread until its own deadline.
+The call that holds the connection is bounded by `read_timeout`, plus one reconnect and retry.
+
+```ruby
+config.embedding_options = { model: 'nomic-embed-text', read_timeout: 30, connection_wait_timeout: 20 }
+```
+
+Ollama reads both settings from `embedding_options`, and OpenAI reads `connection_wait_timeout`.
+`woods.json` records them, so a standalone server restores them.
+Qdrant reads `connection_wait_timeout` from `vector_store_options`, in the host configuration only.
+
 ## Storage Options
 
 | Option | Type | Default | Description |
@@ -137,6 +158,9 @@ config.vector_store_options = {
   dimensions: 1536
 }
 ```
+
+Woods never reconnects the connection you pass in: after a failed call it re-raises and leaves the connection, and any
+transaction open on it, as it was.
 
 Requires the pgvector extension. Run the generator to create migrations:
 
@@ -340,7 +364,8 @@ deployment guide including defense layers.
 | `console_mcp_token` | String | `ENV['WOODS_CONSOLE_MCP_TOKEN']` or `nil` | Bearer token required on every HTTP request. **Required in production** — the Railtie raises `Woods::ConfigurationError` when `console_mcp_enabled` is true but no token is set. In non-prod without a token the middleware refuses to mount (warn + skip). Generate with `SecureRandom.hex(32)`. |
 | `console_mcp_allowed_origins` | Array\<String\> | `%w[http://localhost http://127.0.0.1 http://[::1]]` | HTTP Origin allowlist, also forwarded to the SDK with derived hostnames. Cross-origin browser requests require the actual scheme, hostname and port (for example `http://localhost:3000`). See [HTTP security](MCP_HTTP_TRANSPORT.md#browser-origins-dns-rebinding-defense). |
 | `console_mcp_path` | String | `/mcp/console` | URL path the Rack middleware responds on. |
-| `console_embedded_read_tools` | Boolean | `false` | Enable the Tier 4 read tools `console_sql` / `console_query` in embedded (Rack) mode. Bridge-mode deployments always expose them. |
+| `console_embedded_read_tools` | Boolean | `false` | Enable structured `console_query` in embedded (Rack/stdio) mode (and allow raw `console_sql` when `console_sql_enabled` is also opted in). |
+| `console_sql_enabled` | Boolean | `nil` (`ENV['WOODS_CONSOLE_SQL_ENABLED'] == 'true'`, default `false`) | Explicit opt-in for raw `console_sql` (requires `true` literal or `WOODS_CONSOLE_SQL_ENABLED=true`, plus `console_embedded_read_tools = true` in embedded mode). Disabled by default because raw SQL redaction is best-effort. |
 | `console_blocked_tables` | Array\<String\> | `Woods::DEFAULT_CONSOLE_BLOCKED_TABLES` | TableGate denylist (case-insensitive). Bare names match every schema; qualified names (`schema.table`) match exactly. |
 | `console_redacted_columns` | Array\<String\> | `Woods::DEFAULT_CONSOLE_REDACTED_COLUMNS` | Column names whose values are replaced with `[REDACTED]` in responses. |
 | `console_redacted_key_values` | Array\<Hash\> | `[]` | EAV-style redaction patterns. Each entry: `{ key_column:, value_column:, sensitive_keys: [] }`. |
