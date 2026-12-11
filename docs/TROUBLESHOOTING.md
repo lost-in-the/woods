@@ -14,7 +14,7 @@ This guide covers the most common problems encountered when installing, extracti
 | `Connection refused (localhost:11434)` | Ollama not running | `ollama serve` |
 | `Connection refused (localhost:6333)` | Qdrant not running | Start Qdrant container |
 | Qdrant private/loopback URL rejected | SSRF guard is working | Add `allow_private_hosts: true` only for a deliberately trusted endpoint |
-| Missing `console_sql` / `console_query` | Read tools disabled | Enable `console_embedded_read_tools` |
+| Missing `console_query` / `console_sql` | Read tools or raw SQL disabled | Enable `console_embedded_read_tools` for `console_query`; also set `console_sql_enabled = true` (or `WOODS_CONSOLE_SQL_ENABLED=true`) for raw `console_sql` |
 | `database is locked` | SQLite concurrent access | Run one extraction at a time |
 | `Dimension mismatch` | Embedding model changed | Full re-index: extract + embed |
 | `401 Unauthorized` (Notion) | Invalid API token | Check `NOTION_API_TOKEN` env var |
@@ -654,8 +654,10 @@ bundle exec rake woods:console
 **Cause:** Supported servers advertise only executable tools: 9 Tier 1 tools by
 default, plus SQL/query when explicitly enabled.
 
-**Fix:** Enable `console_embedded_read_tools` for `console_sql` and
-`console_query`. Tier 2, Tier 3, and eval remain inventory only.
+**Fix:** Enable `console_embedded_read_tools` for `console_query`; to also
+register raw `console_sql` (best-effort redaction), additionally set
+`config.console_sql_enabled = true` (or `WOODS_CONSOLE_SQL_ENABLED=true`).
+Tier 2, Tier 3, and eval remain inventory only.
 
 ---
 

@@ -53,6 +53,7 @@ These get a private fix, a patch release and a published advisory:
 - One client receiving another client's data.
 
 The Console Server was removed in Woods 2.2.0 instead of being hardened further.
+On 2.1.2 and 1.6.6, raw `console_sql` is disabled by default and requires an explicit opt-in via `config.console_sql_enabled = true` (or `WOODS_CONSOLE_SQL_ENABLED=true`, alongside `console_embedded_read_tools = true` in embedded mode).
 On 2.1.x and 1.6.x, a gap in its best-effort protections is not a vulnerability and gets no fix:
 redaction, masking or the credential scanner missing a value, the SQL policy admitting a read, rollback not undoing
 something, or a missing limit on result size, time or memory.

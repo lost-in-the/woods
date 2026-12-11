@@ -71,7 +71,7 @@ module Woods
         @safe_context = safe_context
         @connection = connection
         @read_tools_enabled = read_tools_enabled
-        @sql_enabled = sql_enabled
+        @sql_enabled = sql_enabled == true
         @table_gate = table_gate
         @eval_guard = eval_guard
         @confirmation = confirmation

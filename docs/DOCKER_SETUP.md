@@ -476,9 +476,10 @@ Host launch:      /absolute/host/project/tmp/woods
 **Expected behavior.** Supported servers register 9 Tier 1 tools by default.
 Tier 2, Tier 3, and `console_eval` are inventory only.
 
-To register `console_sql` and `console_query`, enable
-`console_embedded_read_tools` in Woods configuration or pass
-`embedded_read_tools: true` to the Rack middleware. See
+To register `console_query`, enable `console_embedded_read_tools` in Woods
+configuration or pass `embedded_read_tools: true` to the Rack middleware.
+Raw `console_sql` is disabled by default and additionally requires explicit
+`config.console_sql_enabled = true` (or `WOODS_CONSOLE_SQL_ENABLED=true`). See
 [CONSOLE_MCP_SETUP.md](CONSOLE_MCP_SETUP.md) for details.
 
 ### Woods MCP tools not available in a git worktree

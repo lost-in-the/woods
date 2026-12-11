@@ -379,17 +379,19 @@ WOODS_CONSOLE_CONFIG=/path/to/console.yml woods-console-mcp
 }
 ```
 
-> **Tier support:** Every launcher target exposes the embedded surface: 9 Tier 1 tools by default, or 11 tools when `console_sql` and `console_query` are explicitly enabled.
+> **Tier support:** Every launcher target exposes the embedded surface: 9 Tier 1 tools by default, 10 with `console_query` enabled (`console_embedded_read_tools = true`), or 11 when raw `console_sql` is also explicitly enabled (`console_sql_enabled = true` or `WOODS_CONSOLE_SQL_ENABLED=true`).
 
 ---
 
 ## Tool support by mode
 
 The codebase keeps schemas for 31 possible tools as an inventory. Supported
-servers register only executable tools: the 9 Tier 1 tools by default, plus
-`console_sql` and `console_query` when `embedded_read_tools: true` (or
-`config.console_embedded_read_tools = true`). Tier 2, Tier 3, and
-`console_eval` are not registered in any supported mode.
+servers register only executable tools: the 9 Tier 1 tools by default,
+`console_query` when `embedded_read_tools: true` (or
+`config.console_embedded_read_tools = true`), and raw `console_sql` only when
+`config.console_sql_enabled = true` (or `WOODS_CONSOLE_SQL_ENABLED=true`) is
+also set. Tier 2, Tier 3, and `console_eval` are not registered in any
+supported mode.
 
 ### Tier 1: Read-only (9 tools): supported in all modes
 
@@ -449,7 +451,9 @@ an already loaded model object.
 | `console_sql` | Execute read-only SQL, `SELECT` and `WITH...SELECT` only |
 | `console_query` | Enhanced query builder with joins, grouping, and HAVING |
 
-`console_sql` and `console_query` register with `embedded_read_tools: true`.
+`console_query` registers with `embedded_read_tools: true`.
+Raw `console_sql` is disabled by default and requires both `embedded_read_tools: true`
+and explicit `config.console_sql_enabled = true` (or `WOODS_CONSOLE_SQL_ENABLED=true`).
 `console_eval` remains unavailable; legacy unsafe-eval settings fail closed at boot.
 
 ---
@@ -844,7 +848,9 @@ All three embedded transports (Options A, B, C) and the launcher wrapper
   sandboxing is best-effort. To opt in to raw `console_sql` explicitly (11 tools
   total), also set `config.console_sql_enabled = true` (or
   `WOODS_CONSOLE_SQL_ENABLED=true`). Without both opt-ins, `console_sql` is not
-  registered in `tools/list` and returns an `error_type: "sql_disabled"` refusal.
+  registered in `tools/list`, MCP clients calling it receive
+  `-32602 Tool not found`, and direct executor calls return an
+  `error_type: "sql_disabled"` refusal.
 
 ```ruby
 # config/initializers/woods.rb
@@ -951,7 +957,7 @@ Validation runs **once**, inside the executor, with the dialect of the live adap
 - **Rejected prefixes:** `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `DROP`, `ALTER`, `TRUNCATE`, `CREATE`, `GRANT`, `REVOKE`
 - **Rejected anywhere in query:** `UNION`, `INTO`, `COPY`; row-lock clauses (`FOR UPDATE`, `FOR NO KEY UPDATE`, `FOR SHARE`, `FOR KEY SHARE`, `FOR UPDATE NOWAIT`/`SKIP LOCKED`, MySQL `LOCK IN SHARE MODE`) — these take live row locks even inside the rolled-back transaction. The lock check is adapter-aware: `console_sql` validates with the active adapter's dialect, including MySQL double-quoted strings/backtick identifiers and PostgreSQL quoted identifiers/E-strings. Direct validator calls without a dialect conservatively scan all supported normalizations; packaged `console_sql` refuses unrecognized adapter families. Every view is scanned under both MySQL executable-comment (`/*!...*/`) semantics, so `#` comments and version-guarded comments cannot split a clause apart.
 - **Function allowlist (the authoritative function control):** every function-call-shaped identifier must appear in `ALLOWED_FUNCTIONS`, a conservative set of pure read-only functions (aggregates, window functions, string/number/date/JSON readers) kept portable across MySQL, PostgreSQL, and SQLite. Anything else is rejected by name, quoted forms (`"pg_terminate_backend"(…)`) included. This is an allowlist because a denylist cannot enumerate every side-effecting function (`nextval`, `pg_advisory_lock`, `pg_terminate_backend`, …). A legacy `DANGEROUS_FUNCTIONS` denylist (`pg_sleep`, `lo_import`, `lo_export`, `pg_read_file`, `pg_write_file`, `load_file`, `sleep`, `benchmark`) still runs first as belt-and-suspenders.
-  Attribute notation (`(expr).name`, `expr::type.name`) is refused on every dialect.
+  Best-effort attribute-notation checks (`(expr).name`, `expr::type.name`, and PostgreSQL row-function attribute forms) run across supported dialects; raw SQL column redaction remains best-effort (prefer `console_query` when you need enforced redaction).
 - **Rejected patterns:** multiple statements (semicolons), writable CTEs (every `AS (...)` body is checked, so a writable CTE in any WITH position is refused — `WITH a AS (SELECT 1), b AS (DELETE FROM users RETURNING *) SELECT * FROM b`), a CTE list attached to top-level DML (`WITH a AS (SELECT 1) DELETE FROM users RETURNING *`), comment-hidden injections
 
 ### Model and column validation

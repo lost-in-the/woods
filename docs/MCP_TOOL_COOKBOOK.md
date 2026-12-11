@@ -794,7 +794,7 @@ Keys without a recognised suffix fall through to ActiveRecord `where(hash)` equa
 
 ### "Run a custom SQL query"
 
-**Tool:** `console_sql` (Console Server, requires `console_embedded_read_tools: true`; see [MCP servers](MCP_SERVERS.md#console-server))
+**Tool:** `console_sql` (Console Server, disabled by default; requires `console_embedded_read_tools = true` AND explicit `console_sql_enabled = true` or `WOODS_CONSOLE_SQL_ENABLED=true`; raw SQL redaction is best-effort; see [MCP servers](MCP_SERVERS.md#console-server))
 
 ```json
 {
