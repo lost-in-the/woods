@@ -21,6 +21,7 @@ require_relative 'render_scope'
 require_relative 'container_attribution'
 require_relative 'source_size'
 require_relative 'extraction_identities'
+require_relative 'extraction/fork_pool'
 require_relative 'payload_store'
 require_relative 'publication_seam'
 require_relative 'coordination/pipeline_lock'
@@ -615,7 +616,7 @@ module Woods
         # Phase 1: Extract all units
         profile_phase('extraction') do
           if Woods.configuration.concurrent_extraction
-            extract_all_concurrent
+            extract_all_concurrent(served: served)
           else
             extract_all_sequential
           end
@@ -2186,7 +2187,7 @@ module Woods
     #   start, each worker holds one only while an extractor runs, and with
     #   none free the extractors run on the calling thread rather than wait on the pool; see
     #   {#concurrent_extraction_workers}
-    def extract_all_concurrent
+    def extract_all_concurrent(served: nil)
       # Pre-compute ModelNameCache to avoid race on lazy memoization.
       # Multiple threads calling model_names concurrently could trigger
       # duplicate compute_model_names calls without this warm-up. All four
@@ -2202,11 +2203,15 @@ module Woods
       # One classification (and its parser) for every worker: build it before
       # the threads start, so no two workers race to build their own.
       concern_classification
+      warm_routes_for_concurrent_extraction
+
+      active_families = EXTRACTORS.reject { |type, _| skip_by_configuration?(type) }.to_a
+      return extract_all_forked(active_families, served: served) if Extraction::ForkPool.eligible?(active_families)
 
       results_mutex = Mutex.new
       failures = []
       queue = Queue.new
-      EXTRACTORS.reject { |type, _| skip_by_configuration?(type) }.each { |pair| queue << pair }
+      active_families.each { |pair| queue << pair }
       queue.close
       workers = concurrent_extraction_workers(queue.size)
       drain = lambda do
@@ -2257,6 +2262,50 @@ module Woods
       EXTRACTORS.each_key do |type|
         (@results[type] || []).each { |unit| @dependency_graph.register(unit) }
       end
+    end
+
+    def extract_all_forked(active_families, served: nil)
+      workers = Extraction::ForkPool.worker_count(active_families.size)
+      Rails.logger.info "[Woods] Forked extraction: #{active_families.size} extractors across #{workers} processes"
+      outcome = Extraction::ForkPool.run(active_families)
+
+      outcome[:served_pools].each { |pool| served&.mark_pool(pool) }
+      outcome[:results].each { |type, units| @results[type] = units }
+      outcome[:consumers].each { |type, consumer| @extractors[type] = consumer }
+      outcome[:timings].each { |type, elapsed| timing_collector.record(type, elapsed) }
+
+      failures = outcome[:failures].dup
+      outcome[:rerun].each { |type| rerun_unmarshalable_family(type, failures) }
+
+      if failures.any?
+        names = failures.map { |(type, _err)| type }.sort.join(', ')
+        raise Woods::ExtractionError, "Concurrent extraction failed for: #{names}"
+      end
+
+      EXTRACTORS.each_key do |type|
+        (@results[type] || []).each { |unit| @dependency_graph.register(unit) }
+      end
+    end
+
+    def rerun_unmarshalable_family(type, failures)
+      extractor_class = EXTRACTORS[type]
+      extractor = share_source_collector(extractor_class.new)
+      @extractors[type] = extractor
+      @results[type] = timing_collector.time(type) { extractor.extract_all }
+    rescue StandardError => e
+      Rails.logger.error "[Woods] [ForkFallback] #{type} failed: #{e.message}"
+      failures << [type, e]
+    end
+
+    # Rails 8 draws routes lazily on first access; warm them before spawning
+    # worker threads or forked children so `:controllers` and `:routes` see the
+    # complete route table without racing.
+    def warm_routes_for_concurrent_extraction
+      return unless defined?(Rails) && Rails.respond_to?(:application) && Rails.application.respond_to?(:routes)
+
+      Rails.application.routes.routes
+    rescue StandardError
+      nil
     end
 
     # How many worker threads {#extract_all_concurrent} starts: the number of
