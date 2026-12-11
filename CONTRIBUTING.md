@@ -481,6 +481,31 @@ bin/rspec spec/integration/packaged_gem_spec.rb
 
 Then commit and open a pull request. The release commit lands on `main` through review like any other change.
 
+### Before tagging any release candidate
+
+This applies to main releases, prereleases, and maintenance releases.
+The maintainer must check the private security inventory and account for each open advisory on every target line.
+Record each as fixed in the exact candidate, not affected, or explicitly deferred with an owner, reason, and follow-up.
+Have a second reviewer check the dispositions and evidence privately.
+Neither a successful CI run nor a count of draft advisories satisfies this gate.
+If you cannot see the private inventory, stop and get sign-off from the maintainer.
+If the candidate or inventory changes, reconfirm the review before proceeding.
+
+Keep advisory evidence in the private advisory workspace.
+Keep advisory identifiers, private branches, and evidence out of CI, dispatch payloads, and public output.
+From a trusted main checkout, the maintainer can check the candidate identifiers before tagging:
+
+```bash
+RELEASE_SHA='<full-candidate-sha>' \
+  RELEASE_REVIEWED_SHA='<full-maintainer-reviewed-sha>' script/validate-release-review
+```
+
+This command only checks that the sign-off is for the same candidate.
+It does not authenticate the private review or prevent a direct tag push.
+The release environment must require reviewers; a timer is not a substitute.
+At protected publication approval, reconfirm the private sign-off still applies.
+Do not derive the reviewed SHA from the tag or CI output to fill a missing sign-off.
+
 ### After the release commit merges
 
 A release is pinned by its tag, never by a branch:
@@ -488,8 +513,17 @@ A release is pinned by its tag, never by a branch:
 | Step | Command | What guards it |
 |---|---|---|
 | Tag the merge commit | `git tag v<version> <merge-sha> && git push origin v<version>` (lightweight or annotated both work) | `script/validate-release` requires the tag to sit on `main` history (or the explicitly approved maintenance history below), match `Woods::VERSION`, match the dated `CHANGELOG.md` heading, and not be an alpha |
-| Trigger the release workflow | `gh api --method POST repos/lost-in-the/woods/dispatches -f event_type=release -F 'client_payload[tag]=v<version>' -F 'client_payload[ci_run_id]=<id>'` where `<id>` is the green CI run the tag push itself started, the one whose branch column reads `v<version>`; main's run on the same commit is refused with `tested ref is main` (requires Contents write) | `.github/workflows/release.yml` re-validates the named CI run through the API, verifies the artifact digest, and runs secret-free candidate package tests before publishing |
+| Trigger the release workflow | Use the dispatch command below (requires Contents write) | The workflow requires the reviewed SHA to match the candidate, validates the tag-push CI run and artifact, and tests the installed package before publishing |
 | Verify publication | `gem info woods --remote` shows the new version; for a prerelease, `gem info woods --remote --prerelease`. The README gem badge updates on its own | just before pushing, the workflow re-runs `script/verify-release-tag` so a tag that moved since validation aborts the publish |
+
+Use the green CI run started by the tag push, not a branch run on the same commit:
+
+```bash
+gh api --method POST repos/lost-in-the/woods/dispatches \
+  -f event_type=release -F 'client_payload[tag]=v<version>' \
+  -F 'client_payload[ci_run_id]=<tag-push-run-id>' \
+  -f 'client_payload[reviewed_sha]=<full-maintainer-reviewed-sha>'
+```
 
 Nothing is published from a laptop: the workflow builds and pushes the gem from the validated CI artifact, so the bytes on RubyGems are the bytes CI tested. `rake release` and `rake release:rubygem_push`, which `bundler/gem_tasks` installs, are blocked for that reason.
 
@@ -499,7 +533,7 @@ After a final release publishes, reopen development with `release:reopen` in a f
 
 `release-context` and `publish` both check out `github.sha`, the default
 branch's tip at dispatch time, not the tag: `release-context` re-validates the
-named CI run, checks the live `release` environment, and runs
+named CI run, checks required reviewers and admin bypass on the live `release` environment, and runs
 `script/validate-release`; `publish` runs `script/verify-release-tag` and
 pushes the downloaded artifact. Only `package-test` checks out
 `needs.release-context.outputs.release-sha`, the tag's own commit, because
