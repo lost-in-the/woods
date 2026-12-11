@@ -72,7 +72,7 @@ RSpec.describe 'The index read guards agree' do
     path = File.join(@payload, relative)
     case form
     when :file_link_outside
-      File.write(File.join(@outside, File.basename(path)), File.read(path).sub('{', %({"note":"#{marker}",)))
+      write_outside_copy(path)
       File.unlink(path)
       File.symlink(File.join(@outside, File.basename(path)), path)
     when :file_link_inside then move_and_link(path, File.join(@payload, "kept-#{File.basename(path)}"))
@@ -85,6 +85,11 @@ RSpec.describe 'The index read guards agree' do
       File.unlink(path)
       File.mkfifo(path)
     end
+  end
+
+  def write_outside_copy(path)
+    File.write(File.join(@outside, File.basename(path)),
+               JSON.generate(JSON.parse(File.read(path)).merge('note' => marker)))
   end
 
   def move_and_link(path, target)

@@ -1734,7 +1734,8 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       seed_git(@app_root, 'commit', '-qm', 'Seed commit')
       source_checkout = scratch_dir('checkout')
       FileUtils.rm_rf(source_checkout)
-      seed_git(@app_root, 'clone', '--quiet', '--no-hardlinks', @app_root, source_checkout)
+      seed_git(@app_root, '-c', 'protocol.file.allow=always', 'clone', '--quiet', '--no-hardlinks', @app_root,
+               source_checkout)
       seed = full_extraction
       change_seed_json(seed, 'source_inputs.json', 'root' => File.realpath(source_checkout))
       seed
