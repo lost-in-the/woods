@@ -163,6 +163,92 @@ RSpec.describe 'MCP path tool' do
       expect(text(result)).to include('Evidence: every hop is reflected')
       expect(result.dig('structuredContent', 'data')).to include('direction' => 'reverse', 'evidence' => 'reflected')
     end
+
+    it 'surfaces additive target_member on route_dispatch hops in both text and structured output' do
+      controller = unit(:controller, 'OrdersController', 'Post')
+      controller.metadata = {
+        actions: ['index'],
+        action_sources: {
+          'index' => { owner: 'OrderListing', defined_in: 'OrderListing',
+                       file: 'app/controllers/concerns/order_listing.rb', line: 5 }
+        }
+      }
+      route = unit(:route, 'GET /orders',
+                   { target: 'OrdersController', via: :route_dispatch,
+                     target_member: { kind: 'action', name: 'index' } })
+      route_graph = Woods::DependencyGraph.new
+      [route, controller, unit(:model, 'Post')].each { |u| route_graph.register(u) }
+      File.write(File.join(index_dir, 'dependency_graph.json'), JSON.generate(route_graph.to_h))
+
+      result = rpc(build, 'from' => 'GET /orders', 'to' => 'Post')
+      data = result.dig('structuredContent', 'data')
+
+      expect(data['hops'].first['target_member']).to eq(
+        'kind' => 'action', 'name' => 'index', 'resolution' => 'resolved',
+        'owner' => 'OrderListing', 'defined_in' => 'OrderListing',
+        'file' => 'app/controllers/concerns/order_listing.rb', 'line' => 5
+      )
+      expect(text(result)).to include(
+        '1. GET /orders (route) -[route_dispatch]-> OrdersController (controller) #index (resolved, owner: OrderListing)'
+      )
+    end
+
+    it 'omits controller action members on non-controller colliding hops in structured and text output' do
+      controller = unit(:controller, 'OrdersController')
+      controller.metadata = {
+        actions: ['show'],
+        action_sources: {
+          'show' => { owner: 'OrdersController', defined_in: 'OrdersController',
+                      file: 'app/controllers/orders_controller.rb', line: 2 }
+        }
+      }
+      service = unit(:service, 'OrdersController', 'Ledger')
+      route = unit(:route, 'GET /orders',
+                   { target: 'OrdersController', via: :route_dispatch,
+                     target_member: { kind: 'action', name: 'show' } })
+      route_graph = Woods::DependencyGraph.new
+      [route, controller, service, unit(:model, 'Ledger')].each { |u| route_graph.register(u) }
+      File.write(File.join(index_dir, 'dependency_graph.json'), JSON.generate(route_graph.to_h))
+
+      to_controller = rpc(build, 'from' => 'GET /orders', 'to' => 'OrdersController', 'to_type' => 'controller')
+      expect(to_controller.dig('structuredContent', 'data', 'hops', 0, 'target_member')).to include(
+        'name' => 'show', 'resolution' => 'resolved', 'owner' => 'OrdersController'
+      )
+      expect(text(to_controller)).to include(
+        '1. GET /orders (route) -[route_dispatch]-> OrdersController (controller; also service) ' \
+        '#show (resolved, owner: OrdersController)'
+      )
+
+      to_service = rpc(build, 'from' => 'GET /orders', 'to' => 'OrdersController', 'to_type' => 'service')
+      service_hop = to_service.dig('structuredContent', 'data', 'hops', 0)
+      expect(service_hop).to include('target_type' => 'service', 'target_types' => %w[controller service])
+      expect(service_hop).not_to have_key('target_member')
+      expect(service_hop).not_to have_key('target_members')
+      expect(text(to_service)).to include(
+        '1. GET /orders (route) -[route_dispatch]-> OrdersController (service; also controller)'
+      )
+      expect(text(to_service)).not_to include('#show')
+
+      through_service = rpc(build, 'from' => 'GET /orders', 'to' => 'Ledger')
+      through_hop = through_service.dig('structuredContent', 'data', 'hops', 0)
+      expect(through_hop).to include('target' => 'OrdersController', 'target_type' => 'service')
+      expect(through_hop).not_to have_key('target_member')
+      expect(through_hop).not_to have_key('target_members')
+      expect(text(through_service)).not_to include('#show')
+
+      rev_service = rpc(build, 'from' => 'OrdersController', 'from_type' => 'service',
+                               'to' => 'GET /orders', 'direction' => 'either')
+      expect(rev_service.dig('structuredContent', 'data')).to include('direction' => 'reverse')
+      expect(rev_service.dig('structuredContent', 'data', 'hops', 0)).not_to have_key('target_member')
+      expect(text(rev_service)).not_to include('#show')
+
+      rev_controller = rpc(build, 'from' => 'OrdersController', 'from_type' => 'controller',
+                                  'to' => 'GET /orders', 'direction' => 'either')
+      expect(rev_controller.dig('structuredContent', 'data', 'hops', 0, 'target_member')).to include(
+        'name' => 'show', 'resolution' => 'resolved', 'owner' => 'OrdersController'
+      )
+      expect(text(rev_controller)).to include('#show (resolved, owner: OrdersController)')
+    end
   end
 
   describe 'no path' do

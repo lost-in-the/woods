@@ -81,8 +81,10 @@ module Woods
       # @return [Hash]
       def self.edge_hash(from, raw)
         if raw.is_a?(Hash)
-          { from: from, to: raw['target'], via: raw['via'], through: raw['through'],
-            through_db: raw['through_db'], disable_joins: raw['disable_joins'] == true }
+          edge = { from: from, to: raw['target'], via: raw['via'], through: raw['through'],
+                   through_db: raw['through_db'], disable_joins: raw['disable_joins'] == true }
+          edge[:target_member] = raw['target_member'] if raw['target_member'].is_a?(Hash)
+          edge
         else
           { from: from, to: raw.to_s, via: nil, through: nil, through_db: nil, disable_joins: false }
         end

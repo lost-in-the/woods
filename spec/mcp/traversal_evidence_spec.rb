@@ -242,4 +242,49 @@ RSpec.describe Woods::MCP::TraversalEvidence do
     expect(result[:explanation][:edges].values.first[:source]).to eq(identifier: 'A', type: 'controller')
     expect(result[:explanation][:witnesses]['A'][:typed_path_complete]).to be(false)
   end
+
+  it 'preserves and renders additive target_member in forward and reverse_via explanations' do
+    member_index = { 'kind' => 'action', 'name' => 'index', 'resolution' => 'resolved',
+                     'owner' => 'PostsController', 'defined_in' => 'PostsController',
+                     'file' => 'app/controllers/posts_controller.rb', 'line' => 6 }
+    member_create = { 'kind' => 'action', 'name' => 'create', 'resolution' => 'missing_action' }
+    data = {
+      'nodes' => {
+        'GET /posts' => { 'type' => 'route' },
+        'POST /posts' => { 'type' => 'route' },
+        'PostsController' => { 'type' => 'controller' }
+      },
+      'edges' => {
+        'GET /posts' => [{ 'target' => 'PostsController', 'via' => 'route_dispatch', 'target_member' => member_index }],
+        'POST /posts' => [{ 'target' => 'PostsController', 'via' => 'route_dispatch',
+                            'target_member' => member_create }]
+      },
+      'reverse' => { 'PostsController' => ['GET /posts', 'POST /posts'] },
+      'reverse_via' => {
+        'PostsController' => [
+          { 'source' => 'GET /posts', 'source_type' => 'route', 'via' => 'route_dispatch',
+            'target_member' => member_index },
+          { 'source' => 'POST /posts', 'source_type' => 'route', 'via' => 'route_dispatch',
+            'target_member' => member_create }
+        ]
+      }
+    }
+
+    forward = walk(data, root: 'GET /posts', depth: 1)
+    reverse = walk(data, root: 'PostsController', direction: :reverse, depth: 1)
+
+    expect(forward[:explanation][:edges].values.first[:target_member]).to eq(member_index)
+    expect(reverse[:explanation][:edges].values.map { |edge| edge[:target_member] })
+      .to eq([member_index, member_create])
+
+    text = Woods::MCP::TraversalEvidenceText.lines(reverse[:explanation])
+    expect(text).to include(
+      'e0: GET /posts (route) -> PostsController (controller); via=route_dispatch; through=unknown; ' \
+      'through_db=unknown; disable_joins=unknown; ' \
+      'target_member=action:index (resolved; owner=PostsController; defined_in=PostsController; ' \
+      'file=app/controllers/posts_controller.rb:6); evidence=reflected',
+      'e1: POST /posts (route) -> PostsController (controller); via=route_dispatch; through=unknown; ' \
+      'through_db=unknown; disable_joins=unknown; target_member=action:create (missing_action); evidence=reflected'
+    )
+  end
 end

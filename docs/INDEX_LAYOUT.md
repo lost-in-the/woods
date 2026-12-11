@@ -118,6 +118,39 @@ Do not flatten typed variants into a single node per textual identifier. The
 static Woods self-map has the same publication envelope but different type
 families and `manifest.provenance.mode`; it is not Rails runtime evidence.
 
+### Action-specific route dispatch (`target_member`)
+
+In `dependency_graph.json`, `route_dispatch` edges in `edges`, `variants`, and `reverse_via` may carry an additive
+`target_member` object beside `target` and `via`:
+
+```json
+{
+  "target": "PostsController",
+  "via": "route_dispatch",
+  "target_member": {
+    "kind": "action",
+    "name": "index",
+    "resolution": "resolved",
+    "owner": "PostsController",
+    "defined_in": "PostsController",
+    "file": "app/controllers/posts_controller.rb",
+    "line": 6,
+    "column": 2
+  }
+}
+```
+
+- Unit endpoints (`target` controller identifier, `type: "controller"`, and `via: "route_dispatch"`), graph reach,
+  PageRank, and shortest-path selection are unchanged; no method units are invented.
+- `resolution` is one of `resolved`, `inherited_gem_action`, `implicit_render`, `dynamic_action`, `missing_action`,
+  `unresolved_controller`, or `unresolved`.
+- Definition evidence (`owner`, `defined_in`, `file`, `line`, `column`) is resolved from the generation's `:controller`
+  node (`action_sources` and `inherited_gem_action_owners`), preserving inherited and concern-defined owners without
+  caching stale owner facts on route units.
+- Non-controller endpoints (`mount`, `redirect`, `rack_endpoint`) never carry `route_dispatch` or `target_member`.
+- Readers (`PublishedIndex#edges`, `TraversalEvidence`, `ShortestPath` / MCP `path`, and Markdown/Obsidian export)
+  preserve `target_member` when present and accept older indexes without it.
+
 ### Constant-reference spans
 
 The development writer's bounded #751 addition publishes `metadata.references`

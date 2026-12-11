@@ -229,7 +229,7 @@ module Woods
         map = emitted.to_h { |id| [id, { depends_on: [], used_by: [] }] }
         emitted.each do |id|
           deps = @forward[id].filter_map { |edge| forward_edge(edge, id, emitted) }
-                             .uniq { |edge| [edge[:target], edge[:via]] }
+                             .uniq { |edge| [edge[:target], edge[:via], edge[:target_member]] }
           map[id][:depends_on] = deps
           deps.each { |edge| map[edge[:target]][:used_by] << id }
         end
@@ -249,7 +249,9 @@ module Woods
         target = @keys_by_identifier[identifier]&.first
         return nil if target == source_id || !emitted.include?(target)
 
-        { target: target, via: edge['via'] }
+        result = { target: target, via: edge['via'] }
+        result[:target_member] = edge['target_member'] if edge['target_member'].is_a?(Hash)
+        result
       end
 
       # ── Pass 2: notes ────────────────────────────────────────────────

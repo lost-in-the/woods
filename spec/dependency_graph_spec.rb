@@ -1572,6 +1572,238 @@ RSpec.describe Woods::DependencyGraph do
 
       expect(graph.dependencies_of('Order')).to eq(['User'])
     end
+
+    describe 'route_dispatch target_member resolution (WDS-271)' do
+      def unit_with_metadata(type:, identifier:, metadata: {}, dependencies: [])
+        unit = make_unit(type: type, identifier: identifier, dependencies: dependencies)
+        unit.metadata = metadata
+        unit
+      end
+
+      def route_unit(identifier, controller, action)
+        unit_with_metadata(
+          type: :route,
+          identifier: identifier,
+          metadata: { controller: controller.underscore.delete_suffix('_controller'), action: action },
+          dependencies: [{ type: :controller, target: controller, via: :route_dispatch,
+                           target_member: { kind: 'action', name: action } }]
+        )
+      end
+
+      def posts_controller(action_sources: nil, actions: nil, inherited_gem_actions: nil, action_missing: nil)
+        sources = action_sources || {
+          'index' => { owner: 'PostsController', defined_in: 'PostsController',
+                       file: 'app/controllers/posts_controller.rb', line: 6, column: 2 },
+          'create' => { owner: 'PostsController', defined_in: 'PostsController',
+                        file: 'app/controllers/posts_controller.rb', line: 14, column: 2 },
+          'health' => { owner: 'ApplicationController', defined_in: 'ApplicationController',
+                        file: 'app/controllers/application_controller.rb', line: 4, column: 2 },
+          'publish' => { owner: 'Publishable', defined_in: 'Publishable',
+                         file: 'app/controllers/concerns/publishable.rb', line: 3, column: 2 }
+        }
+        meta = { actions: actions || sources.keys.sort, action_sources: sources }
+        meta[:inherited_gem_actions] = inherited_gem_actions if inherited_gem_actions
+        meta[:action_missing] = true if action_missing
+        unit_with_metadata(type: :controller, identifier: 'PostsController', metadata: meta)
+      end
+
+      it 'resolves own, inherited, and concern-defined actions from generation-bound controller records' do
+        graph.register(route_unit('GET /posts', 'PostsController', 'index'))
+        graph.register(route_unit('POST /posts', 'PostsController', 'create'))
+        graph.register(route_unit('GET /posts/health', 'PostsController', 'health'))
+        graph.register(route_unit('POST /posts/:id/publish', 'PostsController', 'publish'))
+        graph.register(posts_controller)
+
+        expect(graph.edge_records('GET /posts').first[:target_member]).to eq(
+          kind: 'action', name: 'index', resolution: 'resolved', owner: 'PostsController',
+          defined_in: 'PostsController', file: 'app/controllers/posts_controller.rb', line: 6, column: 2
+        )
+        expect(graph.edge_records('POST /posts').first[:target_member]).to include(
+          kind: 'action', name: 'create', resolution: 'resolved', owner: 'PostsController', line: 14
+        )
+        expect(graph.edge_records('GET /posts/health').first[:target_member]).to eq(
+          kind: 'action', name: 'health', resolution: 'resolved', owner: 'ApplicationController',
+          defined_in: 'ApplicationController', file: 'app/controllers/application_controller.rb', line: 4, column: 2
+        )
+        expect(graph.edge_records('POST /posts/:id/publish').first[:target_member]).to eq(
+          kind: 'action', name: 'publish', resolution: 'resolved', owner: 'Publishable',
+          defined_in: 'Publishable', file: 'app/controllers/concerns/publishable.rb', line: 3, column: 2
+        )
+      end
+
+      it 'round-trips through JSON identically regardless of registration order and preserves graph reach' do
+        units = [route_unit('GET /posts', 'PostsController', 'index'),
+                 route_unit('POST /posts', 'PostsController', 'create'),
+                 posts_controller]
+        forward = described_class.new.tap { |g| units.each { |u| g.register(u) } }
+        reverse = described_class.new.tap { |g| units.reverse_each { |u| g.register(u) } }
+        restored = described_class.from_h(JSON.parse(JSON.generate(forward.to_h)))
+
+        expect(JSON.generate(forward.to_h)).to eq(JSON.generate(reverse.to_h))
+        expect(JSON.generate(restored.to_h)).to eq(JSON.generate(forward.to_h))
+        expect(restored.dependents_of('PostsController', via: :route_dispatch))
+          .to contain_exactly('GET /posts', 'POST /posts')
+        expect(restored.dependents_detail('PostsController').map { |d| [d[:identifier], d.dig(:target_member, :name)] })
+          .to eq([['GET /posts', 'index'], ['POST /posts', 'create']])
+        expect(restored.to_h[:reverse_via]['PostsController'].map { |r| r.dig(:target_member, :name) })
+          .to eq(%w[index create])
+      end
+
+      it 'updates carried route edges immediately when the controller is re-registered without re-extracting routes' do
+        graph.register(route_unit('GET /posts', 'PostsController', 'index'))
+        graph.register(posts_controller)
+        restored = described_class.from_h(JSON.parse(JSON.generate(graph.to_h)))
+
+        # Controller edit moves `index` into a concern on a new line
+        moved = posts_controller(
+          action_sources: {
+            'index' => { owner: 'PostListing', defined_in: 'PostListing',
+                         file: 'app/controllers/concerns/post_listing.rb', line: 12, column: 4 }
+          }
+        )
+        restored.register(moved)
+
+        expect(restored.edge_records('GET /posts').first[:target_member]).to eq(
+          kind: 'action', name: 'index', resolution: 'resolved', owner: 'PostListing',
+          defined_in: 'PostListing', file: 'app/controllers/concerns/post_listing.rb', line: 12, column: 4
+        )
+
+        # Controller edit deletes `index` altogether
+        restored.register(posts_controller(action_sources: {}, actions: []))
+
+        expect(restored.edge_records('GET /posts').first[:target_member]).to eq(
+          kind: 'action', name: 'index', resolution: 'missing_action'
+        )
+      end
+
+      it 'distinguishes gem-inherited, implicit-render, dynamic, missing, unresolved, and non-controller targets' do
+        graph.register(posts_controller(
+                         action_sources: {}, actions: [],
+                         inherited_gem_actions: { 'devise_new' => { owner: 'Devise::SessionsController' } }
+                       ))
+        graph.register(unit_with_metadata(type: :controller, identifier: 'DynamicController',
+                                          metadata: { actions: [], action_missing: true }))
+        graph.register(make_unit(type: :controller, identifier: 'BareController'))
+        graph.register(make_unit(type: :view_template, identifier: 'posts/about.html.erb',
+                                 dependencies: [{ type: :controller, target: 'PostsController', via: :view_render }]))
+        graph.register(route_unit('GET /devise', 'PostsController', 'devise_new'))
+        graph.register(route_unit('GET /about', 'PostsController', 'about'))
+        graph.register(route_unit('GET /missing', 'PostsController', 'missing'))
+        graph.register(route_unit('GET /dyn', 'DynamicController', 'anything'))
+        graph.register(route_unit('GET /bare', 'BareController', 'show'))
+        graph.register(route_unit('GET /ghost', 'GhostController', 'index'))
+        graph.register(make_unit(type: :route, identifier: 'ANY /ledger (mount)',
+                                 dependencies: [{ type: :engine, target: 'Ledger::Engine', via: :mount }]))
+
+        expect(graph.edge_records('GET /devise').first[:target_member]).to eq(
+          kind: 'action', name: 'devise_new', resolution: 'inherited_gem_action', owner: 'Devise::SessionsController'
+        )
+        expect(graph.edge_records('GET /about').first[:target_member]).to eq(
+          kind: 'action', name: 'about', resolution: 'implicit_render'
+        )
+        expect(graph.edge_records('GET /missing').first[:target_member]).to eq(
+          kind: 'action', name: 'missing', resolution: 'missing_action'
+        )
+        expect(graph.edge_records('GET /dyn').first[:target_member]).to eq(
+          kind: 'action', name: 'anything', resolution: 'dynamic_action'
+        )
+        expect(graph.edge_records('GET /bare').first[:target_member]).to eq(
+          kind: 'action', name: 'show', resolution: 'unresolved'
+        )
+        expect(graph.edge_records('GET /ghost').first[:target_member]).to eq(
+          kind: 'action', name: 'index', resolution: 'unresolved_controller'
+        )
+        expect(graph.edge_records('ANY /ledger (mount)').first).not_to have_key(:target_member)
+      end
+
+      it 'prefers dynamic_action over implicit_render when action_missing and a template both match' do
+        direct = Woods::RouteDispatchTarget.resolve(
+          { kind: 'action', name: 'preview' },
+          controller_node: { actions: [], action_missing: true },
+          template_actions: -> { ['preview'] }
+        )
+        expect(direct).to eq(kind: 'action', name: 'preview', resolution: 'dynamic_action')
+
+        graph.register(unit_with_metadata(type: :controller, identifier: 'DynamicController',
+                                          metadata: { actions: [], action_missing: true }))
+        graph.register(make_unit(type: :view_template, identifier: 'dynamic/preview.html.erb',
+                                 dependencies: [{ type: :controller, target: 'DynamicController', via: :view_render }]))
+        graph.register(route_unit('GET /dyn/preview', 'DynamicController', 'preview'))
+
+        expect(graph.edge_records('GET /dyn/preview').first[:target_member]).to eq(
+          kind: 'action', name: 'preview', resolution: 'dynamic_action'
+        )
+
+        restored = described_class.from_h(JSON.parse(JSON.generate(graph.to_h)))
+        expect(restored.edge_records('GET /dyn/preview').first[:target_member]).to eq(
+          kind: 'action', name: 'preview', resolution: 'dynamic_action'
+        )
+
+        # Removing action_missing on re-registration falls through to the matching template
+        restored.register(unit_with_metadata(type: :controller, identifier: 'DynamicController',
+                                             metadata: { actions: [] }))
+        expect(restored.edge_records('GET /dyn/preview').first[:target_member]).to eq(
+          kind: 'action', name: 'preview', resolution: 'implicit_render'
+        )
+      end
+
+      it 'handles colliding types sharing an identifier without confusing non-controller units' do
+        graph.register(make_unit(type: :service, identifier: 'OrdersController'))
+        graph.register(route_unit('GET /orders', 'OrdersController', 'index'))
+
+        expect(graph.edge_records('GET /orders').first[:target_member]).to eq(
+          kind: 'action', name: 'index', resolution: 'unresolved_controller'
+        )
+
+        # Adding a colliding :controller variant resolves against the :controller node
+        controller_variant = unit_with_metadata(
+          type: :controller,
+          identifier: 'OrdersController',
+          metadata: {
+            actions: ['index'],
+            action_sources: { 'index' => { owner: 'OrdersController', defined_in: 'OrdersController',
+                                           file: 'app/controllers/orders_controller.rb', line: 3 } }
+          }
+        )
+        graph.register(controller_variant)
+        restored = described_class.from_h(JSON.parse(JSON.generate(graph.to_h)))
+
+        expect(restored.edge_records('GET /orders').first[:target_member]).to eq(
+          kind: 'action', name: 'index', resolution: 'resolved', owner: 'OrdersController',
+          defined_in: 'OrdersController', file: 'app/controllers/orders_controller.rb', line: 3
+        )
+        expect(restored.to_h[:variants].map { |v| [v[:identifier], v[:type]] })
+          .to eq([['OrdersController', :service]])
+      end
+
+      it 'preserves variant route edges with target_member through serialization and reload' do
+        graph.register(posts_controller)
+        graph.register(make_unit(type: :doc, identifier: 'GET /posts'))
+        graph.register(route_unit('GET /posts', 'PostsController', 'index'))
+
+        restored = described_class.from_h(JSON.parse(JSON.generate(graph.to_h)))
+        variant = restored.to_h[:variants].find { |v| v[:identifier] == 'GET /posts' && v[:type] == :route }
+
+        expect(variant[:edges].first[:target_member]).to include(
+          kind: 'action', name: 'index', resolution: 'resolved', owner: 'PostsController'
+        )
+        expect(restored.to_h[:reverse_via]['PostsController'].first[:target_member]).to include(
+          kind: 'action', name: 'index', resolution: 'resolved', owner: 'PostsController'
+        )
+      end
+
+      it 'detaches target_member copies from the live graph' do
+        graph.register(posts_controller)
+        graph.register(route_unit('GET /posts', 'PostsController', 'index'))
+
+        graph.edge_records('GET /posts').first[:target_member][:name] = 'mutated'
+        graph.to_h[:edges]['GET /posts'].first[:target_member][:owner] << '_mutated'
+
+        expect(graph.edge_records('GET /posts').first[:target_member]).to include(
+          name: 'index', owner: 'PostsController'
+        )
+      end
+    end
   end
 
   # ── B-180: serialization is a pure function of graph content ────────────

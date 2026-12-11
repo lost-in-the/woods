@@ -199,6 +199,33 @@ RSpec.describe Woods::Obsidian::VaultExporter do
       expect(note.scan('[[models/Account|Account]] — *belongs_to*').size).to eq(1)
       expect(frontmatter('models/User.md')['dependency_count']).to eq(1)
     end
+
+    it 'preserves additive target_member in route notes and the sidecar dependency graph' do
+      member = { 'kind' => 'action', 'name' => 'index', 'resolution' => 'resolved',
+                 'owner' => 'UsersController', 'defined_in' => 'UsersController',
+                 'file' => 'app/controllers/users_controller.rb', 'line' => 4 }
+      variant = frozen_graph_variant do |g|
+        g['nodes']['GET /users'] = { 'type' => 'route' }
+        g['edges']['GET /users'] = [{ 'target' => 'UsersController', 'via' => 'route_dispatch',
+                                      'target_member' => member }]
+        g['reverse']['UsersController'] = ['GET /users']
+      end
+      route_unit = { 'identifier' => 'GET /users', 'type' => 'route', 'metadata' => {} }
+      route_reader = reader_for(
+        variant,
+        find_unit: ->(id) { id == 'GET /users' ? route_unit : units[id] },
+        list_units: index_entries + [{ 'identifier' => 'GET /users' }]
+      )
+
+      exporter(reader: route_reader).export_all
+
+      note = read_vault('routes/GET__users.md')
+      expect(note).to include(
+        '[[controllers/UsersController|UsersController]] — *route_dispatch* (`#index`, resolved, owner: UsersController)'
+      )
+      sidecar = JSON.parse(read_vault('_woods/dependency_graph.json'))
+      expect(sidecar['edges']['GET /users'].first['target_member']).to eq(member)
+    end
   end
 
   # EXP-5. Every public IndexReader accessor self-refreshes when the published
