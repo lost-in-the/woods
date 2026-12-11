@@ -68,8 +68,10 @@ module Woods
       [/\b((?:#{KEY_PATTERN})\s*=\s*)(?:#{QUOTED}|(?:\\[\s\S]|[^\s\\])+)/i, "\\1#{MARK}"],
       # HTTP Authorization header values and common API key / JWT token shapes.
       # Skip English prose phrases ("bearer token", "basic auth") so operator
-      # error messages remain intact.
-      [/\b((?:Bearer|Basic)\s+)(?!(?:token|auth(?:entication|orization)?|header|credentials?)(?:\s|[.,;:!?)]|$))
+      # error messages remain intact, without exempting dotted secrets like
+      # "Bearer header.payload.signature" or "Bearer token.xyz".
+      [/\b((?:Bearer|Basic)\s+)
+        (?!(?:token|auth(?:entication|orization)?|header|credentials?)(?:[.,;:!?)]?(?:\s|$)))
         [^\s'",;]+/xi, "\\1#{MARK}"],
       [/\b((?:api[-_]?key|access[-_]?token|auth[-_]?token|secret[-_]?key|token)\s*[=:]\s*)
         (?:#{QUOTED}|[^\s'",;]+)/xi, "\\1#{MARK}"],

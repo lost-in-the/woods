@@ -5,7 +5,10 @@ require 'fileutils'
 require 'json'
 require 'pathname'
 require 'tmpdir'
+require 'active_support'
+require 'active_support/time'
 require 'woods'
+require 'woods/extractor'
 require 'woods/diagnostic_redaction'
 require 'woods/git_command'
 require 'woods/safe_yaml'
@@ -248,28 +251,72 @@ RSpec.describe 'Wave 2 non-Console security hardening (1.6.6)' do
       expect(stripped).to include('ssn AS s FROM users')
     end
 
-    it 'allows explicitly projected derived/CTE columns while refusing attribute calls (R8)' do
-      policy = Class.new { include Woods::Console::SqlOutputPolicy }.allocate
+    it 'refuses T1-T8 PostgreSQL row-function attribute calls and preserves ordinary derived/CTE queries' do
+      policy_class = Class.new do
+        include Woods::Console::SqlOutputPolicy
+
+        def active_connection
+          @connection
+        end
+      end
+      policy = policy_class.allocate
       mv = double('ModelValidator')
       allow(mv).to receive(:columns_for_table) { |t| t == 'users' ? %w[id email] : nil }
       policy.instance_variable_set(:@model_validator, mv)
       policy.instance_variable_set(:@connection, double('Conn'))
+      allow(policy).to receive_messages(redaction_columns: %w[ssn], redacted_kv_columns: [])
+
+      [
+        'WITH a AS (SELECT id FROM users), x AS (SELECT * FROM users) SELECT x.concat FROM x LIMIT 1',
+        'SELECT "u".concat FROM users "u" LIMIT 1',
+        'SELECT 1 IS DISTINCT FROM 2, u.concat FROM users u LIMIT 1',
+        'WITH "x"AS (SELECT * FROM users) SELECT x.concat FROM x LIMIT 1',
+        'WITH é AS (SELECT * FROM users) SELECT é.concat FROM é LIMIT 1',
+        'SELECT x.concat FROM users x WHERE EXISTS (SELECT 1 FROM (SELECT 1 AS concat) x) LIMIT 1',
+        'SELECT x.concat FROM (SELECT ALL*, count(*) OVER concat FROM users WINDOW concat AS ()) x LIMIT 1',
+        'SELECT x.concat FROM posts p CROSS JOIN LATERAL (SELECT * FROM users) x LIMIT 1',
+        'SELECT t.concat FROM tenant2.people t LIMIT 1',
+        "SELECT concat('a', u.*, 'b') FROM users u"
+      ].each do |attack|
+        expect { policy.send(:refuse_postgres_attribute_function_calls!, attack) }
+          .to raise_error(Woods::Console::ValidationError), "Expected refusal for: #{attack}"
+      end
 
       expect do
-        policy.send(:refuse_postgres_attribute_function_calls!, 'SELECT x.id FROM (SELECT id FROM users) x LIMIT 1')
-      end.not_to raise_error
+        policy.send(:refuse_composite_sql_projection!, 'SELECT 1 IS DISTINCT FROM 2, u::text FROM users u LIMIT 1')
+      end.to raise_error(Woods::Console::ValidationError)
+
+      [
+        'SELECT x.id FROM (SELECT * FROM users) x LIMIT 1',
+        'SELECT x.lower FROM (SELECT lower(email) FROM users) x LIMIT 1',
+        'WITH t AS (SELECT user_id FROM orders) SELECT u.id FROM users u JOIN t ON t.user_id = u.id',
+        'SELECT u.id FROM users u WHERE u.id IN (SELECT u.user_id FROM posts u)'
+      ].each do |benign|
+        expect { policy.send(:refuse_postgres_attribute_function_calls!, benign) }
+          .not_to raise_error, "Unexpected refusal for: #{benign}"
+      end
+
+      pg_conn = double('PgConn', adapter_name: 'PostgreSQL', select_values: ['custom_row_leak'])
+      policy.instance_variable_set(:@connection, pg_conn)
       expect do
         policy.send(
           :refuse_postgres_attribute_function_calls!,
-          'WITH t AS (SELECT user_id FROM orders) SELECT u.id FROM users u JOIN t ON t.user_id = u.id'
+          'SELECT x.custom_row_leak FROM (SELECT * FROM users) x'
         )
-      end.not_to raise_error
-      expect do
-        policy.send(:refuse_postgres_attribute_function_calls!, 'SELECT x.concat FROM (SELECT * FROM users) x LIMIT 1')
       end.to raise_error(Woods::Console::ValidationError)
-      expect do
-        policy.send(:refuse_postgres_attribute_function_calls!, 'SELECT x.id FROM (SELECT id FROM users) x(a) LIMIT 1')
-      end.to raise_error(Woods::Console::ValidationError)
+    end
+
+    it 'preserves English "bearer token" prose while redacting dotted Bearer secrets (T9) and disables git sigs' do
+      msg = 'ConfigurationError: bearer token must be at least 32 characters (got 5)'
+      expect(Woods::DiagnosticRedaction.redact(msg)).to eq(msg)
+      %w[header.payload.signature token.xyz auth.secret credentials.abc].each do |dotted|
+        expect(Woods::DiagnosticRedaction.redact("Bearer #{dotted}")).to eq('Bearer [REDACTED]')
+      end
+
+      stub_const('Rails', double('Rails', root: Pathname.new('/tmp')))
+      extractor = Woods::Extractor.allocate
+      expect(extractor).to receive(:run_git).with('-c', 'log.showSignature=false', 'log', any_args).and_return('')
+      extractor.send(:batch_git_data, ['/tmp/app/models/user.rb'])
     end
 
     it 'keeps FROM scanning past keyword-named columns and preserves benign production.rb' do
