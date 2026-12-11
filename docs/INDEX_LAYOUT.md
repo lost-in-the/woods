@@ -150,6 +150,11 @@ In `dependency_graph.json`, `route_dispatch` edges in `edges`, `variants`, and `
 - Non-controller endpoints (`mount`, `redirect`, `rack_endpoint`) never carry `route_dispatch` or `target_member`.
 - Readers (`PublishedIndex#edges`, `TraversalEvidence`, `ShortestPath` / MCP `path`, and Markdown/Obsidian export)
   preserve `target_member` when present and accept older indexes without it.
+- Adopting this feature on a pre-feature published index requires a full `woods:extract`. Readiness and build
+  fingerprints do not force a rebuild, and controller-only incremental extraction carries unchanged pre-feature route
+  edges without backfilling `target_member`.
+- On legacy `route_dispatch` edges, an absent `target_member` means dispatch evidence was **not captured** by the
+  writer, never `missing_action` or that the route has no action.
 
 ### Constant-reference spans
 

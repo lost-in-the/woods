@@ -1803,6 +1803,58 @@ RSpec.describe Woods::DependencyGraph do
           name: 'index', owner: 'PostsController'
         )
       end
+
+      it 'detaches target_member strings after JSON restoration so in-place mutations cannot corrupt the graph' do
+        graph.register(posts_controller)
+        graph.register(route_unit('GET /posts', 'PostsController', 'index'))
+        restored = described_class.from_h(JSON.parse(JSON.generate(graph.to_h)))
+        before_json = JSON.generate(restored.to_h)
+        expected = {
+          kind: 'action', name: 'index', resolution: 'resolved', owner: 'PostsController',
+          defined_in: 'PostsController', file: 'app/controllers/posts_controller.rb', line: 6, column: 2
+        }
+
+        member = restored.edge_records('GET /posts').first[:target_member]
+        member[:kind] << '_mutated'
+        member[:name] << '_mutated'
+        member[:resolution].replace('mutated')
+        member[:owner] << '_mutated'
+        member[:defined_in].replace('Mutated')
+        member[:file] << '.mutated'
+
+        detail_member = restored.dependents_detail('PostsController').first[:target_member]
+        detail_member[:name].replace('mutated')
+        detail_member[:owner] << '_mutated'
+        detail_member[:defined_in] << '_mutated'
+        detail_member[:file].replace('mutated.rb')
+
+        expect(restored.edge_records('GET /posts').first[:target_member]).to eq(expected)
+        expect(restored.dependents_detail('PostsController').first[:target_member]).to eq(expected)
+        expect(JSON.generate(restored.to_h)).to eq(before_json)
+      end
+
+      it 'detaches inherited_gem_action target_member strings after JSON restoration' do
+        graph.register(posts_controller(
+                         action_sources: {}, actions: [],
+                         inherited_gem_actions: { 'devise_new' => { owner: 'Devise::SessionsController' } }
+                       ))
+        graph.register(route_unit('GET /devise', 'PostsController', 'devise_new'))
+        restored = described_class.from_h(JSON.parse(JSON.generate(graph.to_h)))
+        before_json = JSON.generate(restored.to_h)
+        expected = {
+          kind: 'action', name: 'devise_new', resolution: 'inherited_gem_action',
+          owner: 'Devise::SessionsController'
+        }
+
+        member = restored.edge_records('GET /devise').first[:target_member]
+        member[:kind].replace('mutated')
+        member[:name] << '_mutated'
+        member[:resolution] << '_mutated'
+        member[:owner].replace('Mutated::Controller')
+
+        expect(restored.edge_records('GET /devise').first[:target_member]).to eq(expected)
+        expect(JSON.generate(restored.to_h)).to eq(before_json)
+      end
     end
   end
 

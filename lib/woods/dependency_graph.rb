@@ -383,7 +383,7 @@ module Woods
     # @param type [Symbol, nil] one registered type, or every one when nil
     # @return [Array<Hash>] `{ target:, via:, through?, disable_joins? }`
     def edge_records(identifier, type: nil)
-      edges_for(identifier, type).map { |edge| resolved_edge(edge) }
+      edges_for(identifier, type).map { |edge| detached_snapshot(resolved_edge(edge)) }
     end
 
     # Identifiers defined by a given file path.
@@ -731,7 +731,7 @@ module Woods
 
             resolved = resolved_edge(edge)
             entry = { type: node[:type], identifier: source, via: resolved[:via] }
-            entry[:target_member] = resolved[:target_member] if resolved[:target_member]
+            entry[:target_member] = detached_snapshot(resolved[:target_member]) if resolved[:target_member]
             entry
           end
         end

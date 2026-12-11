@@ -8,20 +8,30 @@ Owner/source facts come from controller records in the same extracted generation
 Missing controllers, missing actions, dynamic dispatch and implicit rendering remain explicit resolution states.
 These are reflected/static structural facts, not action execution, callback ordering or runtime coverage.
 Controller unit JSON `dependents` retains its existing three-key projection; graph/detail readers carry member evidence.
+Adopting this feature on a pre-feature published index requires a full `woods:extract`.
+Readiness/build fingerprints do not force a rebuild, and controller-only incremental extraction need not populate
+`target_member` on unchanged pre-feature route edges; no silent backfill is performed.
+Absent `target_member` on legacy edges means **not captured**, never `missing_action` or no action.
+Pre-feature writer to new-writer incremental publication (`extract_changed`) remains unverified;
+do not infer cross-writer upgrade equivalence from same-writer tests.
 
 ## Parent-executed checks
 
-- Focused extractor, graph, published reader, traversal, path and Obsidian specs: 366 examples, zero failures.
+- Focused extractor, graph, published reader, traversal, path and Obsidian specs: 368 examples, zero failures.
 - Booted Ruby 3.4.10 / Rails 8.0.5.2 / SQLite integration: 81 examples, zero failures.
 - Independent correction regression: two tests / three assertions pass, after two actual assertion failures.
 - Ten changed production Ruby files pass RuboCop; diff and added-line-length checks pass.
 - Fresh independent source re-review found no remaining scoped blocker.
-- Portable and Claude plugin manifest versions are synchronized at 2.4.1.
+- Portable and Claude plugin manifest versions are synchronized at 2.4.2; three manifest/skill contract examples pass.
+- Post-review member detachment: independent one-test / 44-assertion harness passes after JSON restoration.
+  It mutates every returned string for resolved and inherited-gem members through forward and reverse detail readers.
+- Latest focused and booted seeds are 28971 and 41859; both runs have zero failures.
+  Prior hosted CI below/linked from the PR predates this detachment correction; new-head CI is required.
 
 The independent regressions cover `action_missing` precedence when a matching template also exists,
 and refusal to attribute controller action evidence to a same-name service hop.
 Repository tests cover typed collisions, reverse paths, JSON reload, method owners, inherited/concern actions,
-and full/incremental equivalence after controller edits.
+and same-writer full/incremental equivalence after controller edits.
 
 ## Full-suite result and native limitations
 

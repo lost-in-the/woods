@@ -65,8 +65,10 @@ Run independent read calls in parallel; keep dependent calls in order:
   the `Evidence:` weakest-hop grade (`reflected`, `verified`, `static`, `unknown`). Read source
   behind any `static` hop; only an exhaustive search with no path means no published path exists.
   When a `route_dispatch` hop (or `explain: true` traversal) carries `target_member`, read its
-  action `name`, `resolution`, and `owner`/`file`/`line` to jump directly to the defining
-  controller or concern without assuming dispatch executes callbacks or implies method units.
+  action `name` and `resolution`: for `resolved`, follow `file`/`line` only when present; for
+  `inherited_gem_action`, cite the recorded `owner` when available; for other resolution states
+  (`implicit_render`, `dynamic_action`, `missing_action`, `unresolved_controller`, `unresolved`),
+  do not invent a definition location, assume callback execution, or infer method units.
 - **Conceptual / ranked discovery (`codebase_retrieve`):** Verify `woods_status.retriever.mode`
   and `retriever.corpus` first (structural `ready` does not guarantee embeddings exist). Bound
   responses with `budget` (not `limit`), then verify key units with `lookup`.
