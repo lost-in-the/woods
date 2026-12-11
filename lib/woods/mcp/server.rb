@@ -10,6 +10,7 @@ require 'set'
 require 'uri'
 require_relative '../atomic_file'
 require_relative '../generation'
+require_relative '../git_command'
 require_relative '../index_file'
 require_relative '../tasks'
 require_relative '../watch/status'
@@ -2356,7 +2357,10 @@ module Woods
           dir = index_dir.to_s
           return nil unless File.directory?(dir)
 
-          output, _stderr, status = Open3.capture3('git', '-C', dir, 'status', '--porcelain')
+          output, _stderr, status = Open3.capture3(
+            Woods::GitCommand::CHILD_ENV,
+            *Woods::GitCommand.argv(dir, 'status', '--porcelain')
+          )
           status.success? ? output : nil
         rescue StandardError
           nil
@@ -2413,7 +2417,10 @@ module Woods
           dir = index_dir.to_s
           return nil unless File.directory?(dir)
 
-          output, _stderr, status = Open3.capture3('git', '-C', dir, 'rev-parse', 'HEAD')
+          output, _stderr, status = Open3.capture3(
+            Woods::GitCommand::CHILD_ENV,
+            *Woods::GitCommand.argv(dir, 'rev-parse', 'HEAD')
+          )
           status.success? ? output.strip : nil
         rescue Errno::ENOENT, Errno::EACCES
           # git not installed or not executable on this host — equivalent to

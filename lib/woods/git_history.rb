@@ -38,7 +38,9 @@ module Woods
     def repository_prefix
       return @repository_prefix if defined?(@repository_prefix)
 
-      prefix, _error, status = Open3.capture3(*GitCommand.argv(@root, 'rev-parse', '--show-prefix'))
+      prefix, _error, status = Open3.capture3(
+        GitCommand::CHILD_ENV, *GitCommand.argv(@root, 'rev-parse', '--show-prefix')
+      )
       raise ReadError, 'cannot resolve application path in repository' unless status.success?
 
       @repository_prefix = prefix.delete_suffix("\n").b
@@ -49,7 +51,7 @@ module Woods
                              '--since=365 days ago', '--root', '--raw', '-z', '--no-renames',
                              '--no-relative', '--no-ext-diff', '--encoding=UTF-8',
                              '--diff-merges=first-parent', "--format=#{FORMAT}")
-      Open3.popen3(*argv) do |stdin, stdout, stderr, wait|
+      Open3.popen3(GitCommand::CHILD_ENV, *argv) do |stdin, stdout, stderr, wait|
         stdin.close
         stdout.binmode
         # Drain stderr without retaining a potentially unbounded diagnostic.
