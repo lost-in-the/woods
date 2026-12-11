@@ -461,7 +461,7 @@ factors are refused before execution. This maintenance line retains its existing
 dangerous-function denylist; it does not adopt the v2 function allowlist. Quoted
 spellings of already denied function names are denied too.
 Sequence functions (`nextval`, `setval`) are denied.
-Attribute notation (`(expr).name`, `expr::type.name`) is refused.
+Best-effort attribute-notation checks (`(expr).name`, `expr::type.name`, and PostgreSQL row-function attribute forms) run across supported dialects; raw SQL column redaction remains best-effort (prefer `console_query` when you need enforced redaction).
 
 
 Entries are lowercased table names. A tool call is rejected at dispatch time when:
@@ -619,10 +619,11 @@ A pattern is skipped silently when its `key_column` or `value_column` is absent 
 `console_sql` and `console_query` return `"unsupported_in_embedded"`
 without ever touching ActiveRecord.
 
-**Bridge mode** (Option D) does **not** respect `console_embedded_read_tools`.
-Those tools are part of the bridge's standard surface as soon as the
-bridge process boots. Your only guards in bridge mode are the ones that
-always run:
+**Bridge mode** (Option D) does **not** respect `console_embedded_read_tools`,
+so `console_query` is exposed when the bridge boots. Raw `console_sql`, however,
+is disabled by default in **both** embedded and bridge modes unless explicitly
+opted in via `config.console_sql_enabled = true`, `WOODS_CONSOLE_SQL_ENABLED=true`,
+or `console_sql_enabled: true` in `console.yml`. Your guards in bridge mode are:
 
 1. `SqlValidator` rejects DML/DDL and most administrative keywords
    (`DO`, `SET`, `LISTEN`, `NOTIFY`, `CALL`, `LOAD`, `VACUUM`,
@@ -648,7 +649,7 @@ need the full 31-tool surface.
 By default the embedded executor (Options A–C) blocks the Tier 4 read tools:
 
 - Setting `config.console_embedded_read_tools = true` unlocks the structured `console_query` tool.
-- Raw `console_sql` is disabled by default across both embedded and bridge modes because text-based SQL column-redaction sandboxing is best-effort. To opt in to raw `console_sql` explicitly, also set `config.console_sql_enabled = true` (or `WOODS_CONSOLE_SQL_ENABLED=true`). Without explicit opt-in, `console_sql` is not registered in `tools/list` and returns an `error_type: "sql_disabled"` refusal.
+- Raw `console_sql` is disabled by default across both embedded and bridge modes because text-based SQL column-redaction sandboxing is best-effort. To opt in to raw `console_sql` explicitly, also set `config.console_sql_enabled = true` (or `WOODS_CONSOLE_SQL_ENABLED=true`). Without explicit opt-in, `console_sql` is not registered in `tools/list`, MCP clients calling it receive `-32602 Tool not found`, and direct executor calls return an `error_type: "sql_disabled"` refusal.
 
 ```ruby
 # config/initializers/woods.rb
@@ -804,7 +805,7 @@ The rake task redirects stdout to stderr before Rails boots specifically to prev
 
 The embedded executor (used in Options A–C) implements the 9 Tier 1 tools plus, when opted in, the two Tier 4 read tools `console_sql` and `console_query`.
 
-- For `console_sql` and `console_query`: pass `embedded_read_tools: true` when mounting `Woods::Console::RackMiddleware` (see [Unlocking `console_sql` / `console_query` in embedded mode](#unlocking-console_sql--console_query-in-embedded-mode)).
+- For `console_query`: pass `embedded_read_tools: true` when mounting `Woods::Console::RackMiddleware` (or set `config.console_embedded_read_tools = true`). For raw `console_sql` (best-effort redaction), additionally opt in with `config.console_sql_enabled = true` or `WOODS_CONSOLE_SQL_ENABLED=true` (see [Unlocking `console_query` and raw `console_sql` in embedded mode](#unlocking-console_query-and-raw-console_sql-in-embedded-mode)).
 - For everything else (`console_diagnose_model`, domain-aware Tier 2 tools, Tier 3 analytics): switch to the bridge architecture (Option D) — the embedded executor does not implement those tools.
 - `console_eval` is not registered in any mode. See [`console_eval` not registered](#console_eval-not-registered-165).
 

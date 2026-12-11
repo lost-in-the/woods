@@ -317,6 +317,31 @@ RSpec.describe 'Console Wave 2 security hardening (2.1.2)' do
       ENV.delete('WOODS_CONSOLE_SQL_ENABLED')
       Woods.configuration.console_sql_enabled = true
       expect(Woods::Console::Server.sql_enabled?).to be(true)
+
+      ['false', 0, :false, 'true'].each do |non_bool| # rubocop:disable Lint/BooleanSymbol
+        Woods.configuration.console_sql_enabled = non_bool
+        expect(Woods::Console::Server.sql_enabled?).to be(false), "expected false for #{non_bool.inspect}"
+        srv = Woods::Console::Server.build_embedded(
+          model_validator: validator, safe_context: safe_context,
+          read_tools_enabled: true, sql_enabled: non_bool
+        )
+        expect(srv.instance_variable_get(:@tools)).not_to have_key('console_sql')
+        bridge_srv = Woods::Console::Server.build(
+          config: { 'mode' => 'direct', 'command' => 'echo', 'console_sql_enabled' => non_bool }
+        )
+        expect(bridge_srv.instance_variable_get(:@tools)).not_to have_key('console_sql')
+        ex = described_class.new(
+          model_validator: validator, safe_context: safe_context,
+          read_tools_enabled: true, sql_enabled: non_bool
+        )
+        res = ex.send_request('tool' => 'sql', 'params' => { 'sql' => 'SELECT 1' })
+        expect(res['error_type']).to eq('sql_disabled')
+      end
+
+      factors = Woods::Console::SqlTableScanner.relation_factors(
+        'SELECT id FROM users WHERE a IS DISTINCT FROM b AND id > 1'
+      )
+      expect(factors.map(&:strip)).to eq(['users'])
     ensure
       Woods.configuration = prev_cfg
       prev_env.nil? ? ENV.delete('WOODS_CONSOLE_SQL_ENABLED') : ENV['WOODS_CONSOLE_SQL_ENABLED'] = prev_env

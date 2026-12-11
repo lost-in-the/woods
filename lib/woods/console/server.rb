@@ -108,7 +108,7 @@ module Woods
         def sql_enabled?
           config = Woods.configuration if Woods.respond_to?(:configuration)
           explicit = config&.console_sql_enabled
-          return explicit if [true, false].include?(explicit)
+          return explicit == true unless explicit.nil?
 
           ENV['WOODS_CONSOLE_SQL_ENABLED'] == 'true'
         end
@@ -167,7 +167,7 @@ module Woods
           safe_ctx = build_safe_context(redacted_columns, redacted_key_values)
           ctx = build_response_context(safe_ctx: safe_ctx, model_tables: {}, model_reflections: {})
           explicit_sql = config.key?('console_sql_enabled') ? config['console_sql_enabled'] : nil
-          raw_sql_enabled = [true, false].include?(explicit_sql) ? explicit_sql : sql_enabled?
+          raw_sql_enabled = explicit_sql.nil? ? sql_enabled? : explicit_sql == true
 
           build_server(conn_mgr, ctx, sql_enabled: raw_sql_enabled)
         end
@@ -202,7 +202,7 @@ module Woods
             legacy_options_present: unsafe_eval_confirmation || unsafe_eval_audit_log_path
           )
 
-          raw_sql_enabled = sql_enabled.nil? ? sql_enabled? : !sql_enabled.nil? && sql_enabled
+          raw_sql_enabled = sql_enabled.nil? ? sql_enabled? : sql_enabled == true
           safe_ctx = build_safe_context(redacted_columns, redacted_key_values)
           ctx = build_response_context(safe_ctx: safe_ctx, model_tables: model_tables,
                                        model_reflections: model_reflections)

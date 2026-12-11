@@ -53,7 +53,7 @@ Extracted data is written to `tmp/woods/` by default. This directory contains yo
 
 ### Console Server
 
-The Console MCP Server provides live database access through a five-layer defense-in-depth stack (feature gate, blocked tables, credential scanner, column redaction, and SqlValidator + rolled-back transactions). Tier 4 tools additionally require confirmation and are recorded in an audit log. Despite these safeguards, the Console Server should only be used in development/staging environments, never in production. See [docs/CONSOLE_MCP_SETUP.md — Safety Model](docs/CONSOLE_MCP_SETUP.md#safety-model) for the full breakdown.
+The Console MCP Server provides live database access through a five-layer defense-in-depth stack (feature gate, blocked tables, credential scanner, column redaction, and SqlValidator + rolled-back transactions). Raw `console_sql` is disabled by default and requires an explicit opt-in via `config.console_sql_enabled = true` or `WOODS_CONSOLE_SQL_ENABLED=true` (alongside `console_embedded_read_tools = true` in embedded mode); raw SQL column redaction and text-based SQL policy checks are best-effort and not a sealed sandbox (prefer structured `console_query`, or upgrade to Woods 2.2+ where Console was removed). Despite these safeguards, the Console Server should only be used in development/staging environments, never in production. See [docs/CONSOLE_MCP_SETUP.md — Safety Model](docs/CONSOLE_MCP_SETUP.md#safety-model) for the full breakdown.
 
 ### MCP Transport
 

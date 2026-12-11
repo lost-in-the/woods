@@ -407,7 +407,7 @@ Then re-run extraction.
 
 **Expected behavior.** The embedded console (Option 1) only supports 9 Tier 1 tools. Switch to the bridge (Option 2) for the full 31 tools.
 
-Alternatively, to unlock `console_sql` and `console_query` without switching to bridge mode, enable `embedded_read_tools: true` in the Rack middleware. See [CONSOLE_MCP_SETUP.md](CONSOLE_MCP_SETUP.md) for details.
+Alternatively, to unlock structured `console_query` without switching to bridge mode, enable `embedded_read_tools: true` in the Rack middleware (`config.console_embedded_read_tools = true`). Raw `console_sql` is disabled by default across all modes and additionally requires explicit `config.console_sql_enabled = true` (or `WOODS_CONSOLE_SQL_ENABLED=true`); its redaction is best-effort. See [CONSOLE_MCP_SETUP.md](CONSOLE_MCP_SETUP.md) for details.
 
 ### Woods MCP tools not available in a git worktree
 

@@ -429,7 +429,8 @@ Set these in `config/initializers/woods.rb` (created by `rails generate woods:in
 | `extract_navigation_edges` | `true` | Navigation edges (`link_to`, `redirect_to`, `form_action`) included in extraction |
 | `session_tracer_enabled` | `false` | Required for `session_trace` tool |
 | `console_redacted_columns` | `[]` | Columns hidden from Console Server results |
-| `console_embedded_read_tools` | `false` | Unlocks `console_sql` / `console_query` in embedded transports |
+| `console_embedded_read_tools` | `false` | Unlocks structured `console_query` in embedded transports (and allows raw `console_sql` when `console_sql_enabled` is also set) |
+| `console_sql_enabled` | `nil` (`false`) | Explicit opt-in (`true` or `WOODS_CONSOLE_SQL_ENABLED=true`) for raw `console_sql` (best-effort redaction) |
 
 Storage presets set vector store, metadata store, and embedding together:
 
