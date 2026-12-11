@@ -832,13 +832,19 @@ A pattern is skipped silently when its `key_column` or `value_column` is absent 
 
 `console_redacted_columns` and `console_redacted_key_values` run in a single pass, configure both for apps that store credentials in both dedicated columns (e.g. `crypted_password`) and EAV rows (e.g. `authorizations.value`).
 
-### Unlocking `console_sql` / `console_query`
+### Unlocking `console_query` and raw `console_sql`
 
 All three embedded transports (Options A, B, C) and the launcher wrapper
-(Option D) start the same embedded server, so they all read one setting:
-`console_embedded_read_tools`. Default `false`, `console_sql` and
-`console_query` return an `error_type: "unsupported"` refusal without ever
-touching ActiveRecord, and neither is registered in `tools/list`.
+(Option D) start the same embedded server:
+
+- `config.console_embedded_read_tools = true` (default `false`) registers the
+  structured `console_query` tool (10 tools total).
+- Raw `console_sql` is disabled by default even when
+  `console_embedded_read_tools = true`, because text-based SQL column-redaction
+  sandboxing is best-effort. To opt in to raw `console_sql` explicitly (11 tools
+  total), also set `config.console_sql_enabled = true` (or
+  `WOODS_CONSOLE_SQL_ENABLED=true`). Without both opt-ins, `console_sql` is not
+  registered in `tools/list` and returns an `error_type: "sql_disabled"` refusal.
 
 ```ruby
 # config/initializers/woods.rb
@@ -846,7 +852,8 @@ Woods.configure do |config|
   config.console_mcp_enabled           = true     # master switch
   config.console_mcp_http_enabled      = true     # false for stdio-only use
   config.console_mcp_token             = ENV.fetch('WOODS_CONSOLE_MCP_TOKEN')
-  config.console_embedded_read_tools   = true     # unlock console_sql / console_query
+  config.console_embedded_read_tools   = true     # unlock structured console_query
+  # config.console_sql_enabled         = true     # explicit opt-in for raw console_sql (best-effort redaction)
   config.console_redacted_columns      = Woods::DEFAULT_CONSOLE_REDACTED_COLUMNS
 end
 ```

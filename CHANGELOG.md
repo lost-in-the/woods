@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **Security:** The Console's `console_sql` policy refuses PostgreSQL function calls written in attribute notation. See GHSA-grgf-cm4c-6pm9.
+- **Security:** Raw `console_sql` is now disabled by default behind an explicit `config.console_sql_enabled = true` / `WOODS_CONSOLE_SQL_ENABLED=true` opt-in (in addition to `console_embedded_read_tools = true`), while `console_query` remains available under `console_embedded_read_tools = true`; raw SQL column redaction is documented as best-effort alongside expanded PostgreSQL attribute-notation, comment, and keyword-alias defenses. See GHSA-grgf-cm4c-6pm9.
 
 ## [2.1.1] - 2026-12-04
 

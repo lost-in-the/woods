@@ -47,6 +47,8 @@
     "console_redacted_key_values=",
     "console_sql_default_limit",
     "console_sql_default_limit=",
+    "console_sql_enabled",
+    "console_sql_enabled=",
     "console_unsafe_eval_audit_log_path",
     "console_unsafe_eval_audit_log_path=",
     "console_unsafe_eval_confirmation",
@@ -964,6 +966,18 @@
         "console_recent",
         "console_sample",
         "console_schema",
+        "console_status"
+      ],
+      "embedded_read_sql": [
+        "console_aggregate",
+        "console_association_count",
+        "console_count",
+        "console_find",
+        "console_pluck",
+        "console_query",
+        "console_recent",
+        "console_sample",
+        "console_schema",
         "console_sql",
         "console_status"
       ]
@@ -1023,9 +1037,9 @@
     "retrieve"
   ],
   "counts": {
-    "configuration_attributes": 121,
+    "configuration_attributes": 123,
     "console_mcp_default_tools": 9,
-    "console_mcp_read_tools": 11,
+    "console_mcp_read_tools": 10,
     "console_mcp_schemas": 31,
     "executables": 9,
     "extractor_registrations": 35,
@@ -1054,7 +1068,7 @@
     "docs/DOCKER_SETUP.md": [
       {
         "surface": "console_mcp_read_tools",
-        "count": 11
+        "count": 10
       }
     ],
     "docs/EMBEDDING_MODELS.md": [],
@@ -1080,7 +1094,7 @@
       },
       {
         "surface": "console_mcp_read_tools",
-        "count": 11
+        "count": 10
       }
     ],
     "docs/MCP_HTTP_TRANSPORT.md": [],
@@ -1099,7 +1113,7 @@
       },
       {
         "surface": "console_mcp_read_tools",
-        "count": 11
+        "count": 10
       }
     ],
     "docs/MCP_TOOL_COOKBOOK.md": [],

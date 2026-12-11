@@ -101,7 +101,8 @@ module Woods
       app.middleware.use(
         Woods::Console::RackMiddleware,
         path: path,
-        embedded_read_tools: Woods::RailtieSupport.console_read_tools_proc
+        embedded_read_tools: Woods::RailtieSupport.console_read_tools_proc,
+        sql_enabled: Woods::RailtieSupport.console_sql_enabled_proc
       )
     end
 

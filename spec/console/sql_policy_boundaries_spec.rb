@@ -17,7 +17,7 @@ RSpec.describe 'Console SQL policy boundaries' do
       model_validator: Woods::Console::ModelValidator.new(
         registry: { 'Preference' => %w[id name value], 'User' => %w[id name secret] },
         table_names: { 'Preference' => 'preferences', 'User' => 'users' }
-      ), safe_context: context, connection: connection, read_tools_enabled: true,
+      ), safe_context: context, connection: connection, read_tools_enabled: true, sql_enabled: true,
       table_gate: Woods::Console::TableGate.new(blocked_tables: ['blocked'], model_tables: {})
     )
   end

@@ -242,7 +242,7 @@ and TLS using the [Console setup guide](CONSOLE_MCP_SETUP.md#option-c-http-rack-
 |---|---|---|
 | **Where it runs** | Inside container via Docker stdio | `woods-console-mcp` execs `docker exec -i` |
 | **Config needed** | Rails master switch + `.mcp.json` | Rails master switch + `console.yml` + `.mcp.json` |
-| **Tools available** | 9 by default; 11 with read tools enabled | Same 9 or 11 |
+| **Tools available** | 9 by default; 10 with read tools enabled (+ `console_sql` with explicit `console_sql_enabled`) | Same 9, 10, or 11 |
 | **Setup complexity** | Minimal | Moderate |
 | **Best for** | Quick setup | Reusable launcher config |
 

@@ -522,20 +522,21 @@ The packaged default registers these nine tools:
 
 These tools use structured, read-only operations with validation, limits, blocked-table checks, credential scanning, and response redaction.
 
-### Optional embedded read tools (11 total)
+### Optional embedded read tools (10 total; 11 with raw SQL opt-in)
 
-There are 11 with read tools enabled.
+There are 10 with read tools enabled.
 
 Setting `console_embedded_read_tools` explicitly adds:
 
-- `console_sql`
 - `console_query`
+
+Raw `console_sql` is disabled by default because text-based SQL redaction is best-effort. To register `console_sql` as well (11 tools total), also set `config.console_sql_enabled = true` (or `WOODS_CONSOLE_SQL_ENABLED=true`) alongside `console_embedded_read_tools = true`.
 
 Both remain subject to Console security policy. SQL validation and rolled-back transactions reduce risk but do not make arbitrary production access a safe default.
 
 ### Inventory-only schemas
 
-The source tree contains 31 Console schemas grouped into tiers. The packaged executable registers only the nine default tools or the eleven embedded-read tools above. Tier 2 domain helpers, Tier 3 operational analytics, and `console_eval` do not execute in a supported packaged mode.
+The source tree contains 31 Console schemas grouped into tiers. The packaged executable registers only the nine default tools, ten with `console_embedded_read_tools`, or eleven when `console_sql_enabled` is also set. Tier 2 domain helpers, Tier 3 operational analytics, and `console_eval` do not execute in a supported packaged mode.
 
 This distinction is intentional: schema inventory supports design and compatibility work, while registration defines what an MCP client can actually call.
 

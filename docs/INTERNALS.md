@@ -355,7 +355,7 @@ The Index Server is safe to run anywhere, it has no database connection and make
 
 ### Console server (`woods-console-mcp`)
 
-**31 tool schemas across 4 tiers, but only 9 are registered by default (11 with read tools enabled). Runs embedded inside the Rails process, no separate bridge process.**
+**31 tool schemas across 4 tiers, but only 9 are registered by default (10 with read tools enabled; 11 when `console_sql_enabled` is also set). Runs embedded inside the Rails process, no separate bridge process.**
 
 Starts via rake task inside the Rails app (or `docker compose exec`):
 

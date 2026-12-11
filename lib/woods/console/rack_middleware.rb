@@ -135,11 +135,13 @@ module Woods
       end
 
       def initialize_options(app, path: '/mcp/console', embedded_read_tools: false, # rubocop:disable Metrics/ParameterLists
+                             sql_enabled: nil,
                              unsafe_eval_confirmation: nil, unsafe_eval_audit_log_path: nil,
                              stateless: true)
         @app = app
         @path = path
         @embedded_read_tools = embedded_read_tools
+        @sql_enabled = sql_enabled
         @unsafe_eval_confirmation = unsafe_eval_confirmation
         @unsafe_eval_audit_log_path = unsafe_eval_audit_log_path
         @stateless = stateless
@@ -259,6 +261,7 @@ module Woods
           redacted_columns: Array(config&.console_redacted_columns),
           redacted_key_values: Array(config&.console_redacted_key_values),
           read_tools_enabled: resolve_deferred(@embedded_read_tools),
+          sql_enabled: resolve_deferred(@sql_enabled),
           model_tables: introspection[:tables],
           model_reflections: introspection[:reflections],
           unsafe_eval_confirmation: @unsafe_eval_confirmation,

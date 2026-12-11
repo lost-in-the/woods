@@ -531,7 +531,8 @@ RSpec.describe 'Console MCP Server Safety Stack', :integration do
 
     it 'rejects an out-of-bounds console_sql limit at the executor with a validation error' do
       executor = Woods::Console::EmbeddedExecutor.new(
-        model_validator: validator, safe_context: safe_context, connection: connection, read_tools_enabled: true
+        model_validator: validator, safe_context: safe_context, connection: connection,
+        read_tools_enabled: true, sql_enabled: true
       )
 
       response = executor.send_request('tool' => 'sql', 'params' => { 'sql' => 'SELECT 1', 'limit' => 50_000 })

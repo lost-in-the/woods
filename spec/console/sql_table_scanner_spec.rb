@@ -461,6 +461,7 @@ RSpec.describe 'TableGate vs MySQL executable comments through the console_sql p
       safe_context: Woods::Console::SafeContext.new(connection: stub_connection),
       connection: stub_connection,
       read_tools_enabled: true,
+      sql_enabled: true,
       model_tables: {}
     )
     tools = server.instance_variable_get(:@tools)

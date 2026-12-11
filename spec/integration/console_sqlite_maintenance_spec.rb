@@ -25,7 +25,7 @@ RSpec.describe 'Console SQLite maintenance boundaries', :booted_app do
     @server = Woods::Console::Server.build_embedded(
       model_validator: Woods::Console::ModelValidator.new(registry: {}),
       safe_context: Woods::Console::SafeContext.new(connection: @connection),
-      connection: @connection, read_tools_enabled: true,
+      connection: @connection, read_tools_enabled: true, sql_enabled: true,
       redacted_columns: columns, redacted_key_values: eav
     )
   end

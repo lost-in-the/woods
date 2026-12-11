@@ -64,13 +64,14 @@ module Woods
       #   audit). When false, `console_eval` returns the hard `eval_disabled`
       #   refusal as before.
       def initialize(model_validator:, safe_context:, connection: nil, read_tools_enabled: false, # rubocop:disable Metrics/ParameterLists
-                     table_gate: nil, eval_guard: nil, confirmation: nil, audit_logger: nil,
+                     sql_enabled: false, table_gate: nil, eval_guard: nil, confirmation: nil, audit_logger: nil,
                      unsafe_eval_enabled: false, error_log_scanner: nil)
         @response_budget = ResponseBudget.new
         @model_validator = model_validator
         @safe_context = safe_context
         @connection = connection
         @read_tools_enabled = read_tools_enabled
+        @sql_enabled = sql_enabled
         @table_gate = table_gate
         @eval_guard = eval_guard
         @confirmation = confirmation
@@ -210,13 +211,31 @@ module Woods
       # @param tool [String] Tool name
       # @return [Hash, nil]
       def refusal_for(tool)
-        if tool == 'eval'
-          return nil if @unsafe_eval_enabled
+        return eval_refusal if tool == 'eval'
+        return sql_refusal if tool == 'sql'
+        return if TIER1_TOOLS.include?(tool) || (@read_tools_enabled && tool == 'query')
 
-          { 'ok' => false, 'error' => eval_disabled_message, 'error_type' => 'eval_disabled' }
-        elsif !(TIER1_TOOLS.include?(tool) || (@read_tools_enabled && EMBEDDED_READ_TOOLS.include?(tool)))
-          { 'ok' => false, 'error' => unsupported_message(tool), 'error_type' => 'unsupported' }
-        end
+        { 'ok' => false, 'error' => unsupported_message(tool), 'error_type' => 'unsupported' }
+      end
+
+      def eval_refusal
+        return if @unsafe_eval_enabled
+
+        { 'ok' => false, 'error' => eval_disabled_message, 'error_type' => 'eval_disabled' }
+      end
+
+      def sql_refusal
+        return if @read_tools_enabled && @sql_enabled
+
+        { 'ok' => false, 'error' => sql_disabled_message, 'error_type' => 'sql_disabled' }
+      end
+
+      def sql_disabled_message
+        'console_sql is disabled by default because raw SQL redaction is best-effort. ' \
+          'Use console_query for structured queries, or opt in explicitly with ' \
+          'config.console_sql_enabled = true (or WOODS_CONSOLE_SQL_ENABLED=true) ' \
+          'together with config.console_embedded_read_tools = true. ' \
+          'See docs/CONSOLE_MCP_SETUP.md.'
       end
 
       # Self-describing error for tools the embedded executor cannot run.
@@ -1819,9 +1838,14 @@ module Woods
           return Set.new
         end
 
-        @pg_catalog_row_functions = conn.select_values(PG_ROW_FUNCTIONS_SQL).to_set { |n| n.to_s.downcase }
+        values = if conn.respond_to?(:transaction)
+                   conn.transaction(requires_new: true) { conn.select_values(PG_ROW_FUNCTIONS_SQL) }
+                 else
+                   conn.select_values(PG_ROW_FUNCTIONS_SQL)
+                 end
+        @pg_catalog_row_functions = values.to_set { |n| n.to_s.downcase }
       rescue StandardError
-        Set.new
+        @pg_catalog_row_functions = Set.new
       end
 
       def postgres_function_call_depths(tokens)
@@ -2046,9 +2070,12 @@ module Woods
           query_levels.delete(depth + 1)
         end
         query_levels[depth] = true if keyword == 'SELECT'
-        # `IS [NOT] DISTINCT FROM` is a comparison operator, not a FROM clause.
-        return clauses[depth] if keyword == 'FROM' && tokens && index.positive? &&
-                                 tokens[index - 1][:text].casecmp?('DISTINCT')
+        # `IS [NOT] DISTINCT FROM`, `AS <keyword>`, and `<qual>.<keyword>` are not clause boundaries.
+        prev_keyword = tokens && index.positive? ? tokens[index - 1][:text].upcase : nil
+        return clauses[depth] if %w[. AS].include?(prev_keyword)
+        return clauses[depth] if keyword == 'FROM' && prev_keyword == 'DISTINCT'
+        return clauses[depth] if %w[JOIN STRAIGHT_JOIN ON].include?(keyword) &&
+                                 !%w[FROM JOIN STRAIGHT_JOIN ON].include?(clauses[depth])
 
         boundaries = %w[SELECT FROM JOIN STRAIGHT_JOIN ON WHERE HAVING ORDER GROUP LIMIT OFFSET]
         clauses[depth] = keyword if query_levels[depth] && boundaries.include?(keyword)
