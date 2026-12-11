@@ -33,15 +33,16 @@ RSpec.describe Woods::Console::Server do
   end
 
   describe 'tool registration' do
-    it 'registers every inventoried tool except console_eval' do
+    it 'registers every inventoried tool except console_eval and default-off console_sql' do
       server = described_class.build(config: config)
       tools = server.instance_variable_get(:@tools)
 
       expected_count = described_class::TIER1_TOOLS.size +
                        described_class::TIER2_TOOLS.size +
                        described_class::TIER3_TOOLS.size +
-                       described_class::TIER4_TOOLS.size - 1
+                       described_class::TIER4_TOOLS.size - 2
       expect(tools.size).to eq(expected_count)
+      expect(tools).not_to have_key('console_sql')
     end
 
     it 'registers all Tier 1 tool names' do
@@ -71,12 +72,17 @@ RSpec.describe Woods::Console::Server do
       end
     end
 
-    it 'registers the Tier 4 read tools and never console_eval' do
+    it 'registers console_query by default, console_sql only with explicit opt-in, and never console_eval' do
       server = described_class.build(config: config)
       tools = server.instance_variable_get(:@tools)
 
-      expect(tools).to include('console_sql', 'console_query')
+      expect(tools).to include('console_query')
+      expect(tools).not_to have_key('console_sql')
       expect(tools).not_to have_key('console_eval')
+
+      opted_in = described_class.build(config: config.merge('console_sql_enabled' => true))
+      expect(opted_in.instance_variable_get(:@tools)).to include('console_sql', 'console_query')
+      expect(opted_in.instance_variable_get(:@tools)).not_to have_key('console_eval')
     end
   end
 

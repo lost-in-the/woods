@@ -643,16 +643,20 @@ Options A–C and leave `console_embedded_read_tools = false`. Bridge mode
 is appropriate when the host runs in a trusted admin context and you
 need the full 31-tool surface.
 
-### Unlocking `console_sql` / `console_query` in embedded mode
+### Unlocking `console_query` and raw `console_sql` in embedded mode
 
-By default the embedded executor (Options A–C) blocks the Tier 4 read tools `console_sql` and `console_query` — they return an `"unsupported_in_embedded"` error pointing at this section. To enable them, set `console_embedded_read_tools = true` in `Woods.configure`:
+By default the embedded executor (Options A–C) blocks the Tier 4 read tools:
+
+- Setting `config.console_embedded_read_tools = true` unlocks the structured `console_query` tool.
+- Raw `console_sql` is disabled by default across both embedded and bridge modes because text-based SQL column-redaction sandboxing is best-effort. To opt in to raw `console_sql` explicitly, also set `config.console_sql_enabled = true` (or `WOODS_CONSOLE_SQL_ENABLED=true`). Without explicit opt-in, `console_sql` is not registered in `tools/list` and returns an `error_type: "sql_disabled"` refusal.
 
 ```ruby
 # config/initializers/woods.rb
 Woods.configure do |config|
   config.console_mcp_enabled           = true     # mount the Rack middleware via Railtie
   config.console_mcp_path              = '/mcp/console'
-  config.console_embedded_read_tools   = true     # unlock console_sql / console_query
+  config.console_embedded_read_tools   = true     # unlock structured console_query
+  # config.console_sql_enabled         = true     # explicit opt-in for raw console_sql (best-effort redaction)
   config.console_redacted_columns      = %w[password_digest encrypted_password api_key token]
 end
 ```

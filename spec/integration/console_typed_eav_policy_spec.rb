@@ -62,7 +62,7 @@ RSpec.describe 'Console typed EAV policy', :booted_app do
       connection: @connection, safe_context: Woods::Console::SafeContext.new(connection: @connection),
       model_validator: Woods::Console::ModelValidator.new(
         registry: models.to_h { |model| [model.name, model.column_names] }, table_names: tables
-      ), model_tables: tables, read_tools_enabled: true,
+      ), model_tables: tables, read_tools_enabled: true, sql_enabled: true,
       redacted_key_values: patterns
     )
   end
@@ -83,7 +83,7 @@ RSpec.describe 'Console typed EAV policy', :booted_app do
       model_validator: Woods::Console::ModelValidator.new(
         registry: { 'TypedPreference' => TypedPreference.column_names }
       ),
-      safe_context: context, connection: @connection, read_tools_enabled: true
+      safe_context: context, connection: @connection, read_tools_enabled: true, sql_enabled: true
     )
     executor.send_request(tool: tool, params: { model: 'TypedPreference', **params })
   end

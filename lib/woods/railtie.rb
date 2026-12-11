@@ -78,6 +78,7 @@ module Woods
         Woods::Console::RackMiddleware,
         path: config.console_mcp_path,
         embedded_read_tools: config.console_embedded_read_tools,
+        sql_enabled: config.console_sql_enabled,
         origin_policy: origin_policy
       )
     end

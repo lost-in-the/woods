@@ -148,6 +148,7 @@ class ConsoleTransactionProbe
       config.console_mcp_http_enabled = true if config.respond_to?(:console_mcp_http_enabled=)
       config.console_mcp_token = TOKEN
       config.console_embedded_read_tools = true
+      config.console_sql_enabled = true
     end
     ConsoleTransactionProbeApp.config.root = directory
     ENV['DATABASE_URL'] = ENV.fetch('WOODS_CONSOLE_TRANSACTION_DB_URL') do
@@ -171,7 +172,7 @@ class ConsoleTransactionProbe
       model_validator: Woods::Console::ModelValidator.new(
         registry: { 'ConsoleTransactionRecord' => ConsoleTransactionRecord.column_names },
         table_names: { 'ConsoleTransactionRecord' => ConsoleTransactionRecord.table_name }
-      ), safe_context: @context, read_tools_enabled: true,
+      ), safe_context: @context, read_tools_enabled: true, sql_enabled: true,
       model_tables: { 'ConsoleTransactionRecord' => ConsoleTransactionRecord.table_name }
     )
   end

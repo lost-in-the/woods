@@ -84,11 +84,12 @@ module Woods
         initialize_options(app, **options, **keywords)
       end
 
-      def initialize_options(app, path: '/mcp/console', embedded_read_tools: false, origin_policy: nil, # rubocop:disable Metrics/ParameterLists -- preserves legacy eval options alongside the shared HTTP policy
-                             unsafe_eval_confirmation: nil, unsafe_eval_audit_log_path: nil)
+      def initialize_options(app, path: '/mcp/console', embedded_read_tools: false, sql_enabled: nil, # rubocop:disable Metrics/ParameterLists -- preserves legacy eval options alongside the shared HTTP policy
+                             origin_policy: nil, unsafe_eval_confirmation: nil, unsafe_eval_audit_log_path: nil)
         @app = app
         @path = path
         @embedded_read_tools = embedded_read_tools
+        @sql_enabled = sql_enabled
         @unsafe_eval_confirmation = unsafe_eval_confirmation
         @unsafe_eval_audit_log_path = unsafe_eval_audit_log_path
         @mutex = Mutex.new
@@ -203,6 +204,7 @@ module Woods
           redacted_columns: Array(config&.console_redacted_columns),
           redacted_key_values: Array(config&.console_redacted_key_values),
           read_tools_enabled: @embedded_read_tools,
+          sql_enabled: @sql_enabled,
           model_tables: introspection[:tables],
           model_reflections: introspection[:reflections],
           unsafe_eval_confirmation: @unsafe_eval_confirmation,

@@ -77,7 +77,7 @@ module Woods
       #   audit). When false, `console_eval` returns the hard `eval_disabled`
       #   refusal as before.
       def initialize(model_validator:, safe_context:, connection: nil, read_tools_enabled: false, # rubocop:disable Metrics/ParameterLists
-                     table_gate: nil, eval_guard: nil, confirmation: nil, audit_logger: nil,
+                     sql_enabled: false, table_gate: nil, eval_guard: nil, confirmation: nil, audit_logger: nil,
                      unsafe_eval_enabled: false, redaction_context: nil, error_log_scanner: nil)
         @response_budget = ResponseBudget.new
         @diagnostics = DiagnosticSanitizer.new(scanner: error_log_scanner)
@@ -86,6 +86,7 @@ module Woods
         @redaction_context = redaction_context || safe_context
         @connection = connection
         @read_tools_enabled = read_tools_enabled
+        @sql_enabled = sql_enabled
         @table_gate = table_gate
         @eval_guard = eval_guard
         @confirmation = confirmation
@@ -215,13 +216,31 @@ module Woods
       # @param tool [String] Tool name
       # @return [Hash, nil]
       def refusal_for(tool)
-        if tool == 'eval'
-          return nil if @unsafe_eval_enabled
+        return eval_refusal if tool == 'eval'
+        return sql_refusal if tool == 'sql'
+        return if TIER1_TOOLS.include?(tool) || (@read_tools_enabled && tool == 'query')
 
-          { 'ok' => false, 'error' => eval_disabled_message, 'error_type' => 'eval_disabled' }
-        elsif !(TIER1_TOOLS.include?(tool) || (@read_tools_enabled && EMBEDDED_READ_TOOLS.include?(tool)))
-          { 'ok' => false, 'error' => unsupported_message(tool), 'error_type' => 'unsupported' }
-        end
+        { 'ok' => false, 'error' => unsupported_message(tool), 'error_type' => 'unsupported' }
+      end
+
+      def eval_refusal
+        return if @unsafe_eval_enabled
+
+        { 'ok' => false, 'error' => eval_disabled_message, 'error_type' => 'eval_disabled' }
+      end
+
+      def sql_refusal
+        return if @read_tools_enabled && @sql_enabled
+
+        { 'ok' => false, 'error' => sql_disabled_message, 'error_type' => 'sql_disabled' }
+      end
+
+      def sql_disabled_message
+        'console_sql is disabled by default because raw SQL redaction is best-effort. ' \
+          'Use console_query for structured queries, or opt in explicitly with ' \
+          'config.console_sql_enabled = true (or WOODS_CONSOLE_SQL_ENABLED=true) ' \
+          'together with config.console_embedded_read_tools = true. ' \
+          'See docs/CONSOLE_MCP_SETUP.md.'
       end
 
       # Self-describing error for tools the embedded executor cannot run.

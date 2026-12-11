@@ -1067,13 +1067,14 @@ RSpec.describe Woods::Console::EmbeddedExecutor do
     # ── Read tools (sql/query) gated by read_tools_enabled ──────────
 
     context 'read tools disabled (default)' do
-      it 'points sql at embedded_read_tools and the docs' do
+      it 'refuses sql as sql_disabled and points at console_sql_enabled and the docs' do
         response = executor.send_request({ 'tool' => 'sql', 'params' => { 'sql' => 'SELECT 1' } })
 
         expect(response['ok']).to be false
-        expect(response['error_type']).to eq('unsupported')
-        expect(response['error']).to include("'sql'")
-        expect(response['error']).to include('embedded_read_tools: true')
+        expect(response['error_type']).to eq('sql_disabled')
+        expect(response['error']).to include('console_sql')
+        expect(response['error']).to include('console_sql_enabled')
+        expect(response['error']).to include('WOODS_CONSOLE_SQL_ENABLED')
         expect(response['error']).to include('docs/CONSOLE_MCP_SETUP.md')
       end
 
@@ -1094,8 +1095,19 @@ RSpec.describe Woods::Console::EmbeddedExecutor do
       subject(:executor_with_read) do
         described_class.new(
           model_validator: validator, safe_context: safe_context,
+          connection: connection, read_tools_enabled: true, sql_enabled: true
+        )
+      end
+
+      it 'refuses sql when read_tools_enabled is true but sql_enabled is false (default)' do
+        query_only = described_class.new(
+          model_validator: validator, safe_context: safe_context,
           connection: connection, read_tools_enabled: true
         )
+
+        response = query_only.send_request({ 'tool' => 'sql', 'params' => { 'sql' => 'SELECT 1' } })
+        expect(response['ok']).to be false
+        expect(response['error_type']).to eq('sql_disabled')
       end
 
       context 'sql tool' do

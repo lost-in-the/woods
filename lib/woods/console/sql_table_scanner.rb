@@ -199,7 +199,10 @@ module Woods
       # @return [Array<String>]
       def self.relation_factors(sql)
         sql.to_enum(:scan, /\b(?:FROM|(?:STRAIGHT_)?JOIN)(?=[\s("`])\s*/i).flat_map do
-          suffix = sql[Regexp.last_match.end(0)..]
+          match = Regexp.last_match
+          next [] if match[0].match?(/\AFROM\b/i) && sql[0...match.begin(0)].match?(/\bDISTINCT\s+\z/i)
+
+          suffix = sql[match.end(0)..]
           split_top_level_commas(relation_clause(suffix))
         end
       end

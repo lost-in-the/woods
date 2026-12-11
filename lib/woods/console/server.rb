@@ -99,6 +99,20 @@ module Woods
           ENV['WOODS_CONSOLE_UNSAFE_EVAL'] == 'true'
         end
 
+        # Raw `console_sql` is disabled by default because text-based SQL
+        # validation cannot guarantee airtight column-redaction sandboxing across
+        # all database grammars. Explicit config wins over the environment in
+        # both directions.
+        #
+        # @return [Boolean]
+        def sql_enabled?
+          config = Woods.configuration if Woods.respond_to?(:configuration)
+          explicit = config&.console_sql_enabled
+          return explicit if [true, false].include?(explicit)
+
+          ENV['WOODS_CONSOLE_SQL_ENABLED'] == 'true'
+        end
+
         # Fail closed: no supported packaged Console mode registers `console_eval`,
         # so a host that still opts in, or still passes eval collaborators,
         # refuses to boot instead of starting without the tool it asked for.
@@ -152,8 +166,10 @@ module Woods
           )
           safe_ctx = build_safe_context(redacted_columns, redacted_key_values)
           ctx = build_response_context(safe_ctx: safe_ctx, model_tables: {}, model_reflections: {})
+          explicit_sql = config.key?('console_sql_enabled') ? config['console_sql_enabled'] : nil
+          raw_sql_enabled = [true, false].include?(explicit_sql) ? explicit_sql : sql_enabled?
 
-          build_server(conn_mgr, ctx)
+          build_server(conn_mgr, ctx, sql_enabled: raw_sql_enabled)
         end
 
         # Build a configured MCP::Server using embedded ActiveRecord execution.
@@ -177,7 +193,7 @@ module Woods
         #   legacy eval option is present
         def build_embedded(model_validator:, safe_context:, redacted_columns: [], # rubocop:disable Metrics/ParameterLists
                            redacted_key_values: [], connection: nil,
-                           read_tools_enabled: false, model_tables: {},
+                           read_tools_enabled: false, sql_enabled: nil, model_tables: {},
                            model_reflections: {},
                            unsafe_eval_confirmation: nil,
                            unsafe_eval_audit_log_path: nil)
@@ -186,6 +202,7 @@ module Woods
             legacy_options_present: unsafe_eval_confirmation || unsafe_eval_audit_log_path
           )
 
+          raw_sql_enabled = sql_enabled.nil? ? sql_enabled? : !sql_enabled.nil? && sql_enabled
           safe_ctx = build_safe_context(redacted_columns, redacted_key_values)
           ctx = build_response_context(safe_ctx: safe_ctx, model_tables: model_tables,
                                        model_reflections: model_reflections)
@@ -197,13 +214,13 @@ module Woods
           table_gate = ctx&.table_gate
           diagnostic_scanner = build_diagnostic_scanner
           executor = EmbeddedExecutor.new(
-            model_validator: model_validator, safe_context: safe_context,
-            redaction_context: safe_ctx,
-            connection: connection, read_tools_enabled: read_tools_enabled,
+            model_validator: model_validator, safe_context: safe_context, redaction_context: safe_ctx,
+            connection: connection, read_tools_enabled: read_tools_enabled, sql_enabled: raw_sql_enabled,
             table_gate: table_gate, error_log_scanner: diagnostic_scanner
           )
 
-          build_server(executor, ctx, diagnostic_scanner: diagnostic_scanner)
+          build_server(executor, ctx, diagnostic_scanner: diagnostic_scanner,
+                                      sql_enabled: read_tools_enabled && raw_sql_enabled)
         end
 
         # Register all tool specs for a given tier on the server.
@@ -214,8 +231,14 @@ module Woods
         # @param tier [Integer] Tier number (1-4)
         # @param renderer [ConsoleResponseRenderer, nil] Optional response renderer
         # @return [void]
-        def register_tier_tools(server, conn_mgr, ctx, tier:, renderer: nil, diagnostic_scanner: nil) # rubocop:disable Metrics/ParameterLists
-          TOOL_SPECS.select { |spec| spec.tier == tier && !UNREGISTERED_TOOLS.include?(spec.name) }.each do |spec|
+        def register_tier_tools(server, conn_mgr, ctx, tier:, renderer: nil, # rubocop:disable Metrics/ParameterLists
+                                diagnostic_scanner: nil, sql_enabled: true)
+          specs = TOOL_SPECS.select do |spec|
+            spec.tier == tier &&
+              !UNREGISTERED_TOOLS.include?(spec.name) &&
+              (sql_enabled || spec.name != 'console_sql')
+          end
+          specs.each do |spec|
             register(spec, server, conn_mgr, ctx, renderer: renderer, diagnostic_scanner: diagnostic_scanner)
           end
         end
@@ -259,9 +282,11 @@ module Woods
         # @param conn_mgr [ConnectionManager, EmbeddedExecutor] Request executor
         # @param ctx [ResponseContext, nil] Optional context for column redaction
         # @return [void]
-        def register_tier4_tools(server, conn_mgr, ctx = nil, renderer: nil, diagnostic_scanner: nil)
+        def register_tier4_tools(server, conn_mgr, ctx = nil, renderer: nil, # rubocop:disable Metrics/ParameterLists
+                                 diagnostic_scanner: nil, sql_enabled: true)
           register_tier_tools(server, conn_mgr, ctx, tier: 4, renderer: renderer,
-                                                     diagnostic_scanner: diagnostic_scanner)
+                                                     diagnostic_scanner: diagnostic_scanner,
+                                                     sql_enabled: sql_enabled)
         end
 
         private
@@ -415,7 +440,7 @@ module Woods
         # @param conn_mgr [ConnectionManager, EmbeddedExecutor] Any object with send_request(Hash) -> Hash
         # @param ctx [ResponseContext, nil] Optional context bundling response-safety layers
         # @return [MCP::Server]
-        def build_server(conn_mgr, ctx, diagnostic_scanner: build_diagnostic_scanner)
+        def build_server(conn_mgr, ctx, diagnostic_scanner: build_diagnostic_scanner, sql_enabled: sql_enabled?)
           server = ::MCP::Server.new(
             name: 'woods-console',
             version: defined?(Woods::VERSION) ? Woods::VERSION : '0.1.0'
@@ -426,7 +451,8 @@ module Woods
           register_tier1_tools(server, conn_mgr, ctx, renderer: renderer, diagnostic_scanner: diagnostic_scanner)
           register_tier2_tools(server, conn_mgr, ctx, renderer: renderer, diagnostic_scanner: diagnostic_scanner)
           register_tier3_tools(server, conn_mgr, ctx, renderer: renderer, diagnostic_scanner: diagnostic_scanner)
-          register_tier4_tools(server, conn_mgr, ctx, renderer: renderer, diagnostic_scanner: diagnostic_scanner)
+          register_tier4_tools(server, conn_mgr, ctx, renderer: renderer, diagnostic_scanner: diagnostic_scanner,
+                                                      sql_enabled: sql_enabled)
           server
         end
 

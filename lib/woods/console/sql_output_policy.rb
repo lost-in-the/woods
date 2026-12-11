@@ -267,9 +267,14 @@ module Woods
           return Set.new
         end
 
-        @pg_catalog_row_functions = conn.select_values(PG_ROW_FUNCTIONS_SQL).to_set { |n| n.to_s.downcase }
+        values = if conn.respond_to?(:transaction)
+                   conn.transaction(requires_new: true) { conn.select_values(PG_ROW_FUNCTIONS_SQL) }
+                 else
+                   conn.select_values(PG_ROW_FUNCTIONS_SQL)
+                 end
+        @pg_catalog_row_functions = values.to_set { |n| n.to_s.downcase }
       rescue StandardError
-        Set.new
+        @pg_catalog_row_functions = Set.new
       end
 
       def postgres_function_call_depths(tokens)
@@ -504,9 +509,12 @@ module Woods
           query_levels.delete(depth + 1)
         end
         query_levels[depth] = true if keyword == 'SELECT'
-        # `IS [NOT] DISTINCT FROM` is a comparison operator, not a FROM clause.
-        return clauses[depth] if keyword == 'FROM' && tokens && index.positive? &&
-                                 tokens[index - 1][:text].casecmp?('DISTINCT')
+        # `IS [NOT] DISTINCT FROM`, `AS <keyword>`, and `<qual>.<keyword>` are not clause boundaries.
+        prev_keyword = tokens && index.positive? ? tokens[index - 1][:text].upcase : nil
+        return clauses[depth] if %w[. AS].include?(prev_keyword)
+        return clauses[depth] if keyword == 'FROM' && prev_keyword == 'DISTINCT'
+        return clauses[depth] if %w[JOIN STRAIGHT_JOIN ON].include?(keyword) &&
+                                 !%w[FROM JOIN STRAIGHT_JOIN ON].include?(clauses[depth])
 
         boundaries = %w[SELECT FROM JOIN STRAIGHT_JOIN ON WHERE HAVING ORDER GROUP LIMIT OFFSET]
         clauses[depth] = keyword if query_levels[depth] && boundaries.include?(keyword)

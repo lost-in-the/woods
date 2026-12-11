@@ -58,7 +58,7 @@ RSpec.describe Woods::Console::EmbeddedExecutor, 'unsupported SQL identifier ref
     safe_context = Woods::Console::SafeContext.new(connection: connection)
     validator = Woods::Console::ModelValidator.new(registry: {})
     executor = described_class.new(model_validator: validator, safe_context: safe_context,
-                                   connection: connection, read_tools_enabled: true)
+                                   connection: connection, read_tools_enabled: true, sql_enabled: true)
     expect(connection).not_to receive(:select_all)
 
     response = executor.send_request('tool' => 'sql', 'params' => { 'sql' => 'SELECT U&"label" FROM reports' })

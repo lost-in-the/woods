@@ -92,6 +92,7 @@ server = Woods::Console::Server.build_embedded(
   redacted_columns: redacted_columns,
   redacted_key_values: redacted_key_values,
   read_tools_enabled: read_tools_enabled,
+  sql_enabled: Woods::Console::Server.sql_enabled?,
   model_tables: model_tables,
   model_reflections: model_reflections
 )

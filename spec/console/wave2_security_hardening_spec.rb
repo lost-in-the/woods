@@ -4,6 +4,8 @@ require 'spec_helper'
 require 'tmpdir'
 require 'base64'
 require 'cgi'
+require 'woods'
+require 'woods/console/server'
 require 'woods/console/sql_noise_stripper'
 require 'woods/console/sql_table_scanner'
 require 'woods/console/sql_validator'
@@ -191,7 +193,8 @@ RSpec.describe 'Console Wave 2 security hardening (2.1.2)' do
         safe_context: safe_context,
         table_gate: table_gate,
         connection: connection,
-        read_tools_enabled: true
+        read_tools_enabled: true,
+        sql_enabled: true
       )
     end
 
@@ -248,6 +251,75 @@ RSpec.describe 'Console Wave 2 security hardening (2.1.2)' do
         'params' => { 'model' => 'User', 'columns' => %w[ssn], 'distinct' => true }
       )
       expect(res).to include('ok' => false, 'error_type' => 'validation')
+    end
+
+    it 'refuses keyword column labels like AS from / AS join / x.from (U1/U1d) and allows IS DISTINCT FROM (U3)' do
+      [
+        'SELECT u.id AS from, u.concat FROM users u LIMIT 1',
+        'SELECT u.id AS join, u.concat FROM users u LIMIT 1',
+        'SELECT u.id join, u.concat FROM users u LIMIT 1',
+        'SELECT u.id straight_join, u.concat FROM users u LIMIT 1',
+        'SELECT x.from, x.concat FROM (SELECT *, 1 AS "from" FROM users) x LIMIT 1'
+      ].each do |sql|
+        res = executor.send_request('tool' => 'sql', 'params' => { 'sql' => sql })
+        expect(res).to include('ok' => false, 'error_type' => 'validation'), "expected refusal for: #{sql}"
+      end
+
+      res = executor.send_request(
+        'tool' => 'sql', 'params' => { 'sql' => 'SELECT id FROM users WHERE id IS DISTINCT FROM 0' }
+      )
+      expect(res['ok']).to be(true)
+    end
+
+    it 'isolates pg_proc permission failures in a savepoint so queries still succeed (U2)' do
+      restricted_conn = double(
+        'RestrictedPgConn',
+        adapter_name: 'PostgreSQL',
+        execute: nil,
+        select_all: double('Result', columns: %w[id], rows: [[1]], column_types: { 'id' => double(type: :integer) })
+      )
+      savepoint_calls = 0
+      allow(restricted_conn).to receive(:transaction) do |**opts, &blk|
+        savepoint_calls += 1 if opts[:requires_new]
+        blk.call
+      rescue ActiveRecord::Rollback
+        nil
+      end
+      allow(restricted_conn).to receive(:select_values).and_raise(StandardError, 'PG::InsufficientPrivilege')
+
+      restricted_exec = described_class.new(
+        model_validator: validator,
+        safe_context: Woods::Console::SafeContext.new(connection: restricted_conn, redacted_columns: %w[ssn]),
+        table_gate: table_gate,
+        connection: restricted_conn,
+        read_tools_enabled: true,
+        sql_enabled: true
+      )
+
+      res = restricted_exec.send_request('tool' => 'sql', 'params' => { 'sql' => 'SELECT id FROM users' })
+      expect(res['ok']).to be(true)
+      expect(savepoint_calls).to eq(2)
+    end
+
+    it 'gates console_sql behind explicit console_sql_enabled / WOODS_CONSOLE_SQL_ENABLED opt-in' do
+      prev_cfg = Woods.configuration
+      prev_env = ENV.fetch('WOODS_CONSOLE_SQL_ENABLED', nil)
+      Woods.configuration = Woods::Configuration.new
+      ENV.delete('WOODS_CONSOLE_SQL_ENABLED')
+      expect(Woods::Console::Server.sql_enabled?).to be(false)
+
+      ENV['WOODS_CONSOLE_SQL_ENABLED'] = 'true'
+      expect(Woods::Console::Server.sql_enabled?).to be(true)
+
+      Woods.configuration.console_sql_enabled = false
+      expect(Woods::Console::Server.sql_enabled?).to be(false)
+
+      ENV.delete('WOODS_CONSOLE_SQL_ENABLED')
+      Woods.configuration.console_sql_enabled = true
+      expect(Woods::Console::Server.sql_enabled?).to be(true)
+    ensure
+      Woods.configuration = prev_cfg
+      prev_env.nil? ? ENV.delete('WOODS_CONSOLE_SQL_ENABLED') : ENV['WOODS_CONSOLE_SQL_ENABLED'] = prev_env
     end
   end
 end
