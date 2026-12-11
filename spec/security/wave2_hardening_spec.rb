@@ -220,4 +220,22 @@ RSpec.describe 'Wave 2 security hardening (network, MCP, hooks, diagrams)' do
       expect(neighbourhood.send(:sanitize_edge_label, "has_many|\nclick M")).to eq('has_many click M')
     end
   end
+
+  describe 'Round 2 regression guards' do
+    it 'preserves English "bearer token" error prose while redacting real Bearer secrets' do
+      msg = 'ConfigurationError: bearer token must be at least 32 characters (got 5)'
+      expect(Woods::DiagnosticRedaction.redact(msg)).to eq(msg)
+      expect(Woods::DiagnosticRedaction.redact('Authorization: Bearer tok-secret-999'))
+        .to eq('Authorization: Bearer [REDACTED]')
+    end
+
+    it 'sanitizes ASCII-8BIT paths and Unicode bidi characters in ServedIdentity under C locale' do
+      identity = Woods::MCP::ServedIdentity.allocate
+      binary_path = "/tmp/caf\xC3\xA9\u202e\nEVIL".b
+      cleaned = identity.send(:sanitize_line, binary_path)
+      expect(cleaned).not_to include("\n")
+      expect(cleaned).not_to include("\u202e")
+      expect(cleaned).to include('café')
+    end
+  end
 end
