@@ -137,17 +137,14 @@ module Woods
       # missed beats.
       HEARTBEAT_INTERVAL = Status::STALE_AFTER / 3.0
 
-      # How long shutdown waits for the heartbeat thread to notice
-      # @stop_reason and exit on its own before falling back to Thread#kill.
+      # How long shutdown waits for the heartbeat thread to finish an in-flight
+      # tick and exit before falling back to Thread#kill.
       #
       # This is not the correctness backstop — #process's own `ensure`
       # re-merges a batch the heartbeat had drained regardless of whether it
-      # exits cooperatively or gets killed, so a short window is enough. Most
-      # of the time the heartbeat is parked in its own `sleep(heartbeat_tick)`
-      # (up to HEARTBEAT_INTERVAL, minutes, when idle_timeout is unset) and
-      # will not wake up to see @stop_reason inside any bounded wait — this
-      # only pays off when it happens to already be near the end of a cycle,
-      # which most daemon cycles are (a single-file cycle is milliseconds).
+      # exits cooperatively or gets killed, so a short window is enough.
+      # {#stop_heartbeat} signals the heartbeat's condition variable so an idle
+      # heartbeat wakes and exits immediately instead of waiting out the cap.
       HEARTBEAT_SHUTDOWN_TIMEOUT = 2
 
       # Native registration or a polling baseline must finish before catch-up.
@@ -436,6 +433,10 @@ module Woods
       def stop_heartbeat(heartbeat)
         return unless heartbeat
 
+        @heartbeat_mutex.synchronize do
+          @heartbeat_stopped = true
+          @heartbeat_wake.broadcast
+        end
         heartbeat.join(HEARTBEAT_SHUTDOWN_TIMEOUT) || heartbeat.kill
       end
 
@@ -480,7 +481,7 @@ module Woods
       # batch, so a declared-root edit lands on its own and not only when an
       # `app/` edit happens to share its debounce window (F15, N-ra-1).
       def declared_root_change?(relative_paths)
-        rules = InputRules.for_index(@output_dir)
+        rules = InputRules.for_index(@output_dir, root: @root)
         return false if rules.extra_roots.empty?
 
         relative_paths.any? { |path| rules.declared_root_ruby?(path) }
@@ -551,6 +552,9 @@ module Woods
         @stop_reason = nil
         @stop_requested = false
         @drain_mutex = Mutex.new
+        @heartbeat_mutex = Mutex.new
+        @heartbeat_wake = ConditionVariable.new
+        @heartbeat_stopped = false
         @retry_thread = nil
         @watcher_ready = Queue.new
       end
@@ -888,10 +892,11 @@ module Woods
       #
       # @return [Thread]
       def start_heartbeat
+        @heartbeat_mutex.synchronize { @heartbeat_stopped = false }
         Thread.new do
           loop do
-            sleep(heartbeat_tick)
-            break if @stop_reason
+            wait_heartbeat_tick
+            break if @stop_reason || @heartbeat_stopped
 
             if idle_expired?
               @logger.info("[Woods] watch: idle for #{@idle_timeout}s — exiting")
@@ -973,6 +978,12 @@ module Woods
         return unless thread
 
         thread.join(HEARTBEAT_SHUTDOWN_TIMEOUT) || thread.kill.join
+      end
+
+      def wait_heartbeat_tick
+        @heartbeat_mutex.synchronize do
+          @heartbeat_wake.wait(@heartbeat_mutex, heartbeat_tick) unless @stop_reason || @heartbeat_stopped
+        end
       end
 
       def heartbeat_tick
@@ -1311,7 +1322,7 @@ module Woods
       end
 
       def actionable_paths(change_set)
-        rules = InputRules.for_index(@output_dir)
+        rules = InputRules.for_index(@output_dir, root: @root)
         change_set.absolute_paths.select do |path|
           relative = change_set.relativize(path)
           @policy.classify(relative) != :ignore || rules.declared_root_ruby?(relative)

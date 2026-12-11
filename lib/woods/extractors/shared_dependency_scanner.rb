@@ -197,7 +197,7 @@ module Woods
       # a dependency on that controller. RouteHelperResolver accepts only names
       # present in the live controller/action route map, excluding unknown helpers.
       # Requires the including class to also include RouteHelperResolver
-      # and call build_route_helper_map in its initializer.
+      # (which builds the route helper map lazily on first lookup).
       ROUTE_HELPER_PATTERN = /\b(\w+)_(path|url)\b/
 
       # {ROUTE_HELPER_PATTERN}, except a keyword label (`base_url: host`):

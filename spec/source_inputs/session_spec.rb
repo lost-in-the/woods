@@ -452,4 +452,48 @@ RSpec.describe Woods::SourceInputs::Session do
     expect(manifest.data['complete']).to be(false)
     expect(verify(manifest)['reasons']).to include('insecure_identity_key')
   end
+
+  it 'captures autoloaded roots outside app/ and lib/ automatically and keeps declared identities synced' do
+    path = 'packs/billing/app/controllers/invoices_controller.rb'
+    write(path, 'class Billing::InvoicesController; end')
+    pack_controllers = File.join(@root, 'packs/billing/app/controllers')
+    autoloaders = double('autoloaders', main: double('main', dirs: [pack_controllers]), once: double('once', dirs: []))
+    stub_const('Rails', double('Rails', root: Pathname.new(@root), autoloaders: autoloaders))
+
+    baseline = session('full', verified: false)
+    baseline.consume_unit(:controllers, path)
+    manifest = finish(baseline)
+    expect(manifest.data['extra_roots']).to eq(['packs/billing/app/controllers'])
+    expect(manifest.expanded.fetch('declared').fetch(path))
+      .to eq(manifest.expanded.fetch('unit:controllers').fetch(path))
+    persist(manifest)
+
+    write(path, 'class Billing::InvoicesController; def index; end; end')
+    incremental = session('incremental', verified: false)
+    incremental.consume_unit(:controllers, path)
+    updated = finish(incremental, 2)
+    expect(updated.data['extra_roots']).to eq(['packs/billing/app/controllers'])
+    expect(updated.expanded.fetch('declared').fetch(path))
+      .to eq(updated.expanded.fetch('unit:controllers').fetch(path))
+    expect(updated.data['errors']).to be_empty
+  end
+
+  it 'keeps a parent --source-root handoff verified when Rails autoloaders register child pack roots' do
+    path = 'packs/billing/app/controllers/invoices_controller.rb'
+    write(path, 'class Billing::InvoicesController; end')
+    pack_controllers = File.join(@root, 'packs/billing/app/controllers')
+    autoloaders = double('autoloaders', main: double('main', dirs: [pack_controllers]), once: double('once', dirs: []))
+    stub_const('Rails', double('Rails', root: Pathname.new(@root), autoloaders: autoloaders))
+
+    scopes = Woods::SourceInputs::Scopes.new(extra_roots: ['packs'])
+    capture = Woods::SourceInputs::Scanner.new(root: @root, output_dir: @output, key: @key, scopes: scopes).call
+    allow(Woods::SourceInputs::Handoff).to receive_messages(read: capture, extra_roots: ['packs'])
+
+    run = described_class.new(root: @root, output_dir: @output, baseline_path: @baseline, operation: 'full')
+    run.consume_unit(:controllers, path)
+    manifest = finish(run)
+
+    expect(manifest.data['extra_roots']).to eq(['packs'])
+    expect(verify(manifest)['state']).to eq('current')
+  end
 end

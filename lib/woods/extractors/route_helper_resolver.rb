@@ -6,15 +6,13 @@ module Woods
     #
     # Builds an inverse lookup from `Rails.application.routes.named_routes`,
     # mapping route helper names (e.g., "new_post") to their controller and action.
-    # Include this module and call {#build_route_helper_map} in your initializer.
+    # The map is built lazily on the first {#resolve_route_helper} call so
+    # extractors constructed only for discovery/reconciliation never walk the
+    # route table unless they actually scan route helpers.
     #
     # @example
     #   class MyExtractor
     #     include RouteHelperResolver
-    #
-    #     def initialize
-    #       build_route_helper_map
-    #     end
     #
     #     def find_target(source)
     #       resolve_route_helper("posts_path")
@@ -78,9 +76,12 @@ module Woods
 
       # Resolve a _path/_url helper to its controller#action target.
       #
+      # Builds the route helper map on first use when not already populated.
+      #
       # @param helper_name [String] e.g., "new_post_path", "users_url"
       # @return [Hash, nil] { controller:, action:, path:, verb: } or nil if unresolvable
       def resolve_route_helper(helper_name)
+        build_route_helper_map unless @route_helper_map
         base = helper_name.sub(/_(path|url)\z/, '')
         # A real named route is authoritative even when its name resembles
         # a filesystem or asset helper. Unresolved names still produce no edge.

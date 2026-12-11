@@ -77,7 +77,6 @@ module Woods
         @directories = VIEW_DIRECTORIES.map { |d| Rails.root.join(d) }
                                        .select(&:directory?)
         @engines = self.class::ENGINES.map(&:new)
-        build_route_helper_map
       end
 
       # Extract all view templates across the registered engines.

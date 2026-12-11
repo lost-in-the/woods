@@ -39,7 +39,6 @@ module Woods
 
       def initialize
         @mailer_base = ActionMailer::Base if defined?(ActionMailer::Base)
-        build_route_helper_map
       end
 
       # Extract all mailers in the application

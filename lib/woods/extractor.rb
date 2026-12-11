@@ -30,6 +30,8 @@ require_relative 'git_commit_table'
 require_relative 'index_file'
 require_relative 'git_enrichment_summary'
 require_relative 'schema_readability'
+require_relative 'storage_identity'
+require_relative 'retrieval/lexical_tallies'
 require_relative 'temporal/snapshot_unit_facts'
 require_relative 'extractors/model_extractor'
 require_relative 'extractors/controller_extractor'
@@ -486,7 +488,8 @@ module Woods
     # `tasks/`, `woods.sqlite3` and `payloads/` itself, none of which belong
     # to a generation's payload.
     PAYLOAD_FILES = %w[
-      manifest.json source_inputs.json source_references.json dependency_graph.json graph_analysis.json SUMMARY.md
+      manifest.json source_inputs.json source_references.json dependency_graph.json
+      graph_analysis.json lexical_tallies.json SUMMARY.md
     ].freeze
 
     # Payload directories that are not per-type unit directories.
@@ -600,6 +603,9 @@ module Woods
       @concern_classification = nil
       @persisted_index_stats = nil
       @graph_sha = nil
+      @baseline_jobs_runtime_digest = nil
+      @jobs_runtime_digest = nil
+      @jobs_digest_stale = false
       @symlinked_root = nil
       @symlinked_dirs = nil
       # A full run rewrites every unit file of every family it extracts and
@@ -726,6 +732,7 @@ module Woods
       end
       Rails.logger.info '[Woods] Building git commit table...'
       profile_phase('commit table') { refresh_commit_table }
+      profile_phase('lexical tallies') { write_lexical_tallies_full }
       Rails.logger.info '[Woods] Writing manifest...'
       profile_phase('manifest and summary') do
         write_manifest
@@ -801,6 +808,8 @@ module Woods
       affected_ids |= render_retarget_ids(change_set, scope: scope)
       affected_ids |= reference_retarget_ids(scope)
       @flow_scope = profile_phase('flow radius') { flow_scope_for(change_set) }
+      @flow_previous_identities =
+        Woods.configuration.precompute_flows ? @dependency_graph.typed_identifiers.to_set : nil
       @flow_changed_units = flow_changed_units_for(change_set)
       @last_blast_radius_size = affected_ids.size
       Rails.logger.info "[Woods] #{change_set.size} changed files affect #{affected_ids.size} units"
@@ -870,6 +879,7 @@ module Woods
         end
       end
 
+      @jobs_digest_stale = true if affected_types.include?(:jobs) || @hybrid_discovery_keys.include?(:jobs)
       finalize_incremental_run(touched)
 
       touched.to_a
@@ -934,6 +944,7 @@ module Woods
       touched.merge(profile_phase('doc references') { enrich_doc_references_incremental(affected_types) })
       touched.merge(finalize_incremental_unit_json(affected_types).to_a)
       profile_phase('type index') { affected_types.each { |type_key| regenerate_type_index(type_key) } }
+      @jobs_digest_stale = true if known.include?(:jobs) || affected_types.include?(:jobs)
       finalize_incremental_run(touched, reason: "refresh:#{known.sort.join(',')}")
 
       { types: known, touched: touched.to_a, unknown: unknown }
@@ -1089,6 +1100,7 @@ module Woods
     # @return [Set<String>]
     def flow_scope_for(change_set)
       return Set.new unless Woods.configuration.precompute_flows
+      return Set.new if flow_inverse_present?
 
       @dependency_graph.affected_by(
         change_set.absolute_paths, max_depth: FlowPrecomputer::DEFAULT_MAX_DEPTH
@@ -1137,6 +1149,9 @@ module Woods
       baseline_manifest = ensure_supported_incremental_writer!
       @baseline_extraction_config = baseline_extraction_config(baseline_manifest)
       @baseline_schema_readability = baseline_manifest&.fetch(SchemaReadability::MANIFEST_KEY, nil)
+      @baseline_jobs_runtime_digest = baseline_manifest&.fetch(Extractors::JobRuntimeFacts::MANIFEST_KEY, nil)
+      @jobs_runtime_digest = nil
+      @jobs_digest_stale = false
       profile_phase('source capture') { begin_source_inputs(operation) }
       profile_phase('payload seed') { begin_payload!(strict: true) }
       graph_path = payload_dir.join('dependency_graph.json')
@@ -1167,6 +1182,7 @@ module Woods
       # nil = no scope was computed for this run, so every re-extracted
       # controller has its flows reassembled. {#refresh} leaves it that way.
       @flow_scope = nil
+      @flow_previous_identities = nil
       # The units the run's changed files define, read off the pre-change
       # graph; nil (a targeted {#refresh}) adds no controller from the flow
       # inverse. See {#flow_stepped_controllers}.
@@ -1246,6 +1262,7 @@ module Woods
       profile_phase('flows') { refresh_incremental_flows(touched) }
       skipped = SkippedFiles.with_flow_failures(tree_skipped, @flow_failures)
       SkippedFiles.write(payload_dir, skipped, durable: payload_writes_durable?) unless skipped == published_skipped
+      profile_phase('lexical tallies') { refresh_incremental_lexical_tallies(touched) }
       profile_phase('manifest and summary') do
         write_manifest(incremental: true)
         write_structural_summary
@@ -2629,18 +2646,24 @@ module Woods
       controllers_dir = payload_dir.join('controllers')
       reextracted = touched.select { |id| controllers_dir.join(collision_safe_filename(id)).exist? }
       removed = previous_flow_index_controllers & (touched.to_set - reextracted.to_set)
+      inverse_available = flow_inverse_present?
       verdicts_changed = changed_top_level_constants
-      stepped = flow_stepped_controllers | flow_verdict_controllers(verdicts_changed)
+      changed_units = flow_content_changed_units
+      stepped = stepped_flow_controllers(inverse_available, changed_units, verdicts_changed)
       # Controllers retained without comparing their annotation still reach
       # the refresh that owns it; changed constant verdicts force reassembly.
       retained = Array(@flow_retained_controllers).to_set
-      unchanged = ((stepped | flow_scope_controllers | retained) - reextracted - removed).select do |id|
+      scoped_unchanged = inverse_available ? stepped | retained : stepped | flow_scope_controllers | retained
+      unchanged = (scoped_unchanged - reextracted - removed).select do |id|
         controllers_dir.join(collision_safe_filename(id)).exist?
       end
       return if reextracted.empty? && unchanged.empty? && removed.empty? && verdicts_changed.empty?
 
       reassemble, carried = partition_flow_controllers(
-        (reextracted + unchanged.sort).filter_map { |id| unit_from_payload(:controllers, id) }, stepped
+        (reextracted + unchanged.sort).filter_map { |id| unit_from_payload(:controllers, id) },
+        stepped,
+        changed_units: changed_units,
+        use_inverse: inverse_available
       )
       # Every published flow the run neither reassembles nor removes is kept
       # as it was; under a bounded radius most of them were never re-extracted,
@@ -2689,13 +2712,101 @@ module Woods
     # @param stepped [Set<String>] controllers whose previous flow steps into
     #   a unit a changed file defines
     # @return [Array(Array<ExtractedUnit>, Array<ExtractedUnit>)]
-    def partition_flow_controllers(units, stepped = Set.new)
+    def stepped_flow_controllers(inverse_available, changed_units, verdicts_changed)
+      targets = inverse_available ? changed_units : @flow_changed_units
+      resolution_changed = verdicts_changed | flow_identity_delta_names
+      flow_stepped_controllers(targets) | flow_verdict_controllers(resolution_changed)
+    end
+
+    def partition_flow_controllers(units, stepped = Set.new, changed_units: Set.new, use_inverse: false)
       return [units, []] if @flow_scope.nil?
 
       previous = previous_flow_index_actions
       units.partition do |unit|
-        @flow_scope.include?(unit.identifier) || stepped.include?(unit.identifier) ||
-          flow_actions_of(unit) != previous[unit.identifier]
+        reassemble_controller_flow?(
+          unit, stepped: stepped, changed_units: changed_units, previous: previous, use_inverse: use_inverse
+        )
+      end
+    end
+
+    def reassemble_controller_flow?(unit, stepped:, changed_units:, previous:, use_inverse:)
+      return true if stepped.include?(unit.identifier) || flow_actions_of(unit) != previous[unit.identifier]
+      return @flow_scope.include?(unit.identifier) unless use_inverse
+
+      changed_units.include?(unit.identifier) ||
+        controller_source_holders(unit).intersect?(changed_units)
+    end
+
+    # Units whose flow-relevant content changed during this run: files in the
+    # change set, units rewritten by an extractor (excluding metadata-only
+    # post-passes such as dependents, git, references, or packages), and units
+    # removed from the dependency graph.
+    def flow_content_changed_units
+      changed = Array(@flow_changed_units).to_set
+      changed.merge(@incremental_written.keys) if @incremental_written
+      if @flow_previous_identities
+        removed = @flow_previous_identities - @dependency_graph.typed_identifiers.to_set
+        removed.each { |(_type, identifier)| changed << identifier }
+      end
+      changed
+    end
+
+    # Units whose source or filter/action definitions feed directly into this
+    # controller without appearing as separate steps in `flows/by_unit.json`.
+    def controller_source_holders(unit)
+      meta = unit.metadata || {}
+      holders = controller_structural_holders(meta)
+      holders.merge(action_source_holders(meta[:action_sources] || meta['action_sources']))
+      holders.delete(unit.identifier)
+      holders
+    end
+
+    def controller_structural_holders(meta)
+      %i[inlined_concerns included_concerns ancestors].each_with_object(Set.new) do |key, holders|
+        Array(meta[key] || meta[key.to_s]).each { |name| holders << name.to_s if name }
+      end
+    end
+
+    def action_source_holders(action_sources)
+      return Set.new unless action_sources.is_a?(Hash)
+
+      action_sources.each_value.with_object(Set.new) do |entry, holders|
+        next unless entry.is_a?(Hash)
+
+        record_action_holder(holders, entry)
+        record_action_holder(holders, entry[:super_source] || entry['super_source'])
+      end
+    end
+
+    def record_action_holder(holders, source)
+      return unless source.is_a?(Hash)
+
+      defined_in = source[:defined_in] || source['defined_in']
+      holders << defined_in.to_s if defined_in
+    end
+
+    def flow_inverse_present?
+      IndexFile.regular_file?(payload_dir, 'flows/by_unit.json')
+    rescue IndexFile::Refused
+      false
+    end
+
+    # Names (full identifiers and suffix variants) of units added, removed, or
+    # re-typed since the baseline graph, so flows calling them are reassembled
+    # when target resolution or suffix ambiguity changes.
+    def flow_identity_delta_names
+      return Set.new unless @flow_previous_identities
+
+      delta = @dependency_graph.typed_identifiers.to_set ^ @flow_previous_identities
+      return Set.new if delta.empty?
+
+      delta.each_with_object(Set.new) do |(_type, identifier), names|
+        parts = identifier.to_s.split('::')
+        parts.length.times do |idx|
+          variant = parts[idx..].join('::')
+          names << variant
+          names << "::#{variant}"
+        end
       end
     end
 
@@ -2727,11 +2838,11 @@ module Woods
     # @return [Set<String>]
     # @raise [Woods::ExtractionError] when the previous inverse or a flow
     #   document cannot be read
-    def flow_stepped_controllers
-      return Set.new if @flow_changed_units.nil? || @flow_changed_units.empty?
+    def flow_stepped_controllers(targets = @flow_changed_units)
+      return Set.new if targets.nil? || targets.empty?
 
       Extraction::FlowReach.new(payload_dir: payload_dir, index_entries: previous_flow_index_entries)
-                           .controllers_through(@flow_changed_units)
+                           .controllers_through(targets)
     end
 
     # The short names whose top-level constant verdict (#967) differs between
@@ -3643,6 +3754,7 @@ module Woods
       schema_digest = schema_sha
       extraction_config = incremental ? @baseline_extraction_config : Woods.configuration.extraction_fingerprint
       schema_readability = incremental ? @baseline_schema_readability : @schema_readability
+      jobs_runtime_digest = resolve_jobs_runtime_digest(counts: counts, incremental: incremental)
       enrichment = git_capture.enrichment_summary(graph: @dependency_graph, full: !incremental)
       filter_available = GitSourceFilter.new(root: Rails.root).available?
 
@@ -3652,7 +3764,8 @@ module Woods
         extracted_at: extracted_at, woods_version: woods_version, rails_version: rails_version,
         ruby_version: ruby_version, gemfile_lock_sha: lock_digest, schema_sha: schema_digest,
         extractor_timings: extractor_timings, woods_build: BuildIdentity.current.manifest_fields,
-        root: File.expand_path(Rails.root.to_s), schema_readability: schema_readability
+        root: File.expand_path(Rails.root.to_s), schema_readability: schema_readability,
+        jobs_runtime_digest: jobs_runtime_digest
       )
 
       AtomicFile.write(
@@ -3660,6 +3773,100 @@ module Woods
         json_serialize(manifest),
         durable: payload_writes_durable?
       )
+    end
+
+    # Precompute per-generation lexical tallies for fast cold MCP launch
+    # warm-up (WDS-118). Full runs tokenize directly from `@results`;
+    # incremental runs reuse unchanged entries from the previous generation's
+    # `lexical_tallies.json` and re-tokenize only touched or missing units.
+    def write_lexical_tallies_full
+      return unless payload_dir.directory?
+
+      units = {}
+      @results.each_value do |group|
+        group.each { |unit| units[StorageIdentity.key(unit.identifier, unit.type)] = unit }
+      end
+      payload = Retrieval::LexicalTallies.build_from_units(units)
+      Retrieval::LexicalTallies.write(
+        payload_dir.join(Retrieval::LexicalTallies::FILENAME),
+        payload,
+        durable: payload_writes_durable?
+      )
+    end
+
+    def refresh_incremental_lexical_tallies(touched)
+      return unless payload_dir.directory?
+
+      filename = Retrieval::LexicalTallies::FILENAME
+      path = payload_dir.join(filename)
+      return if touched.empty? && regular_lexical_file?(filename)
+
+      live_by_key = live_lexical_unit_locations
+      changed_units = changed_lexical_units(touched, live_by_key)
+      previous = read_previous_lexical_tallies(filename)
+      updated = Retrieval::LexicalTallies.update(
+        previous,
+        live_keys: live_by_key.keys.to_set,
+        changed_units: changed_units
+      ) { |key| read_lexical_unit_json(*live_by_key[key]) }
+      updated ||= Retrieval::LexicalTallies.build_from_units(all_lexical_units(live_by_key))
+      Retrieval::LexicalTallies.write(path, updated, durable: payload_writes_durable?)
+    end
+
+    def regular_lexical_file?(relative)
+      IndexFile.regular_file?(payload_dir, relative)
+    rescue IndexFile::Refused
+      false
+    end
+
+    def read_previous_lexical_tallies(filename)
+      IndexFile.read_if_present(payload_dir, filename)
+    rescue IndexFile::Refused, IOError, SystemCallError
+      nil
+    end
+
+    def live_lexical_unit_locations
+      @dependency_graph.typed_identifiers.each_with_object({}) do |(type, id), acc|
+        extractor_key = TYPE_TO_EXTRACTOR_KEY[type.to_sym]
+        next unless extractor_key
+
+        relative = File.join(extractor_key.to_s, collision_safe_filename(id))
+        next unless regular_lexical_file?(relative)
+
+        acc[StorageIdentity.key(id, type)] = [extractor_key, id]
+      end
+    end
+
+    def changed_lexical_units(touched, live_by_key)
+      ids = touched.to_set
+      ids.merge(@incremental_written.keys) if @incremental_written
+      ids.each_with_object({}) do |id, acc|
+        @dependency_graph.node_types(id).each do |type|
+          key = StorageIdentity.key(id, type)
+          location = live_by_key[key]
+          next unless location
+
+          data = read_lexical_unit_json(*location)
+          acc[key] = data if data
+        end
+      end
+    end
+
+    def all_lexical_units(live_by_key)
+      live_by_key.each_with_object({}) do |(key, location), acc|
+        data = read_lexical_unit_json(*location)
+        acc[key] = data if data
+      end
+    end
+
+    def read_lexical_unit_json(extractor_key, id)
+      relative = File.join(extractor_key.to_s, collision_safe_filename(id))
+      text = IndexFile.read_if_present(payload_dir, relative)
+      return nil unless text
+
+      Woods::IndexFile.parse_json(text, relative, expect: Hash)
+    rescue IndexFile::Refused, JSON::ParserError, IOError, SystemCallError
+      nil
     end
 
     # Unit and chunk counts derived from the per-type _index.json files on
@@ -4095,7 +4302,10 @@ module Woods
 
     # Runtime metadata can depend on Ruby outside a class's definition or its
     # recorded graph edges (for example, queue_as Settings::QUEUE). A Ruby edit
-    # therefore refreshes both complete hybrid inventories after Rails reload.
+    # therefore refreshes hybrid inventories after Rails reload, except `:jobs`
+    # when the in-memory runtime-facts digest matches the published generation's
+    # digest (WDS-9) — directly changed or blast-radius jobs still run through
+    # per-file / class-fallback extraction.
     # Non-Ruby batches retain the narrower pre-change graph selection.
     #
     # Component edges are resolved against the loaded constant tables, so they
@@ -4104,7 +4314,9 @@ module Woods
     def hybrid_discovery_keys(change_set, affected_ids, scope: render_scope(change_set))
       paths = change_set.absolute_paths
       keys = if paths.any? { |path| path.end_with?('.rb') }
-               HYBRID_DISCOVERY_EXTRACTORS.to_set.merge(scope.components? ? RUNTIME_RESOLVED_EXTRACTORS : [])
+               hybrid = HYBRID_DISCOVERY_EXTRACTORS.to_set
+               hybrid.delete(:jobs) if !jobs_affected?(change_set, affected_ids) && jobs_runtime_unchanged?
+               hybrid.merge(scope.components? ? RUNTIME_RESOLVED_EXTRACTORS : [])
              else
                affected_ids.flat_map { |id| @dependency_graph.node_types(id) }
                            .filter_map { |type| TYPE_TO_EXTRACTOR_KEY[type] }
@@ -4112,6 +4324,49 @@ module Woods
              end
       keys.add(:view_components) if paths.any? { |path| sidecar_template?(path) }
       keys
+    end
+
+    def jobs_affected?(change_set, affected_ids)
+      return true if affected_ids.any? { |id| @dependency_graph.node_types(id).include?(:job) }
+
+      dispatcher = PathDispatcher.new
+      change_set.relative_paths.any? do |relative|
+        dispatcher.file_rules_for(relative).any? { |rule| rule.extractor_key == :jobs }
+      end
+    end
+
+    # Whether the live runtime job facts match the published generation's
+    # digest (WDS-9). Fails closed (returns false -> runs `:jobs` wholesale)
+    # when the baseline predates the digest, eager loading was incomplete, or
+    # the overlay cannot be read.
+    def jobs_runtime_unchanged?
+      return false unless @baseline_jobs_runtime_digest.is_a?(String) && !@baseline_jobs_runtime_digest.empty?
+      return false if @eager_load_complete == false
+
+      @jobs_runtime_digest = compute_jobs_runtime_digest
+      !@jobs_runtime_digest.nil? && @jobs_runtime_digest == @baseline_jobs_runtime_digest
+    end
+
+    def resolve_jobs_runtime_digest(counts:, incremental:)
+      return nil unless counts.key?(:jobs)
+      return nil if source_consumer_failed?(:jobs)
+
+      if incremental && !@jobs_digest_stale
+        return @jobs_runtime_digest if @jobs_runtime_digest
+        return @baseline_jobs_runtime_digest if @baseline_jobs_runtime_digest
+      end
+
+      compute_jobs_runtime_digest(extractor: incremental ? nil : @extractors[:jobs])
+    end
+
+    def compute_jobs_runtime_digest(extractor: nil)
+      job_extractor = extractor || extractor_for(:jobs)
+      return nil unless job_extractor.respond_to?(:runtime_facts_digest)
+
+      job_extractor.runtime_facts_digest(extra_identifiers: @dependency_graph.units_of_type(:job))
+    rescue StandardError => e
+      Rails.logger.warn "[Woods] Could not compute jobs runtime digest: #{e.message}"
+      nil
     end
 
     # @param change_set [ChangeSet]
@@ -5625,6 +5880,10 @@ module Woods
       elsif runtime_model_mixin_file?(extractor, type, file_path)
         extractor.extract_model_mixin_file(file_path)
       elsif (method = FILE_BASED[type])
+        if CLASS_DISCOVERED_FALLBACK.key?(type) && !file_based_path_for?(extractor_key, file_path)
+          return re_extract_by_class(extractor, type, unit_id)
+        end
+
         units = Array(extract_file_based_unit(extractor, method, file_path, extractor_key)).compact
         return units unless CLASS_DISCOVERED_FALLBACK.key?(type)
         return units if units.any? { |unit| unit.identifier == unit_id }
@@ -5633,6 +5892,17 @@ module Woods
       elsif GRAPHQL_TYPES.include?(type)
         extractor.extract_graphql_file(file_path)
       end
+    end
+
+    # Whether +file_path+ sits inside a directory that +extractor_key+'s
+    # file-based pass in `extract_all` scans. Hybrid extractors (`:jobs`,
+    # `:serializers`) discover classes outside those directories (such as
+    # `packs/*/app/jobs/` or nested classes under `app/models/`) via
+    # `extract_*_class`, so incremental re-extraction takes the same class path
+    # instead of the source-only file path.
+    def file_based_path_for?(extractor_key, file_path)
+      relative = normalize_file_path(file_path.to_s)
+      PathDispatcher.new.file_rules_for(relative).any? { |rule| rule.extractor_key == extractor_key }
     end
 
     # Re-extract a unit the full path discovered by class, not by file.

@@ -166,15 +166,17 @@ RSpec.describe Woods::Extractor, 'incremental flow scope' do
 
   # The flow assembler can step into a unit the graph holds no edge to (a lib
   # class instantiated inside an action). The graph radius then misses the
-  # controller and its flow kept the old step lines (#945). The previous flow
-  # inverse names it.
+  # controller and its flow kept the old step lines (#945). When the previous
+  # flow inverse is present, it names the exact stepping controllers so
+  # graph-adjacent controllers that never step into the changed unit are
+  # carried forward instead of reassembled (WDS-238).
   context 'when a controller outside the radius has a flow that steps into the changed unit' do
     let(:by_unit) { { 'ModelLeaf' => { 'model' => ['FarController#index'] } } }
 
-    it 'reassembles it instead of carrying it forward' do
+    it 'reassembles only the stepping controller and carries non-stepping ones forward' do
       result = run
-      expect(result[:recomputed]).to eq(%w[FarController NearController])
-      expect(result[:rest][:carried_identifiers]).to eq([])
+      expect(result[:recomputed]).to eq(['FarController'])
+      expect(result[:rest][:carried_identifiers]).to eq(['NearController'])
     end
   end
 
@@ -182,8 +184,10 @@ RSpec.describe Woods::Extractor, 'incremental flow scope' do
     let(:untouched_controllers) { ['DetachedController'] }
     let(:by_unit) { { 'ModelLeaf' => { 'model' => ['DetachedController#index'] } } }
 
-    it 'reassembles it too' do
-      expect(run[:recomputed]).to eq(%w[DetachedController NearController])
+    it 'reassembles it without reassembling non-stepping controllers' do
+      result = run
+      expect(result[:recomputed]).to eq(['DetachedController'])
+      expect(result[:rest][:carried_identifiers].sort).to eq(%w[FarController NearController])
     end
   end
 
@@ -201,8 +205,75 @@ RSpec.describe Woods::Extractor, 'incremental flow scope' do
   context 'when the flow inverse names an unrelated unit only' do
     let(:by_unit) { { 'ServiceD' => { 'service' => ['FarController#index'] } } }
 
-    it 'still carries the controller forward' do
-      expect(run[:rest][:carried_identifiers]).to eq(['FarController'])
+    it 'carries controllers that do not step into the changed unit forward' do
+      result = run
+      expect(result[:recomputed]).to eq([])
+      expect(result[:rest][:carried_identifiers].sort).to eq(%w[FarController NearController])
+    end
+  end
+
+  context 'when the flow inverse is present under a structural blast radius' do
+    let(:blast_radius_depth) { :structural }
+    let(:by_unit) { { 'ServiceA' => { 'service' => ['NearController#index'] } } }
+
+    it 'skips reassembling a graph-adjacent controller that does not step into the changed unit' do
+      result = run
+      expect(result).to be_nil
+    end
+  end
+
+  context 'when a unit is added to the dependency graph during the run' do
+    let(:by_unit) { {} }
+    let(:flow_steps) do
+      {
+        'FarController' => [
+          {
+            'unit' => 'FarController#index',
+            'type' => 'controller',
+            'operations' => [{ 'type' => 'call', 'target' => '::NewHelper.run' }]
+          }
+        ]
+      }
+    end
+
+    before do
+      allow(extractor).to receive(:reconcile_changed_paths) do
+        write_payload_fixture
+        register_unit(extractor.dependency_graph, 'Billing::NewHelper', :service, nil)
+        Set.new(['ModelLeaf'])
+      end
+    end
+
+    it 'reassembles a controller whose previous flow calls the added unit by short name' do
+      result = run
+      expect(result[:recomputed]).to eq(['FarController'])
+      expect(result[:rest][:carried_identifiers]).to eq(['NearController'])
+    end
+  end
+
+  context 'when a structural or action-source holder of a controller changes' do
+    let(:by_unit) { {} }
+
+    def write_controller_payload(controllers, identifier)
+      metadata = { 'actions' => ['index'] }
+      if identifier == 'NearController'
+        metadata['action_sources'] = {
+          'index' => { 'defined_in' => 'ModelLeaf', 'file_path' => 'app/models/modelleaf.rb', 'line' => 2 }
+        }
+      end
+      payload_json = JSON.generate(
+        'type' => 'controller',
+        'identifier' => identifier,
+        'file_path' => "app/controllers/#{identifier.downcase}.rb",
+        'metadata' => metadata
+      )
+      File.write(controllers.join(extractor.send(:collision_safe_filename, identifier)), payload_json)
+    end
+
+    it 'reassembles the controller even when by_unit.json does not list the holder' do
+      result = run
+      expect(result[:recomputed]).to eq(['NearController'])
+      expect(result[:rest][:carried_identifiers]).to eq(['FarController'])
     end
   end
 

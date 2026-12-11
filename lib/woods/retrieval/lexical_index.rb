@@ -78,12 +78,17 @@ module Woods
       #   in +units+ is kept as it is, so a corpus read generation after
       #   generation rebuilds only the documents of changed units. Nothing is
       #   reused when it was tokenized under another {.configuration_key}.
+      # @param precomputed [LexicalTallies::Table, nil] precomputed per-unit
+      #   field tallies for this generation (WDS-118); verified per unit by
+      #   {.field_digest} and bypassed on any mismatch
       def initialize(metadata_store: nil, units: nil, token_cache: nil, documents: nil, statistics: nil,
-                     candidate_postings: nil, reusable: nil)
+                     candidate_postings: nil, reusable: nil, precomputed: nil)
         @stems = {}
         @configuration_key = self.class.configuration_key unless documents
         @reusable = reusable.documents_by_key if reusable && reusable.configuration_key == @configuration_key
+        @precomputed = precomputed
         @documents = (documents || build_documents(metadata_store, units, token_cache)).freeze
+        @precomputed = nil
         @documents_by_key = @documents.to_h { |doc| [doc.key, doc] }.freeze
         @units = @documents_by_key.transform_values(&:unit).freeze
         @totals, @frequencies = statistics || tally(@documents)
@@ -124,6 +129,63 @@ module Woods
           digest << field << "\0" << text.encoding.name << "\0" << text.bytesize.to_s << "\0" << text
         end
         digest.digest
+      end
+
+      # Extract the four indexed fields from a JSON unit Hash.
+      #
+      # @param unit [Hash]
+      # @return [Hash{String => Object}]
+      def self.field_values(unit)
+        metadata = unit['metadata'].is_a?(Hash) ? unit['metadata'] : {}
+        runtime = RUNTIME_FIELDS.filter_map { |key| metadata[key] || unit[key] }
+        { 'identifier' => unit['identifier'], 'file_path' => unit['file_path'],
+          'source_code' => unit['source_code'], 'runtime' => values_text(runtime) }
+      end
+
+      def self.values_text(value)
+        case value
+        when Hash
+          keys = value.size > 1 ? value.keys.sort_by(&:to_s) : value.keys
+          keys.map { |key| values_text(value[key]) }.join(' ')
+        when Array then value.map { |child| values_text(child) }.join(' ')
+        when String, Symbol, Numeric then value.to_s
+        else ''
+        end
+      end
+
+      # Tokenize a single field value into stemmed terms, sharing +stems+ across
+      # a build so each distinct word is singularized once.
+      #
+      # @param value [Object]
+      # @param stems [Hash{String => String}]
+      # @return [Array<String>]
+      def self.tokenize_value(value, stems)
+        text = value.to_s
+        word_run, upper, lower_upper, upper_upper_lower = text.ascii_only? ? ASCII_PATTERNS : UNICODE_PATTERNS
+        terms = []
+        text.scan(word_run) do |run|
+          if run.match?(upper)
+            terms.concat(run.gsub(lower_upper, '\1 \2').gsub(upper_upper_lower, '\1 \2').downcase.scan(word_run))
+          else
+            terms << run.downcase
+          end
+        end
+        terms.reject! { |term| STOP_WORDS.include?(term) }
+        terms.map! { |term| stem_term(term, stems) }
+      end
+
+      def self.stem_term(term, stems)
+        return stems.fetch(term) { singular_term(term) } if stems.frozen?
+
+        stems[term] ||= singular_term(term)
+      end
+
+      def self.singular_term(term)
+        -(if term.length > 3 && term.match?(/\A\p{L}+\z/u)
+            ActiveSupport::Inflector.singularize(term)
+          else
+            term
+          end)
       end
 
       # A view over the eligible subset of this index's documents, answering
@@ -259,12 +321,16 @@ module Woods
         values = field_values(unit)
         digest = self.class.field_digest(values)
         fields, terms, lengths = if cache_build
-                                   cache_build.fetch(digest) { tokenized(values) }.drop(1)
+                                   cache_build.fetch(digest) { resolve_tokens(key, digest, values) }.drop(1)
                                  else
-                                   tokenized(values)
+                                   resolve_tokens(key, digest, values)
                                  end
         Document.new(key: key.frozen? ? key : key.dup.freeze, unit: unit,
                      fields: fields, terms: terms, lengths: lengths, digest: digest.freeze).freeze
+      end
+
+      def resolve_tokens(key, digest, values)
+        @precomputed&.fetch(key, digest) || tokenized(values)
       end
 
       # @return [Array(Hash, Array, Hash)] per-field token counts, distinct
@@ -314,52 +380,15 @@ module Woods
       # lower-case form need not be letters and digits only ("İ" becomes
       # "i" and a combining dot, which ends a term).
       def tokenize(value)
-        text = value.to_s
-        word_run, upper, lower_upper, upper_upper_lower = text.ascii_only? ? ASCII_PATTERNS : UNICODE_PATTERNS
-        terms = []
-        text.scan(word_run) do |run|
-          if run.match?(upper)
-            terms.concat(run.gsub(lower_upper, '\1 \2').gsub(upper_upper_lower, '\1 \2').downcase.scan(word_run))
-          else
-            terms << run.downcase
-          end
-        end
-        terms.reject! { |term| STOP_WORDS.include?(term) }
-        terms.map! { |term| stem(term) }
+        self.class.tokenize_value(value, @stems)
       end
 
-      # Interned, so a term reused from an earlier build and the same term
-      # tokenized now are one String. The table fills while the corpus is
-      # tokenized and is frozen with the index; a query's terms are stemmed
-      # without being kept, so no query grows it.
       def stem(term)
-        return @stems.fetch(term) { singular(term) } if @stems.frozen?
-
-        @stems[term] ||= singular(term)
-      end
-
-      def singular(term)
-        -(if term.length > 3 && term.match?(/\A\p{L}+\z/u)
-            ActiveSupport::Inflector.singularize(term)
-          else
-            term
-          end)
+        self.class.stem_term(term, @stems)
       end
 
       def field_values(unit)
-        metadata = unit['metadata'].is_a?(Hash) ? unit['metadata'] : {}
-        runtime = RUNTIME_FIELDS.filter_map { |key| metadata[key] || unit[key] }
-        { 'identifier' => unit['identifier'], 'file_path' => unit['file_path'],
-          'source_code' => unit['source_code'], 'runtime' => values_text(runtime) }
-      end
-
-      def values_text(value)
-        case value
-        when Hash then value.values.map { |child| values_text(child) }.join(' ')
-        when Array then value.map { |child| values_text(child) }.join(' ')
-        when String, Symbol, Numeric then value.to_s
-        else ''
-        end
+        self.class.field_values(unit)
       end
 
       def eligible?(unit, allowed, excluded)

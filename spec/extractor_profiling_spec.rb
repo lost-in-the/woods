@@ -154,7 +154,7 @@ RSpec.describe Woods::Extractor, 'phase profiling' do
          'container annotation', 'source size',
          'source references', 'graph rebuild', 'doc references', 'dependents', 'git enrichment', 'graph analysis',
          'path normalization', 'reference projection',
-         'write results', 'orphan sweep', 'flows', 'graph write', 'skipped files', 'commit table',
+         'write results', 'orphan sweep', 'flows', 'graph write', 'skipped files', 'commit table', 'lexical tallies',
          'manifest and summary', 'source accounting', 'source verification', 'payload sync', 'publish',
          'payload prune', 'snapshot', 'summary']
       )
@@ -182,7 +182,8 @@ RSpec.describe Woods::Extractor, 'phase profiling' do
          'flow radius',
          're-extraction', 'reconciliation', 'source references', 'doc references', 'git enrichment',
          'unit finalization', 'type index',
-         'graph write', 'skipped files', 'commit table', 'graph analysis', 'flows', 'manifest and summary',
+         'graph write', 'skipped files', 'commit table', 'graph analysis', 'flows', 'lexical tallies',
+         'manifest and summary',
          'source verification', 'payload sync', 'publish', 'payload prune']
       )
     end

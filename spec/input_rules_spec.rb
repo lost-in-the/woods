@@ -61,6 +61,48 @@ RSpec.describe Woods::InputRules do
     end
   end
 
+  it 'discovers autoloaded roots outside app/ and lib/ from Rails autoloaders and config paths (WDS-239)' do
+    Dir.mktmpdir('woods-autoload-roots') do |root|
+      %w[
+        app/models
+        lib
+        packs/billing/app/controllers
+        packs/billing/app/models
+        packs/billing/app/models/concerns
+        vendor/bundle/gems/foo/lib
+      ].each { |dir| FileUtils.mkdir_p(File.join(root, dir)) }
+
+      main_loader = double('main', dirs: [
+                             File.join(root, 'app/models'),
+                             File.join(root, 'packs/billing/app/controllers'),
+                             File.join(root, 'packs/billing/app/models'),
+                             File.join(root, 'packs/billing/app/models/concerns'),
+                             File.join(root, 'vendor/bundle/gems/foo/lib'),
+                             File.join(root, 'packs/nonexistent'),
+                             '/outside/app/models'
+                           ])
+      once_loader = double('once', dirs: [File.join(root, 'lib')])
+      autoloaders = double('autoloaders', main: main_loader, once: once_loader)
+      stub_const('Rails', double('Rails', root: Pathname.new(root), autoloaders: autoloaders))
+
+      expect(described_class.autoloaded_roots(root: root)).to eq(
+        %w[packs/billing/app/controllers packs/billing/app/models]
+      )
+
+      rules_for_app = described_class.for_index(File.join(root, 'tmp/woods'), root: root)
+      expect(rules_for_app.action('packs/billing/app/controllers/invoices_controller.rb')).to eq(:incremental)
+      expect(rules_for_app.action('packs/billing/app/models/concerns/auditable.rb')).to eq(:incremental)
+      expect(rules_for_app.action('packs/billing/app/controllers/invoices_controller.rb',
+                                  operation: 'delete')).to eq(:full)
+      expect(rules_for_app.action('packs/billing/README.md')).to eq(:ignore)
+    end
+  end
+
+  it 'collapses child autoloaded roots into an explicit parent root' do
+    expect(described_class.collapse_roots(%w[packs packs/billing/app/models packs/billing/app/controllers domain]))
+      .to eq(%w[domain packs])
+  end
+
   it 'lets the portable predicate honour declared roots handed over in WOODS_DECLARED_ROOTS' do
     declared = described_class.new(extra_roots: %w[domain packs/billing])
     paths = %w[domain/billing/ledger.rb domain/README.md packs/billing/app/models/invoice.rb domains/other.rb

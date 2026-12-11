@@ -41,6 +41,56 @@ RSpec.describe 'incremental runtime inputs' do
       expect(extractor.send(:hybrid_discovery_keys, changes, [])).to eq(Set[:jobs, :serializers])
     end
 
+    it 'skips wholesale :jobs when the live jobs runtime digest matches the baseline (WDS-9)' do
+      FileUtils.mkdir_p(@root.join('app/models'))
+      File.write(@root.join('app/models/user.rb'), "class User\n  def greeting = 'hi'\nend\n")
+      changes = Woods::ChangeSet.new(paths: ['app/models/user.rb'], root: @root)
+      job_extractor = instance_double(Woods::Extractors::JobExtractor, runtime_facts_digest: 'digest-v1')
+      extractor.instance_variable_set(:@incremental_extractors, { jobs: job_extractor })
+      extractor.instance_variable_set(:@baseline_jobs_runtime_digest, 'digest-v1')
+      extractor.instance_variable_set(:@eager_load_complete, true)
+
+      expect(extractor.send(:hybrid_discovery_keys, changes, [])).to eq(Set[:serializers])
+    end
+
+    it 'keeps wholesale :jobs when the live jobs runtime digest changed (WDS-9)' do
+      FileUtils.mkdir_p(@root.join('app/models'))
+      File.write(@root.join('app/models/queue_settings.rb'), "class QueueSettings\n  QUEUE = 'urgent'\nend\n")
+      changes = Woods::ChangeSet.new(paths: ['app/models/queue_settings.rb'], root: @root)
+      job_extractor = instance_double(Woods::Extractors::JobExtractor, runtime_facts_digest: 'digest-v2')
+      extractor.instance_variable_set(:@incremental_extractors, { jobs: job_extractor })
+      extractor.instance_variable_set(:@baseline_jobs_runtime_digest, 'digest-v1')
+      extractor.instance_variable_set(:@eager_load_complete, true)
+
+      expect(extractor.send(:hybrid_discovery_keys, changes, [])).to eq(Set[:jobs, :serializers])
+    end
+
+    it 'keeps wholesale :jobs after incomplete eager loading even when digests match (WDS-9)' do
+      FileUtils.mkdir_p(@root.join('app/models'))
+      File.write(@root.join('app/models/user.rb'), "class User\nend\n")
+      changes = Woods::ChangeSet.new(paths: ['app/models/user.rb'], root: @root)
+      job_extractor = instance_double(Woods::Extractors::JobExtractor, runtime_facts_digest: 'digest-v1')
+      extractor.instance_variable_set(:@incremental_extractors, { jobs: job_extractor })
+      extractor.instance_variable_set(:@baseline_jobs_runtime_digest, 'digest-v1')
+      extractor.instance_variable_set(:@eager_load_complete, false)
+
+      expect(extractor.send(:hybrid_discovery_keys, changes, [])).to eq(Set[:jobs, :serializers])
+    end
+
+    it 'keeps wholesale :jobs when a job file or job unit is affected even if runtime facts match (WDS-9)' do
+      allow(extractor).to receive(:jobs_runtime_unchanged?).and_return(true)
+
+      job_path_changes = Woods::ChangeSet.new(paths: ['app/jobs/report_digest_job.rb'], root: @root)
+      expect(extractor.send(:hybrid_discovery_keys, job_path_changes, [])).to eq(Set[:jobs, :serializers])
+
+      other_changes = Woods::ChangeSet.new(paths: ['app/models/order.rb'], root: @root)
+      job = Woods::ExtractedUnit.new(
+        type: :job, identifier: 'OrderSyncJob', file_path: 'packs/orders/app/jobs/order_sync_job.rb'
+      )
+      extractor.dependency_graph.register(job)
+      expect(extractor.send(:hybrid_discovery_keys, other_changes, ['OrderSyncJob'])).to eq(Set[:jobs, :serializers])
+    end
+
     %w[
       app/components/shelf_component.html.erb
       app/components/shelf_component/shelf_component.html.haml
@@ -88,6 +138,21 @@ RSpec.describe 'incremental runtime inputs' do
     result = extractor.send(:re_extracted_units, consumer, :configuration, 'BehavioralProfile', path.to_s,
                             :configurations)
     expect(Array(result).map(&:identifier)).to eq(['BehavioralProfile'])
+  end
+
+  it 're-extracts a pack job outside app/jobs via extract_job_class to match extract_all' do
+    pack_job_path = @root.join('packs/billing/app/jobs/billing/charge_job.rb')
+    pack_job_path.dirname.mkpath
+    pack_job_path.write("module Billing\n  class ChargeJob\n    def perform; end\n  end\nend\n")
+    job_class = Class.new
+    stub_const('Billing::ChargeJob', job_class)
+    class_unit = Woods::ExtractedUnit.new(type: :job, identifier: 'Billing::ChargeJob', file_path: pack_job_path.to_s)
+    consumer = instance_double(Woods::Extractors::JobExtractor, discoverable_classes: [job_class])
+    expect(consumer).not_to receive(:extract_job_file)
+    expect(consumer).to receive(:extract_job_class).with(job_class).and_return(class_unit)
+
+    result = extractor.send(:re_extracted_units, consumer, :job, 'Billing::ChargeJob', pack_job_path.to_s, :jobs)
+    expect(result).to eq(class_unit)
   end
 
   %i[jobs serializers].each do |key|

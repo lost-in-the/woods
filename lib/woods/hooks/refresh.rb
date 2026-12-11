@@ -47,7 +47,10 @@ module Woods
       # its child, and from the published manifest otherwise (F15).
       def input_rules(output)
         @input_rules ||= begin
-          roots = SourceInputs::Handoff.extra_roots | InputRules.for_index(output).extra_roots
+          roots = InputRules.collapse_roots(
+            SourceInputs::Handoff.extra_roots + InputRules.for_index(output).extra_roots +
+              InputRules.autoloaded_roots(root: RakeHelpers.woods_task_root)
+          )
           InputRules.new(extra_roots: roots)
         end
       end

@@ -35,6 +35,17 @@ module Woods
         raise Woods::ExtractionError, "Failed to parse source: #{e.message}"
       end
 
+      # Convert a single already-parsed Prism node subtree (such as one
+      # `Prism::DefNode`) to {Ast::Node} without converting the entire file
+      # (WDS-98).
+      #
+      # @param prism_node [Prism::Node]
+      # @param source [String] full source the node was parsed from
+      # @return [Ast::Node]
+      def convert_prism_subtree(prism_node, source)
+        with_source_lines(source) { convert_prism_node(prism_node, source) }
+      end
+
       # Validate a candidate excerpt without logging expected syntax failures
       # (for example a heredoc body outside a method's syntactic AST range).
       # The parser instance owns its diagnostics; no global stderr redirection.
