@@ -3060,10 +3060,12 @@ module Woods
     # instance published the exact generation currently on disk (WDS-158).
     # Clears the cached stamp immediately so a failed or interrupted run never
     # leaves mutated graph state eligible for reuse.
-    def load_or_reuse_previous_graph(_graph_path)
+    def load_or_reuse_previous_graph(graph_path)
       stamp = @cached_graph_stamp
       @cached_graph_stamp = nil
-      return unless IndexFile.regular_file?(payload_dir, 'dependency_graph.json')
+      root = graph_path.dirname
+      name = graph_path.basename.to_s
+      return unless IndexFile.regular_file?(root, name)
 
       if stamp && @dependency_graph && stamp == published_graph_stamp
         @dependency_graph.absolutize_paths!
@@ -3071,10 +3073,10 @@ module Woods
         return
       end
 
-      graph_text = IndexFile.read_if_present(payload_dir, 'dependency_graph.json')
+      graph_text = IndexFile.read_if_present(root, name)
       return unless graph_text
 
-      graph = Woods::IndexFile.parse_json(graph_text, 'dependency_graph.json', expect: Hash)
+      graph = Woods::IndexFile.parse_json(graph_text, name, expect: Hash)
       @dependency_graph = DependencyGraph.from_h(graph)
     end
 
@@ -3088,13 +3090,10 @@ module Woods
                         current.payload && !current.payload.empty?
       return nil unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
 
-      path = @output_dir.join(current.payload, 'dependency_graph.json')
-      return nil unless path.file?
-
-      stat = File.stat(path)
+      stat = IndexFile.open(@output_dir, File.join(current.payload, 'dependency_graph.json'), &:stat)
       [current.number, current.token, current.payload, File.expand_path(Rails.root.to_s),
        stat.dev, stat.ino, stat.size, stat.mtime.to_r]
-    rescue SystemCallError
+    rescue IndexFile::Refused, SystemCallError
       nil
     end
 
