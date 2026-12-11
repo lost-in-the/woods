@@ -77,7 +77,7 @@ module Woods
       def read_source(path, relative)
         return nil if registry.bytesize(relative).to_i > MAX_SOURCE_BYTES
 
-        SourceFile.read(path)
+        SourceFile.read_contained(path, root: @root, max_bytes: MAX_SOURCE_BYTES)
       end
 
       def build_metadata(relative, source)

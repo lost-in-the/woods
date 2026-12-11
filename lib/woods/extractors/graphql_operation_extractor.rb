@@ -52,7 +52,8 @@ module Woods
         def document_skip_reason(absolute_path)
           return 'graphql_unavailable' unless parser_available?
 
-          nodes = GraphQL.parse(SourceFile.read(absolute_path)).definitions
+          root = defined?(Rails) && Rails.respond_to?(:root) && Rails.root ? Rails.root : File.dirname(absolute_path)
+          nodes = GraphQL.parse(SourceFile.read_contained(absolute_path, root: root)).definitions
           nodes.all? { |node| executable?(node) } ? nil : 'schema_definitions'
         rescue StandardError
           'parse_error'
@@ -97,7 +98,7 @@ module Woods
 
       # @return [Array<Definition>] empty for a schema dump or an unparseable file
       def definitions_in(relative_path)
-        source = SourceFile.read(File.join(@root, relative_path))
+        source = SourceFile.read_contained(File.join(@root, relative_path), root: @root)
         nodes = GraphQL.parse(source).definitions
         unless nodes.all? { |node| self.class.executable?(node) }
           Rails.logger.info("[Woods] Skipping #{relative_path}: schema definitions, not an operation document")

@@ -314,7 +314,11 @@ module Woods
       # there yet is a first generation still being written, not damage.
       def unusable_marker?
         generation = Woods::Generation.new(output_dir: @index_dir)
-        return false unless File.exist?(generation.path)
+        begin
+          File.lstat(generation.path.to_s)
+        rescue Errno::ENOENT
+          return false
+        end
 
         marker = generation.current!
         name = marker.payload

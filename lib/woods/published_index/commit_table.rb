@@ -4,6 +4,7 @@ require 'json'
 require 'pathname'
 require 'set'
 require_relative '../git_commit_table'
+require_relative '../index_file'
 
 module Woods
   class PublishedIndex
@@ -27,13 +28,15 @@ module Woods
       # @raise [CorruptArtifactError] when the file is a symlink, does not
       #   parse, or is not a schema version 1 table
       def self.load(payload_dir)
-        path = Pathname(payload_dir).join(GitCommitTable::FILENAME)
-        raise CorruptArtifactError, "symlinked #{GitCommitTable::FILENAME}" if path.symlink?
-        return nil unless path.file?
+        text = IndexFile.read_if_present(payload_dir, GitCommitTable::FILENAME)
+        return nil unless text
 
-        new(JSON.parse(path.binread.force_encoding(Encoding::UTF_8)))
+        new(JSON.parse(text))
+      rescue IndexFile::Refused => e
+        message = e.reason == :symlink ? "symlinked #{GitCommitTable::FILENAME}" : e.message
+        raise CorruptArtifactError, message, cause: nil
       rescue JSON::ParserError => e
-        raise CorruptArtifactError, "#{GitCommitTable::FILENAME} does not parse: #{e.message}"
+        raise CorruptArtifactError, "#{GitCommitTable::FILENAME} does not parse: #{e.class}", cause: nil
       end
 
       # @param data [Hash] a parsed table
@@ -159,8 +162,8 @@ module Woods
       def validate!(data)
         return if data.is_a?(Hash) && data['schema_version'] == GitCommitTable::SCHEMA_VERSION && valid_rows?(data)
 
-        version = data.is_a?(Hash) ? data['schema_version'].inspect : 'none'
-        raise CorruptArtifactError, "#{GitCommitTable::FILENAME} is not a schema version 1 table (#{version})"
+        raise CorruptArtifactError,
+              "#{GitCommitTable::FILENAME} is not a schema version #{GitCommitTable::SCHEMA_VERSION} table"
       end
 
       def valid_rows?(data)

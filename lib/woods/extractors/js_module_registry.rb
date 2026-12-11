@@ -5,6 +5,7 @@ require 'json'
 require 'pathname'
 require 'set'
 require_relative '../atomic_file'
+require_relative '../index_file'
 require_relative '../javascript_paths'
 require_relative '../source_file'
 require_relative 'js_module_facts'
@@ -135,11 +136,13 @@ module Woods
         # @return [Array(String, String, Integer, String), nil] path, digest, bytes, source
         def read_entry(root, relative)
           path = File.join(root, relative)
-          size = File.size(path)
-          return [relative, "omitted:#{size}", size, nil] if size > MAX_ANALYZED_BYTES
+          source = SourceFile.read_contained(path, root: root, max_bytes: MAX_ANALYZED_BYTES)
+          [relative, Digest::SHA256.hexdigest(source), source.bytesize, source]
+        rescue IOError
+          size = File.file?(path) ? File.size(path) : nil
+          return [relative, "omitted:#{size}", size, nil] if size && size > MAX_ANALYZED_BYTES
 
-          source = SourceFile.read(path)
-          [relative, Digest::SHA256.hexdigest(source), size, source]
+          nil
         rescue SystemCallError
           nil
         end
@@ -158,7 +161,7 @@ module Woods
         def published_names(path)
           return [] if path.basename.to_s == '_index.json'
 
-          unit = JSON.parse(AtomicFile.read(path))
+          unit = Woods::IndexFile.parse_json(IndexFile.read_file(path), path.basename.to_s, expect: Hash)
           return [] unless unit.is_a?(Hash) && unit['identifier'].is_a?(String)
 
           Array(unit.dig('metadata', 'registered_names')).filter_map do |entry|

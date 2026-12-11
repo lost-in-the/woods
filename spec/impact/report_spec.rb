@@ -263,7 +263,7 @@ RSpec.describe Woods::Impact::Report do
     payload = publish(1, [unit('Example', 'model')])
     publish(2, [])
     FileUtils.rm(Dir[File.join(payload, 'models', 'Example_*.json')].first)
-    expect { report }.to raise_error(SystemCallError)
+    expect { report }.to raise_error(IOError, /missing unit file/)
     expect(Woods::PayloadStore.new(@root).prune(keep: 1, protect: 2)).to eq([1])
   end
 

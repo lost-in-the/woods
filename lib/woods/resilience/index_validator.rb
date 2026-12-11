@@ -109,7 +109,7 @@ module Woods
         ValidationReport.new(valid?: errors.empty?, warnings: warnings, errors: errors,
                              incremental: IncrementalReadiness.new(index_dir: @index_dir).call)
       rescue IOError, SystemCallError, ArgumentError, JSON::ParserError, Woods::PublishedIndex::CorruptPointerError => e
-        errors << "Cannot read published index: #{e.class}: #{e.message}"
+        errors << "Cannot read published index: #{IndexFile.failure_summary(e)}"
         ValidationReport.new(valid?: false, warnings: warnings, errors: errors)
       end
 
@@ -164,7 +164,7 @@ module Woods
 
       # @return [Array(String, Array<String>)] consumer name and its missing tables; empty on a malformed file
       def declared_tables_missing(file)
-        data = JSON.parse(Woods::AtomicFile.read(file))
+        data = Woods::IndexFile.parse_json(read_index_artifact(file), File.basename(file.to_s), expect: Hash)
         return [nil, []] unless data.is_a?(Hash)
 
         metadata = data['metadata'].is_a?(Hash) ? data['metadata'] : {}
@@ -183,7 +183,8 @@ module Woods
         path = File.join(payload, 'graph_analysis.json')
         return unless File.exist?(path)
 
-        Array(JSON.parse(Woods::AtomicFile.read(path))['unresolvable_routes']).each do |entry|
+        analysis = Woods::IndexFile.parse_json(read_index_artifact(path), 'graph_analysis.json', expect: Hash)
+        Array(analysis['unresolvable_routes']).each do |entry|
           next unless entry.is_a?(Hash)
 
           warnings << unresolvable_route_warning(entry)
@@ -207,9 +208,7 @@ module Woods
         path = File.join(payload, SourceInputs::Manifest::FILE_NAME)
         return unless File.exist?(path)
 
-        File.open(path, File::RDONLY | File::NONBLOCK) do |file|
-          raise SourceInputs::Manifest::Invalid unless file.stat.file?
-
+        IndexFile.open(payload, SourceInputs::Manifest::FILE_NAME) do |file|
           manifest = SourceInputs::Manifest.parse(file.read(SourceInputs::Manifest::MAX_BYTES + 1))
           if manifest.unavailable?
             evidence = manifest.data.fetch('unavailable')
@@ -222,7 +221,7 @@ module Woods
       end
 
       def read_validation_manifest(path, errors)
-        manifest = JSON.parse(Woods::AtomicFile.read(path))
+        manifest = Woods::IndexFile.parse_json(read_index_artifact(path), File.basename(path.to_s), expect: Hash)
         unless manifest.is_a?(Hash)
           errors << 'manifest.json: expected an object'
           return
@@ -312,7 +311,7 @@ module Woods
       #   nowhere, keyed by type
       # @param errors [Array<String>]
       def validate_unit_file(file, type, unresolvable, errors)
-        data = JSON.parse(Woods::AtomicFile.read(file))
+        data = JSON.parse(read_index_artifact(file))
         unless data.is_a?(Hash)
           errors << "#{file}: expected a unit object"
           return
@@ -324,7 +323,7 @@ module Woods
 
         unresolvable[type] << [data['identifier'] || File.basename(file), outside_app_root?(file_path)]
       rescue JSON::ParserError => e
-        errors << "#{file}: invalid JSON - #{e.message}"
+        errors << "#{file}: invalid JSON - #{e.class}"
       end
 
       # True when the check is off (no +app_root+), the unit has no path, or
@@ -353,7 +352,7 @@ module Woods
           return
         end
 
-        graph = JSON.parse(Woods::AtomicFile.read(graph_path))
+        graph = Woods::IndexFile.parse_json(read_index_artifact(graph_path), 'dependency_graph.json', expect: Hash)
         errors.concat(GraphInvariantValidator.new(graph: graph, index_entries: @graph_index_entries).validate)
       rescue JSON::ParserError
         errors << 'dependency_graph.json: invalid JSON'
@@ -361,6 +360,18 @@ module Woods
 
       def payload_dir
         @validation_payload || Woods::Generation.new(output_dir: @index_dir).payload_dir.to_s
+      end
+
+      # Every artifact the validator reads goes through {IndexFile} relative to
+      # the payload, so a symlink or special file below it is reported as an
+      # unreadable index (see {#validate}), never followed.
+      #
+      # @param path [String] a path below {#payload_dir}
+      # @return [String] UTF-8 content
+      # @raise [IndexFile::Refused]
+      def read_index_artifact(path)
+        root = payload_dir
+        IndexFile.read(root, Pathname.new(path).relative_path_from(Pathname.new(root)).to_s)
       end
 
       private
@@ -418,7 +429,7 @@ module Woods
         # ScriptError too: a require failure surfaces as LoadError, which
         # `rescue StandardError` does not catch.
         errors << 'Could not derive the unit-type directory allowlist ' \
-                  "(#{e.class}: #{e.message}); structural checks disabled"
+                  "(#{IndexFile.failure_summary(e)}); structural checks disabled"
         nil
       end
 
@@ -508,9 +519,9 @@ module Woods
       # @param errors [Array<String>] accumulated errors
       # @return [Object, nil] parsed JSON, or nil when it does not parse
       def parse_artifact(path, label, errors)
-        JSON.parse(Woods::AtomicFile.read(path))
+        Woods::IndexFile.parse_json(read_index_artifact(path), label)
       rescue JSON::ParserError => e
-        errors << "#{label}: invalid JSON - #{e.message}"
+        errors << "#{label}: invalid JSON - #{e.class}"
         nil
       end
 
@@ -578,7 +589,7 @@ module Woods
       # @param identifier [String] The unit identifier (for error messages)
       # @param errors [Array<String>] Accumulated errors
       def validate_content_hash(unit_file, identifier, errors)
-        data = JSON.parse(Woods::AtomicFile.read(unit_file))
+        data = Woods::IndexFile.parse_json(read_index_artifact(unit_file), File.basename(unit_file.to_s), expect: Hash)
         unless data.is_a?(Hash)
           errors << "#{unit_file}: expected a unit object"
           return

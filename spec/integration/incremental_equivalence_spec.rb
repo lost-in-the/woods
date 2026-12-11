@@ -1734,7 +1734,8 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       seed_git(@app_root, 'commit', '-qm', 'Seed commit')
       source_checkout = scratch_dir('checkout')
       FileUtils.rm_rf(source_checkout)
-      seed_git(@app_root, 'clone', '--quiet', '--no-hardlinks', @app_root, source_checkout)
+      seed_git(@app_root, '-c', 'protocol.file.allow=always', 'clone', '--quiet', '--no-hardlinks', @app_root,
+               source_checkout)
       seed = full_extraction
       change_seed_json(seed, 'source_inputs.json', 'root' => File.realpath(source_checkout))
       seed
@@ -1854,7 +1855,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
 
       expect(result.mode).to eq(:seeded), result.reason.to_s
       expect(seed_key?(seed, target)).to be(true)
-      expect(Dir.glob("#{target}.seed-*")).to be_empty
+      expect(Dir.glob(File.join(target, '.seed-*'))).to be_empty
       expect(differences(target, full_extraction)).to be_empty
     end
 
@@ -1864,7 +1865,9 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       target = File.join(scratch_dir('target'), 'woods')
       child = fork do
         Woods::PublicationSeam.hook = lambda do |point, dir|
-          Process.kill('KILL', Process.pid) if point == :marker_published && dir.to_s.start_with?("#{target}.seed-")
+          if point == :marker_published && dir.to_s.start_with?(File.join(target, '.seed-'))
+            Process.kill('KILL', Process.pid)
+          end
         end
         seed_under_task_lock(seed, target)
       ensure
@@ -1872,7 +1875,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       end
       _, status = Process.wait2(child)
       expect(status.termsig).to eq(Signal.list.fetch('KILL'))
-      expect(Dir.glob("#{target}.seed-*")).not_to be_empty
+      expect(Dir.glob(File.join(target, '.seed-*'))).not_to be_empty
       expect(File.exist?(File.join(target, Woods::Generation::FILENAME))).to be(false)
 
       result = seed_under_task_lock(seed, target)
@@ -1921,7 +1924,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       expect { seed_under_task_lock(seed, target, extractor: losing) }
         .to raise_error(Woods::Coordination::LockLostError)
       expect(File.exist?(File.join(target, Woods::Generation::FILENAME))).to be(false)
-      expect(Dir.glob("#{target}.seed-*")).to be_empty
+      expect(Dir.glob(File.join(target, '.seed-*'))).to be_empty
     end
 
     it 'publishes nothing in the output directory until the incremental run has finished' do
@@ -1941,7 +1944,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       expect(result.mode).to eq(:seeded), result.reason.to_s
       expect(observed.size).to eq(1)
       expect(observed.first.first).to be(false)
-      expect(Dir.glob("#{target}.seed-*")).to be_empty
+      expect(Dir.glob(File.join(target, '.seed-*')) + Dir.glob("#{target}.seed-*")).to be_empty
       expect(Woods::Generation.new(output_dir: target).current.number).to be_positive
       expect(differences(target, full_extraction)).to be_empty
     end
@@ -1957,12 +1960,12 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
 
       expect(result.mode).to eq(:full)
       expect(result.reason).to include('induced failure')
-      expect(Dir.glob("#{target}.seed-*")).to be_empty
+      expect(Dir.glob(File.join(target, '.seed-*')) + Dir.glob("#{target}.seed-*")).to be_empty
       expect(differences(target, full_extraction)).to be_empty
     end
 
     {
-      'a seed written by another Woods version' => [/written by Woods 1\.0\.0/, { 'woods_version' => '1.0.0' }],
+      'a seed written by another Woods version' => [/major version below 2/, { 'woods_version' => '1.0.0' }],
       'a seed that records no commit' => [/records no commit/, { 'git_sha' => 'unknown' }]
     }.each do |label, (reason, manifest_change)|
       it "falls back to a full extraction for #{label}" do

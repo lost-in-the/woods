@@ -44,8 +44,27 @@ RSpec.describe 'Approved 1.6.5 and 2.1.1 security maintenance profiles' do
     expect(ReleaseProfile::V2_MAINTENANCE_APPROVED_SHA).to eq('07442a730c3d8f305711d81b3242bcb136433bd3')
   end
 
+  it 'stages v1.6.6 and v2.1.2 disabled until their prepared SHAs are pinned on main' do
+    {
+      'v1.6.6' => ['v1.6.5', '72df35f87ec41f1706d564acacebbf1b8ed65118'],
+      'v2.1.2' => ['v2.1.1', '8b576a70f463da18d441b8c09db3728cb06a535f']
+    }.each do |tag, (base_tag, base_sha)|
+      profile = ReleaseProfile.maintenance_profile(tag)
+      expect(profile).to include(base_tag: base_tag, base: base_sha, approved_sha: nil,
+                                 branch: "release/#{tag.delete_prefix('v')}")
+      expect { ReleaseProfile.validate_candidate!(tag, 'a' * 40) }
+        .to raise_error(ReleaseProfile::Error, /disabled until/)
+    end
+    expect(ReleaseProfile.exact_ci_jobs('v1.6.6')).to eq(ReleaseProfile::V1_PATCH_JOBS)
+    expect(ReleaseProfile.package_mcp_floor('v1.6.6')).to eq('1.2.0')
+    expect(ReleaseProfile.package_spec('v1.6.6')).to eq('spec/integration/maintenance_packaged_gem_spec.rb')
+    expect(ReleaseProfile.exact_ci_jobs('v2.1.2')).to be_nil
+    expect(ReleaseProfile.package_mcp_floor('v2.1.2')).to eq('')
+    expect(ReleaseProfile.package_spec('v2.1.2')).to eq('spec/integration/packaged_gem_spec.rb')
+  end
+
   it 'does not authorize alternate versions, prerelease spellings, or v2.0.2' do
-    %w[v1.6.5.alpha v1.6.5.rc1 v2.0.2 v2.1.1.alpha v2.1.1.rc1 v1.6.6 v2.1.2].each do |tag|
+    %w[v1.6.5.alpha v1.6.5.rc1 v1.6.6.alpha v2.0.2 v2.1.1.alpha v2.1.1.rc1 v2.1.2.alpha v1.6.7 v2.1.3].each do |tag|
       expect(ReleaseProfile.maintenance?(tag)).to be(false)
     end
   end

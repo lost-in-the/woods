@@ -8,6 +8,7 @@ require 'set'
 require_relative 'input_budget'
 require_relative '../atomic_file'
 require_relative '../diagnostic_redaction'
+require_relative '../index_file'
 require_relative '../storage_identity'
 require_relative '../generation'
 require_relative '../extracted_unit'
@@ -567,7 +568,7 @@ module Woods
         # with it. Reconciliation and the presence check both degrade to their
         # pre-#211 behaviour (skip, and trust the checkpoint).
         warn "[woods] could not read existing ids from #{@vector_store.class} " \
-             "(#{DiagnosticRedaction.describe(e)}) — skipping durable-store reconciliation this run."
+             "(#{Woods::IndexFile.failure_summary(e)}) — skipping durable-store reconciliation this run."
         @durable_ids = nil
       end
 
@@ -1018,7 +1019,7 @@ module Woods
         @vector_store.bulk_load(entries)
         @persisted_ids = index_ids_by_identifier(entries)
       rescue StandardError => e
-        warn "[woods] could not hydrate vectors from the latest dump (#{e.class}: #{e.message}); " \
+        warn "[woods] could not hydrate vectors from the latest dump (#{Woods::IndexFile.failure_summary(e)}); " \
              're-embedding every unit so the dump this run writes is complete.'
         @vector_store.clear! if @vector_store.respond_to?(:clear!)
         @persisted_ids = {}
@@ -1083,11 +1084,11 @@ module Woods
       # self-healing outcome as a corrupt checkpoint. AtomicFile.read keeps a
       # non-ASCII identifier from raising EncodingError here in the first place.
       def load_checkpoint
-        path = File.join(@output_dir, 'checkpoint.json')
-        return {} unless File.exist?(path)
+        text = IndexFile.read_file_if_present(File.join(@output_dir, 'checkpoint.json'))
+        return {} unless text
 
-        checkpoint_hashes(JSON.parse(AtomicFile.read(path)))
-      rescue JSON::ParserError, EncodingError
+        checkpoint_hashes(JSON.parse(text))
+      rescue JSON::ParserError, EncodingError, IndexFile::Refused
         {}
       end
 
@@ -1298,7 +1299,7 @@ module Woods
 
         AtomicFile.write(marker, '')
       rescue StandardError => e
-        warn "[woods] could not mark dump #{dump_dir} as promoted (#{e.class}: #{e.message})"
+        warn "[woods] could not mark dump #{dump_dir} as promoted (#{Woods::IndexFile.failure_summary(e)})"
       end
 
       # Seconds of timestamp to walk forward looking for a free dump directory
@@ -1363,9 +1364,12 @@ module Woods
 
       # @param artifact [IndexArtifact]
       # @return [Boolean] whether a retention window is set and dumps exist
+      # @raise [IndexFile::Refused] when dumps/ is a link out of the index
       def pruning_dumps?(artifact)
         return false if @dump_retention_count.nil? || @dump_retention_count <= 0
 
+        # A dumps/ link out of the index is refused before anything below it is listed or removed.
+        IndexFile.writable_directory(artifact.output_dir, 'dumps', contained: true, create: false)
         artifact.dumps_root.exist?
       end
 
@@ -1435,7 +1439,7 @@ module Woods
         FileUtils.rm_f(dumps_root.join(MARKERS_MIGRATING).to_s)
         true
       rescue StandardError => e
-        warn "[woods] could not mark dumps written before promotion markers (#{e.class}: #{e.message})"
+        warn "[woods] could not mark dumps written before promotion markers (#{Woods::IndexFile.failure_summary(e)})"
         false
       end
 
@@ -1472,7 +1476,7 @@ module Woods
       # @return [Array<String>] the dump paths it names
       # @raise [TypeError] when it is not a list of names
       def recorded_worklist(dumps_root, worklist)
-        names = JSON.parse(AtomicFile.read(worklist))
+        names = Woods::IndexFile.parse_json(IndexFile.read_file(worklist), File.basename(worklist.to_s))
         raise TypeError, "#{worklist} is not a list of dump names" unless names.is_a?(Array) && names.all?(String)
 
         names.map { |name| dumps_root.join(File.basename(name)).to_s }

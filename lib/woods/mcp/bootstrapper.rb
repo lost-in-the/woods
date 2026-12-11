@@ -3,6 +3,7 @@
 require 'json'
 
 require_relative 'errors'
+require_relative '../index_file'
 require_relative 'bootstrap_state'
 require_relative 'config_resolver'
 require_relative 'provider_probe'
@@ -115,6 +116,7 @@ module Woods
         return nil unless enabled
 
         begin
+          refuse_unsafe_snapshot_database!(index_dir)
           require 'sqlite3'
           require_relative '../db/migrator'
           require_relative '../temporal/snapshot_store'
@@ -124,14 +126,31 @@ module Woods
 
           Woods::Db::Migrator.new(connection: db).migrate!
           Woods::Temporal::SnapshotStore.new(connection: db)
+        rescue Woods::IndexFile::Refused => e
+          warn "[woods-mcp] snapshot tools are off: #{e.message}"
+          nil
         rescue LoadError
           warn 'Note: sqlite3 gem not available, using JSON file-based snapshot store.'
           require_relative '../temporal/json_snapshot_store'
           Woods::Temporal::JsonSnapshotStore.new(dir: index_dir)
         rescue StandardError => e
-          warn "Note: SQLite snapshot store failed (#{e.class}: #{e.message}), using JSON fallback."
+          warn "Note: SQLite snapshot store failed (#{Woods::IndexFile.reported_failure(e)}), using JSON fallback."
           require_relative '../temporal/json_snapshot_store'
           Woods::Temporal::JsonSnapshotStore.new(dir: index_dir)
+        end
+      end
+
+      # SQLite opens the database and its journal files by name and writes to
+      # them, so each must be a regular file or absent: a symlink there would
+      # put the schema, and every snapshot served, in a file outside the index.
+      #
+      # @param index_dir [String, Pathname]
+      # @return [void]
+      # @raise [Woods::IndexFile::Refused] when one is a symlink or not a regular file
+      def self.refuse_unsafe_snapshot_database!(index_dir)
+        require_relative '../temporal/snapshot_store'
+        Woods::Temporal::SnapshotStore::DATABASE_FILES.each do |name|
+          Woods::IndexFile.regular_file?(index_dir, name, writable: true)
         end
       end
 
@@ -215,6 +234,12 @@ module Woods
         warn "[woods-mcp] semantic search: #{state.status} (#{config.embedding_provider})#{corpus_note}"
 
         [retriever, state]
+      rescue Woods::IndexFile::Refused => e
+        # The exes print a BootstrapError as one operator line; the refusal
+        # names the index-relative path and drops the system error behind it.
+        raise UnsupportedArtifact, "#{e.message} (Woods will not read a symbolic link or special file there; " \
+                                   'replace it with the file woods:embed wrote, or run woods:embed again)',
+              cause: nil
       end
 
       def self.build_lexical_retriever(index_dir, await_index: false)
@@ -232,7 +257,8 @@ module Woods
         warn '[woods-mcp] lexical retrieval: hydrated (published extraction units; no embeddings)'
         [retriever, state]
       rescue StandardError => e
-        raise BootstrapError, "lexical index could not be loaded: #{e.class}: #{e.message}", cause: nil
+        raise BootstrapError, "lexical index could not be loaded: #{Woods::IndexFile.reported_failure(e)}",
+              cause: Woods::IndexFile.failure_cause(e)
       end
       private_class_method :build_lexical_retriever
 
@@ -262,12 +288,12 @@ module Woods
         return false unless artifact
 
         generation = Woods::Generation.new(output_dir: artifact.output_dir)
-        manifest_path = generation.payload_dir(generation.current).join('manifest.json')
-        return false unless manifest_path.exist? || manifest_path.symlink?
+        text = Woods::IndexFile.read_if_present(generation.payload_dir(generation.current), 'manifest.json')
+        return false unless text
 
-        provenance = JSON.parse(Woods::AtomicFile.read_contained(manifest_path, root: artifact.output_dir))['provenance'] || {}
+        provenance = Woods::IndexFile.parse_json(text, 'manifest.json', expect: Hash)['provenance'] || {}
         provenance['mode'] == 'woods_static_ruby_source' && provenance['embeddings'] == 'absent'
-      rescue JSON::ParserError, IOError, SystemCallError
+      rescue JSON::ParserError, SystemCallError, Woods::IndexFile::Refused
         false
       end
       private_class_method :static_source_map_without_embeddings?
@@ -361,7 +387,7 @@ module Woods
         # are anchored to. Nothing downstream re-reads a live pointer until
         # the commit recheck itself.
         served = generation.current
-        captured_dump = artifact.latest_dump_path
+        captured_dump = reload_dump_path(artifact, served)
 
         # Nothing has ever been promoted: extraction ran, `woods:embed` did
         # not. Boot hydrates this with `load_or_empty` and serves empty stores
@@ -382,9 +408,9 @@ module Woods
         rescue StandardError => e
           raise ReloadDegraded.new(
             'reload could not resolve the index configuration; the previous generation is still ' \
-            "being served: #{e.class}: #{e.message}",
-            generation: served.number, stores: %w[vector metadata graph], error: e
-          ), cause: nil
+            "being served: #{Woods::IndexFile.reported_failure(e)}",
+            generation: served.number, stores: %w[vector metadata graph], error: Woods::IndexFile.failure_cause(e)
+          ), cause: Woods::IndexFile.failure_cause(e)
         end
         resolved = build_resolved_config(config)
 
@@ -409,7 +435,7 @@ module Woods
                                            retriever: retriever, state: state, hooks: hooks)
       rescue Woods::MCP::ReloadDegraded => e
         state&.record_reload_failure(generation: e.generation, stores: e.stores,
-                                     reason: "#{e.class}: #{e.message}")
+                                     reason: Woods::IndexFile.reported_failure(e))
         raise
       end
 
@@ -448,8 +474,10 @@ module Woods
       rescue ReloadDegraded
         raise
       rescue StandardError => e
-        raise ReloadDegraded.new("lexical snapshot reload failed: #{e.class}: #{e.message}",
-                                 generation: reader.loaded_generation || 0, stores: ['metadata']), cause: nil
+        raise ReloadDegraded.new("lexical snapshot reload failed: #{Woods::IndexFile.reported_failure(e)}",
+                                 generation: reader.loaded_generation || 0, stores: ['metadata'],
+                                 error: Woods::IndexFile.failure_cause(e)),
+              cause: Woods::IndexFile.failure_cause(e)
       end
       private_class_method :reload_lexical_stores!
 
@@ -478,14 +506,9 @@ module Woods
       def self.captured_stored_config(artifact, captured_dump)
         return nil unless captured_dump
 
-        embedded = artifact.dump_config_path(captured_dump)
-        if embedded.exist? || embedded.symlink?
-          ResolvedConfig.from_hash(JSON.parse(Woods::AtomicFile.read_contained(embedded, root: artifact.output_dir)))
-        elsif artifact.config_path.exist? || artifact.config_path.symlink?
-          ResolvedConfig.from_hash(
-            JSON.parse(Woods::AtomicFile.read_contained(artifact.config_path, root: artifact.output_dir))
-          )
-        end
+        text = Woods::IndexFile.read_if_present(captured_dump, 'woods.json') ||
+               Woods::IndexFile.read_if_present(artifact.output_dir, 'woods.json')
+        text && ResolvedConfig.from_hash(Woods::IndexFile.parse_json(text, 'woods.json', expect: Hash))
       end
       private_class_method :captured_stored_config
 
@@ -549,9 +572,9 @@ module Woods
         }.reject { |_, dump_type| dump_type == :in_memory }
         return if divergent.empty?
 
-        detail = divergent.map do |component, dump_type|
+        detail = divergent.map do |component, _dump_type|
           live_store = component == :vector ? target.vector_store : target.metadata_store
-          "the promoted dump declares #{component}_store=#{dump_type.inspect} but the live retriever " \
+          "the promoted dump declares a #{component}_store other than in_memory, but the live retriever " \
             "serves a #{live_store.class} #{component} store"
         end.join('; ')
 
@@ -612,9 +635,9 @@ module Woods
         )
       rescue StandardError => e
         raise ReloadDegraded.new(
-          "vector store refresh failed: #{e.class}: #{e.message}",
-          generation: served.number, stores: [:vector], error: e
-        ), cause: nil
+          "vector store refresh failed: #{Woods::IndexFile.reported_failure(e)}",
+          generation: served.number, stores: [:vector], error: Woods::IndexFile.failure_cause(e)
+        ), cause: Woods::IndexFile.failure_cause(e)
       end
       private_class_method :reload_vector_candidate
 
@@ -626,9 +649,9 @@ module Woods
         )
       rescue StandardError => e
         raise ReloadDegraded.new(
-          "metadata store refresh failed: #{e.class}: #{e.message}",
-          generation: served.number, stores: [:metadata], error: e
-        ), cause: nil
+          "metadata store refresh failed: #{Woods::IndexFile.reported_failure(e)}",
+          generation: served.number, stores: [:metadata], error: Woods::IndexFile.failure_cause(e)
+        ), cause: Woods::IndexFile.failure_cause(e)
       end
       private_class_method :reload_metadata_candidate
 
@@ -636,9 +659,9 @@ module Woods
         hydrated_graph_store(config, artifact, nil, strict: true, marker: served)
       rescue StandardError => e
         raise ReloadDegraded.new(
-          "graph store refresh failed: #{e.class}: #{e.message}",
-          generation: served.number, stores: [:graph], error: e
-        ), cause: nil
+          "graph store refresh failed: #{Woods::IndexFile.reported_failure(e)}",
+          generation: served.number, stores: [:graph], error: Woods::IndexFile.failure_cause(e)
+        ), cause: Woods::IndexFile.failure_cause(e)
       end
       private_class_method :reload_graph_candidate
 
@@ -677,7 +700,7 @@ module Woods
                 generation: served.number, stores: %w[vector metadata graph]
               )
             end
-            current_dump = artifact.latest_dump_path
+            current_dump = reload_dump_path(artifact, served)
             unless same_dump_identity?(captured_dump, current_dump)
               raise ReloadDumpMoved.new(
                 "promoted dump changed during reload (captured #{captured_dump}, now #{current_dump}); " \
@@ -727,6 +750,20 @@ module Woods
         end
       end
       private_class_method :commit_reload!
+
+      # The promoted dump as a reload reads it. A pointer the index read
+      # refuses ({IndexFile}) degrades the reload, as a dump that will not
+      # hydrate does, instead of escaping it.
+      #
+      # @return [Pathname, nil]
+      # @raise [ReloadDegraded] when the pointer or the directory it names is refused
+      def self.reload_dump_path(artifact, served)
+        artifact.latest_dump_path
+      rescue Woods::IndexFile::Refused => e
+        raise ReloadDegraded.new("promoted dump pointer refused: #{e.message}",
+                                 generation: served.number, stores: %w[vector metadata])
+      end
+      private_class_method :reload_dump_path
 
       # The same lock every other writer against this index uses
       # ({Woods::Coordination::PipelineLock.for_index}).
@@ -810,7 +847,7 @@ module Woods
       end
       private_class_method :build_artifact
 
-      UNKNOWN_STORE_MESSAGE = /\AUnknown (?:vector|metadata|graph)_store: /
+      UNKNOWN_STORE_MESSAGE = /\AUnknown (?:vector|metadata|graph)_store[:;]/
 
       # A store type the Builder cannot construct is a configuration fault (a
       # hand-edited woods.json, or a snapshot written before unset stores were
@@ -835,10 +872,10 @@ module Woods
         raise unless e.message.match?(UNKNOWN_STORE_MESSAGE)
 
         raise BootstrapError.new(
-          "#{e.message.strip}: woods.json or the host configuration names a store adapter this gem cannot " \
-          'build. Re-run woods:embed, or set vector_store, metadata_store and graph_store explicitly.',
-          details: { stores: { vector_store: config.vector_store, metadata_store: config.metadata_store,
-                               graph_store: config.graph_store } }
+          "#{DiagnosticRedaction.redact(e.message.strip)}: woods.json or the host configuration names a store " \
+          'adapter this gem cannot build. Re-run woods:embed, or set vector_store, metadata_store and ' \
+          'graph_store explicitly.',
+          details: { stores: %w[vector_store metadata_store graph_store] }
         ), cause: nil
       end
       private_class_method :build_stores_or_fail
@@ -917,8 +954,8 @@ module Woods
         return nil unless artifact
 
         generation = Woods::Generation.new(output_dir: artifact.output_dir)
-        graph_json = generation.payload_dir(marker || generation.current).join('dependency_graph.json')
-        return nil unless graph_json.exist? || graph_json.symlink?
+        payload_dir = generation.payload_dir(marker || generation.current)
+        return nil unless Woods::IndexFile.present?(payload_dir, 'dependency_graph.json')
 
         require_relative '../dependency_graph'
         require_relative '../storage/graph_store'
@@ -926,25 +963,23 @@ module Woods
         probe = Woods::Builder.new(config).build_graph_store
         if probe.durable?
           raise Woods::Storage::InapplicableBackend,
-                "graph_store=#{config.graph_store.inspect} reports durable? => true; " \
+                'the configured graph_store reports durable? => true; ' \
                 'boot rehydration from dependency_graph.json is only valid for ephemeral ' \
                 'stores. Populate the durable backend via the extraction write path instead.'
         end
 
-        # AtomicFile.read, never a bare Pathname#read (H1): a bare read tags
-        # content with Encoding.default_external, and under LANG=C a graph
-        # holding any non-ASCII identifier raised
-        # Encoding::InvalidByteSequenceError — a locale bug that the M6
-        # degraded-state honesty turned into a full retrieval outage.
-        raw_graph = Woods::AtomicFile.read_contained(graph_json, root: artifact.output_dir)
-        graph = Woods::DependencyGraph.from_h(JSON.parse(raw_graph))
+        # IndexFile reads UTF-8 whatever the locale (H1: under LANG=C a bare
+        # read of a graph holding a non-ASCII identifier raised and became a
+        # full retrieval outage), and never through a symlink.
+        text = Woods::IndexFile.read(payload_dir, 'dependency_graph.json')
+        graph = Woods::DependencyGraph.from_h(Woods::IndexFile.parse_json(text, 'dependency_graph.json', expect: Hash))
         Woods::Storage::GraphStore::Memory.new(graph)
       rescue Woods::Storage::InapplicableBackend
         raise
       rescue StandardError => e
         raise if strict
 
-        warn "[woods-mcp] graph hydration failed (#{DiagnosticRedaction.describe(e)}); starting with empty store"
+        warn "[woods-mcp] graph hydration failed (#{Woods::IndexFile.reported_failure(e)}); starting with empty store"
         state&.record_hydration_failure(:graph, e)
         nil
       end
@@ -1067,7 +1102,7 @@ module Woods
       rescue StandardError => e
         raise if strict
 
-        warn "[woods-mcp] vector hydration failed (#{DiagnosticRedaction.describe(e)}); starting with empty store"
+        warn "[woods-mcp] vector hydration failed (#{Woods::IndexFile.reported_failure(e)}); starting with empty store"
         state&.record_hydration_failure(:vector, e)
         nil
       end
@@ -1083,7 +1118,8 @@ module Woods
       rescue StandardError => e
         raise if strict
 
-        warn "[woods-mcp] metadata hydration failed (#{DiagnosticRedaction.describe(e)}); starting with empty store"
+        warn "[woods-mcp] metadata hydration failed (#{Woods::IndexFile.reported_failure(e)}); " \
+             'starting with empty store'
         state&.record_hydration_failure(:metadata, e)
         nil
       end

@@ -65,8 +65,9 @@ module Woods
       def mermaid
         lines = ['flowchart LR'] + mermaid_nodes.map { |node| "  #{mermaid_node(*node)}" }
         edges.each do |edge|
-          arrow = edge.via.empty? ? '-->' : "-->|#{edge.via}|"
-          lines << "  #{node_id(edge.from, edge.from_type)} #{arrow} #{node_id(edge.to, edge.to_type)}"
+          via = sanitize_edge_label(edge.via)
+          lines << "  #{node_id(edge.from, edge.from_type)} #{via.empty? ? '-->' : "-->|#{via}|"} " \
+                   "#{node_id(edge.to, edge.to_type)}"
         end
         (lines + ['  classDef focus stroke-width:3px', "  class #{node_id(*@focus)} focus"]).join("\n")
       end
@@ -80,8 +81,11 @@ module Woods
       end
 
       def mermaid_node(identifier, type)
-        "#{node_id(identifier, type)}[#{"#{identifier} (#{type})".to_json}]"
+        "#{node_id(identifier, type)}[#{sanitize_mermaid_text("#{identifier} (#{type})").to_json}]"
       end
+
+      def sanitize_mermaid_text(text) = text.to_s.gsub(/[\x00-\x1f\x7f`"]/, ' ').gsub('%%{', '%{').squeeze(' ').strip
+      def sanitize_edge_label(label) = label.to_s.gsub(/[\x00-\x1f\x7f|`"]/, ' ').gsub('%%{', '%{').squeeze(' ').strip
 
       def collect
         seen = {}

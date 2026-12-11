@@ -12,6 +12,11 @@ require 'woods/temporal/json_snapshot_store'
 RSpec.describe Woods::Temporal::JsonSnapshotStore do
   let(:tmpdir) { Dir.mktmpdir }
 
+  # The index-relative path the store reads a snapshot file through.
+  def snapshot_relative(path)
+    File.join('snapshots', File.basename(path))
+  end
+
   after { FileUtils.remove_entry(tmpdir) }
 
   subject(:store) { described_class.new(dir: tmpdir) }
@@ -164,10 +169,11 @@ RSpec.describe Woods::Temporal::JsonSnapshotStore do
 
     context 'when retention removes the file after discovery but before the read' do
       before do
-        allow(Woods::AtomicFile).to receive(:read).and_call_original
-        allow(Woods::AtomicFile).to receive(:read).with(unavailable_path).and_wrap_original do |method, path|
-          File.unlink(path)
-          method.call(path)
+        allow(Woods::IndexFile).to receive(:read).and_call_original
+        allow(Woods::IndexFile).to receive(:read).with(tmpdir, snapshot_relative(unavailable_path))
+                                                 .and_wrap_original do |method, *args|
+          File.unlink(unavailable_path)
+          method.call(*args)
         end
       end
 
@@ -176,8 +182,9 @@ RSpec.describe Woods::Temporal::JsonSnapshotStore do
 
     context 'when reading a snapshot is denied' do
       before do
-        allow(Woods::AtomicFile).to receive(:read).and_call_original
-        allow(Woods::AtomicFile).to receive(:read).with(unavailable_path).and_raise(Errno::EACCES)
+        allow(Woods::IndexFile).to receive(:read).and_call_original
+        allow(Woods::IndexFile).to receive(:read).with(tmpdir, snapshot_relative(unavailable_path))
+                                                 .and_raise(Errno::EACCES)
       end
 
       include_examples 'an absent snapshot'
@@ -544,8 +551,8 @@ RSpec.describe Woods::Temporal::JsonSnapshotStore do
       store.capture(manifest_for('aaa111', '2026-02-01T10:00:00Z'), units)
       unreadable = File.join(tmpdir, 'snapshots', 'bad123.json')
       File.write(unreadable, '{}')
-      allow(Woods::AtomicFile).to receive(:read).and_call_original
-      allow(Woods::AtomicFile).to receive(:read).with(unreadable).and_raise(Errno::EACCES)
+      allow(Woods::IndexFile).to receive(:read).and_call_original
+      allow(Woods::IndexFile).to receive(:read).with(tmpdir, snapshot_relative(unreadable)).and_raise(Errno::EACCES)
 
       expect { store.capture(manifest_for('bbb222', '2026-01-01T10:00:00Z'), units) }
         .to output(/Skipping unreadable snapshot/).to_stderr

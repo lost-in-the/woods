@@ -435,7 +435,10 @@ namespace :woods do
       exit 1
     end
 
-    manifest = JSON.parse(Woods::AtomicFile.read(manifest_path))
+    manifest = Woods::RakeHelpers.woods_parse_index_json(
+      Woods::IndexFile.read(manifest_path.dirname, 'manifest.json'), 'woods:validate', 'manifest.json',
+      expect: Hash
+    )
 
     puts 'Validating index...'
     puts "  Extracted at: #{manifest['extracted_at']}"
@@ -507,8 +510,11 @@ namespace :woods do
     end
 
     payload_dir = Woods::RakeHelpers.woods_payload_dir(output_dir)
-    manifest_path = payload_dir.join('manifest.json')
-    manifest = manifest_path.exist? ? JSON.parse(Woods::AtomicFile.read(manifest_path)) : {}
+    manifest_text = Woods::IndexFile.read_if_present(payload_dir, 'manifest.json')
+    manifest = {}
+    if manifest_text
+      manifest = Woods::RakeHelpers.woods_parse_index_json(manifest_text, 'woods:stats', 'manifest.json', expect: Hash)
+    end
 
     pins = Woods::PayloadStore.new(output_dir).pins
 
@@ -530,19 +536,26 @@ namespace :woods do
     total_units = 0
     total_chunks = 0
 
-    (manifest['counts'] || {}).each do |type, count|
+    counts = manifest['counts'] || {}
+    unless counts.is_a?(Hash)
+      abort 'woods:stats could not read manifest.json in the index (counts is not a JSON object). ' \
+            'Run woods:extract again, then retry.'
+    end
+    counts.each do |type, count|
       type_dir = payload_dir.join(type)
-      next unless type_dir.exist?
+      next unless Woods::IndexFile.directory(payload_dir, type)
 
-      type_size = Dir[type_dir.join('*.json')].sum { |f| File.size(f) }
+      # lstat: a size is never taken through a link.
+      type_size = Dir[type_dir.join('*.json')].sum { |f| File.lstat(f).size }
       total_size += type_size
       total_units += count
 
       # Count chunks from index
-      index_path = type_dir.join('_index.json')
+      index_text = Woods::IndexFile.read_if_present(payload_dir, File.join(type, '_index.json'))
       type_chunks = 0
-      if index_path.exist?
-        index = JSON.parse(Woods::AtomicFile.read(index_path))
+      if index_text
+        index = Woods::RakeHelpers.woods_parse_index_json(index_text, 'woods:stats', "#{type}/_index.json",
+                                                          expect: Array)
         type_chunks = index.sum { |u| u['chunk_count'] || 0 }
         total_chunks += type_chunks
       end
@@ -557,9 +570,10 @@ namespace :woods do
     puts
 
     # Dependency graph stats
-    graph_path = payload_dir.join('dependency_graph.json')
-    if graph_path.exist?
-      graph = JSON.parse(Woods::AtomicFile.read(graph_path))
+    graph_text = Woods::IndexFile.read_if_present(payload_dir, 'dependency_graph.json')
+    if graph_text
+      graph = Woods::RakeHelpers.woods_parse_index_json(graph_text, 'woods:stats', 'dependency_graph.json',
+                                                        expect: Hash)
       stats = graph['stats'] || {}
       puts 'Dependency Graph'
       puts '-' * 50
@@ -612,7 +626,9 @@ namespace :woods do
 
     indexer = Woods::Tasks.build_embed_indexer
     puts 'Embedding all extracted units...'
-    stats = Woods::RakeHelpers.woods_with_extraction_lock(output_dir) { indexer.index_all }
+    stats = Woods::RakeHelpers.woods_abort_on_refused_index_file('woods:embed') do
+      Woods::RakeHelpers.woods_with_extraction_lock(output_dir) { indexer.index_all }
+    end
     Woods::Tasks.print_embed_stats(stats, mode: :full)
     Woods::RakeHelpers.woods_exit_on_reported_errors(stats[:errors])
   end
@@ -630,7 +646,9 @@ namespace :woods do
 
     indexer = Woods::Tasks.build_embed_indexer
     puts 'Embedding changed units (incremental)...'
-    stats = Woods::RakeHelpers.woods_with_extraction_lock(output_dir) { indexer.index_incremental }
+    stats = Woods::RakeHelpers.woods_abort_on_refused_index_file('woods:embed_incremental') do
+      Woods::RakeHelpers.woods_with_extraction_lock(output_dir) { indexer.index_incremental }
+    end
     Woods::Tasks.print_embed_stats(stats, mode: :incremental)
     Woods::RakeHelpers.woods_exit_on_reported_errors(stats[:errors])
   end
@@ -648,6 +666,7 @@ namespace :woods do
     require 'woods/graph_analyzer'
     require 'woods/ruby_analyzer/mermaid_renderer'
     require 'woods/atomic_file'
+    require 'woods/index_file'
 
     gem_root = File.expand_path('../..', __dir__)
     json_dir = File.join(gem_root, 'tmp', 'woods_self')
@@ -660,7 +679,7 @@ namespace :woods do
     source_checksum = Digest::SHA256.hexdigest(source_content)
 
     if File.exist?(manifest_path)
-      existing = JSON.parse(Woods::AtomicFile.read(manifest_path))
+      existing = Woods::IndexFile.parse_json(Woods::AtomicFile.read(manifest_path), 'manifest.json', expect: Hash)
       if existing['source_checksum'] == source_checksum
         puts 'Source unchanged — skipping self-analysis.'
         next
@@ -802,7 +821,10 @@ namespace :woods do
       exit 1
     end
 
-    graph_data = JSON.parse(Woods::AtomicFile.read(graph_path))
+    graph_data = Woods::RakeHelpers.woods_parse_index_json(
+      Woods::IndexFile.read(File.dirname(graph_path), 'dependency_graph.json'), 'woods:flow', 'dependency_graph.json',
+      expect: Hash
+    )
     graph = Woods::DependencyGraph.from_h(graph_data)
 
     max_depth = ENV.fetch('MAX_DEPTH', 5).to_i
@@ -1008,3 +1030,11 @@ namespace :woods do
     warn 'and send it as `Authorization: Bearer <token>` from clients.'
   end
 end
+
+# Every task here that reads the index ends on one line, naming the error
+# class and the Woods source line, when a file of the wrong inner shape
+# trips Woods' own code (RakeHelpers#woods_abort_on_refused_index_file).
+index_tasks = %w[extract incremental refresh seed diagram impact watch_status validate pin unpin
+                 stats retrieve embed embed_incremental flow notion_sync unblocked_sync markdown
+                 obsidian self_impact source_status hook_refresh]
+Woods::RakeHelpers.woods_guard_index_tasks(*index_tasks.map { |name| "woods:#{name}" })

@@ -4,6 +4,7 @@ require 'woods/atomic_file'
 require 'woods/change_set'
 require 'woods/generation'
 require 'woods/git_command'
+require 'woods/index_file'
 
 module Woods
   # Shared rake implementation, kept off the host application's Object.
@@ -71,6 +72,110 @@ module Woods
       puts
       puts 'Run completed with errors — failing so CI surfaces it.'
       exit 1
+    end
+
+    # Run +block+ for an embedding task, ending the task with one operator
+    # line (exit 1, no backtrace) when the index read refuses a file in the
+    # index directory ({Woods::IndexFile}). The run has promoted nothing by
+    # then: the refusal comes from reading the previous dump.
+    #
+    # A NoMethodError, TypeError or KeyError raised in Woods' own code ends
+    # the task the same way: an index file whose inner shape is wrong (a
+    # string where an object belongs) makes Woods call a method the value
+    # lacks, and before Ruby 3.3 that error's message quotes the value. The
+    # line names the class and the Woods source line instead. An error raised
+    # anywhere else (the task's own code, the application) and any error under
+    # rake --trace propagates as it is.
+    #
+    # @param task [String] the task name, for the message
+    # @return [Object] the block's value
+    def woods_abort_on_refused_index_file(task)
+      yield
+    rescue Woods::IndexFile::Refused => e
+      abort "#{task} refused a file in the index: #{e.message}. " \
+            'Replace the link or rebuild that directory inside the index, then run it again.'
+    rescue NoMethodError, TypeError, KeyError => e
+      site = woods_raise_site(e)
+      raise if site.nil? || woods_trace?
+
+      abort woods_unexpected_value_line(task, e, site)
+    end
+
+    # Tasks that rebuild the index themselves: telling their operator to run
+    # woods:extract again would be circular.
+    WOODS_REBUILDING_TASKS = %w[woods:extract woods:seed].freeze
+
+    # One line for an unexpected value met while reading the index: the
+    # class, for a NoMethodError the method and the receiver's class (never
+    # the receiver or the message), and the Woods source line.
+    #
+    # @return [String]
+    def woods_unexpected_value_line(task, error, site)
+      remedy = 'If the index may be damaged, run woods:extract again. Otherwise rerun with --trace and report it.'
+      remedy = 'Rerun with --trace and report it.' if WOODS_REBUILDING_TASKS.include?(task)
+      "#{task} stopped on an unexpected value while reading the index " \
+        "(#{woods_error_parts(error)} at #{site}). #{remedy}"
+    end
+
+    # @return [String] the class, and for a NoMethodError the parts the code chose
+    def woods_error_parts(error)
+      return error.class.name unless error.is_a?(NoMethodError)
+
+      receiver_class = begin
+        Kernel.instance_method(:class).bind_call(error.receiver).name
+      rescue StandardError
+        nil
+      end
+      parts = "#{error.class} for #{error.name}"
+      receiver_class ? "#{parts} on #{receiver_class}" : parts
+    end
+
+    # Wrap the actions of each named task in {#woods_abort_on_refused_index_file}.
+    #
+    # @param names [Array<String>] fully qualified task names, each one that reads the index
+    # @return [void]
+    def woods_guard_index_tasks(*names)
+      names.each do |name|
+        task = Rake::Task[name]
+        actions = task.actions.dup
+        task.clear_actions
+        task.enhance do |current, args|
+          woods_abort_on_refused_index_file(current.name) do
+            actions.each { |action| action.arity == 1 ? action.call(current) : action.call(current, args) }
+          end
+        end
+      end
+    end
+
+    # @param error [Exception]
+    # @return [String, nil] "lib/woods/<file>:<line>" when Woods' own code raised +error+
+    def woods_raise_site(error)
+      location = Array(error.backtrace_locations).find { |frame| !frame.path.to_s.start_with?('<internal:') }
+      path = location && (location.absolute_path || location.path).to_s
+      prefix = "#{File.expand_path('../..', __dir__)}/"
+      return unless path&.start_with?("#{prefix}lib/woods/")
+
+      "#{path.delete_prefix(prefix)}:#{location.lineno}"
+    end
+
+    # @return [Boolean] whether rake was asked for full errors (--trace)
+    def woods_trace?
+      defined?(Rake.application) && Rake.application.options.trace ? true : false
+    end
+
+    # Parse an index file a task reads, aborting the task on one that does
+    # not parse, or is not of the shape the task needs, with the file and the
+    # error class only: the parser's message can quote the file's bytes.
+    #
+    # @param text [String] the file's content
+    # @param task [String] the task name, for the message
+    # @param name [String] the index-relative file name, for the message
+    # @param expect [Class] Hash or Array, the top-level value the task needs
+    # @return [Object] the parsed JSON
+    def woods_parse_index_json(text, task, name, expect:)
+      Woods::IndexFile.parse_json(text, name, expect: expect)
+    rescue JSON::ParserError => e
+      abort "#{task} could not parse #{name} in the index (#{e.class}). Run woods:extract again, then retry."
     end
 
     # Run the Markdown export for +woods:markdown+ and its deprecated Obsidian aliases.
@@ -177,12 +282,30 @@ module Woods
     # @param wait [Numeric] seconds the writer will wait
     # @return [String]
     def woods_lock_wait_message(lock, wait)
-      holder = lock.holder || {}
-      held_by = holder['pid'] ? "pid #{holder['pid']}" : 'another writer'
-      held_by += " on #{holder['host']}" if holder['host']
-      held_by += " since #{holder['locked_at']}" if holder['locked_at']
+      held_by = woods_lock_holder_text(lock.holder || {})
       "Waiting up to #{format('%g', wait.round(1))}s for the extraction lock held by #{held_by} " \
         '(set WOODS_LOCK_WAIT to change the wait).'
+    end
+
+    # The lock file's own record, named only where each field has the shape
+    # a writer gives it: a value read from the file is never repeated as is.
+    #
+    # @param holder [Hash] the lock file's pid, host and locked_at
+    # @return [String]
+    def woods_lock_holder_text(holder)
+      held_by = holder['pid'].is_a?(Integer) ? "pid #{holder['pid']}" : 'another writer'
+      host = holder['host']
+      held_by += " on #{host}" if host.is_a?(String) && host.match?(/\A[A-Za-z0-9][A-Za-z0-9.-]{0,252}\z/)
+      since = woods_iso8601(holder['locked_at'])
+      since ? "#{held_by} since #{since}" : held_by
+    end
+
+    # @return [String, nil] +value+ as an ISO 8601 time Woods wrote, or nil
+    def woods_iso8601(value)
+      require 'time'
+      value.is_a?(String) ? Time.iso8601(value).utc.iso8601 : nil
+    rescue ArgumentError
+      nil
     end
 
     def woods_abort_on_lock_timeout(wait, raise_error: false)
@@ -256,7 +379,13 @@ module Woods
       report = Woods::SkippedFiles.read(woods_payload_dir(output_dir))
       return unless report
 
-      counts = report.fetch('counts').map { |reason, count| "#{reason}: #{count}" }.join(', ')
+      counts = report.fetch('counts')
+      unless counts.is_a?(Hash)
+        raise JSON::ParserError, "#{Woods::SkippedFiles::FILENAME} counts is not a JSON object (JSON::ParserError)",
+              cause: nil
+      end
+
+      counts = counts.map { |reason, count| "#{reason}: #{count}" }.join(', ')
       "Skipped files: #{report.fetch('total')} (#{counts}); see #{Woods::SkippedFiles::FILENAME}"
     end
 
@@ -266,10 +395,10 @@ module Woods
     # @return [String] `unknown` for a manifest written before the summary
     def woods_git_enrichment_summary(output_dir)
       require 'woods/git_enrichment_summary'
-      path = woods_payload_dir(output_dir).join('manifest.json')
-      manifest = path.exist? ? JSON.parse(Woods::AtomicFile.read(path)) : nil
+      text = Woods::IndexFile.read_file_if_present(woods_payload_dir(output_dir).join('manifest.json'))
+      manifest = text && Woods::IndexFile.parse_json(text, 'manifest.json', expect: Hash)
       Woods::GitEnrichmentSummary.line(Woods::GitEnrichmentSummary.from_manifest(manifest))
-    rescue JSON::ParserError
+    rescue JSON::ParserError, Woods::IndexFile::Refused
       Woods::GitEnrichmentSummary.line(Woods::GitEnrichmentSummary.from_manifest(nil))
     end
 
@@ -281,11 +410,11 @@ module Woods
     #   predates the record
     def woods_schema_readability_warning(output_dir)
       require 'woods/schema_readability'
-      path = woods_payload_dir(output_dir).join('manifest.json')
-      manifest = path.exist? ? JSON.parse(Woods::AtomicFile.read(path)) : nil
+      text = Woods::IndexFile.read_file_if_present(woods_payload_dir(output_dir).join('manifest.json'))
+      manifest = text && Woods::IndexFile.parse_json(text, 'manifest.json', expect: Hash)
       warning = Woods::SchemaReadability.warning(Woods::SchemaReadability.from_manifest(manifest))
       "WARNING: #{warning}" if warning
-    rescue JSON::ParserError
+    rescue JSON::ParserError, Woods::IndexFile::Refused
       nil
     end
 
@@ -390,12 +519,14 @@ module Woods
     #   of any rename included), or nil paths plus a human-readable failure when
     #   the range could not be resolved
     def woods_changed_paths_for_range(range, root: Rails.root)
+      return [nil, 'invalid git range'] unless Woods::GitCommand.safe_ref?(range)
+
       require 'open3'
       output, error, status = Open3.capture3(
         Woods::GitCommand::CHILD_ENV,
         *Woods::GitCommand.argv(
           root, '-c', 'core.quotePath=false',
-          'diff', '--relative', '--name-status', '-z', '--no-renames', range, '--', '.'
+          'diff', '--no-ext-diff', '--relative', '--name-status', '-z', '--no-renames', range, '--', '.'
         )
       )
       return [woods_parse_git_diff_name_status(output), nil] if status.success?
@@ -486,7 +617,7 @@ module Woods
            'adding them to the change set.'
       drifted
     rescue ScriptError, StandardError => e
-      warn "[Woods] could not compare the working tree with the index (#{e.class}: #{e.message}); " \
+      warn "[Woods] could not compare the working tree with the index (#{Woods::IndexFile.failure_summary(e)}); " \
            'using the git range alone.'
       []
     end

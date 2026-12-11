@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'monitor'
 require_relative '../diagnostic_redaction'
 require_relative 'vector_store'
 
@@ -27,6 +28,71 @@ module Woods
       class Pgvector # rubocop:disable Metrics/ClassLength
         include Interface
 
+        # The store's connection, used by one caller at a time.
+        #
+        # One exchange at a time per connection. ActiveRecord does not
+        # serialize threads that share a connection object (its adapter lock
+        # is a no-op outside pinned test connections), so every call the store
+        # makes on its connection, a transaction block included, runs under
+        # one reentrant lock. Code outside Woods that uses the same connection
+        # from another thread is not covered.
+        #
+        # A connection Woods opened itself (the standalone server's
+        # `WOODS_PG_URL`) is reused only after a call that completed normally;
+        # after any other exit Woods reconnects it once the outermost call
+        # ends, never inside a transaction the store opened. A connection the
+        # host passed in is never reconnected: `reconnect!` would discard the
+        # host's open transaction. The error is re-raised to the host as it is.
+        class ExclusiveConnection
+          # @param connection [Object] an ActiveRecord connection or a compatible object
+          # @param owned [Boolean] whether Woods opened the connection itself
+          def initialize(connection, owned: false)
+            @connection = connection
+            @owned = owned
+            @lock = Monitor.new
+            @depth = 0
+          end
+
+          def respond_to_missing?(name, include_private = false)
+            @connection.respond_to?(name, include_private) || super
+          end
+
+          def method_missing(name, ...)
+            return super unless @connection.respond_to?(name)
+
+            @lock.synchronize { exchange(name, ...) }
+          end
+
+          private
+
+          # The depth bookkeeping and the reset run with interrupts deferred,
+          # so a second interrupt cannot leave the depth raised.
+          def exchange(name, ...)
+            Thread.handle_interrupt(Object => :never) do
+              @depth += 1
+              completed = false
+              begin
+                result = Thread.handle_interrupt(Object => :immediate) do
+                  @connection.public_send(name, ...)
+                end
+                completed = true
+                result
+              ensure
+                @depth -= 1
+                reset! if @owned && !completed && @depth.zero?
+              end
+            end
+          end
+
+          # `reconnect!` exists on every supported ActiveRecord (6.0 to 8.1).
+          def reset!
+            @connection.reconnect! if @connection.respond_to?(:reconnect!)
+          rescue StandardError
+            nil
+          end
+        end
+        private_constant :ExclusiveConnection
+
         MAX_HNSW_DIMENSIONS = 2000
         TABLE = 'woods_vectors'
         TABLE_NAME_PATTERN = /\A[a-z_][a-z0-9_]*\z/
@@ -36,8 +102,11 @@ module Woods
         # @param connection [Object] ActiveRecord database connection
         # @param dimensions [Integer] Size of the embedding vectors
         # @param table [String] PostgreSQL table name
-        def initialize(connection:, dimensions:, table: TABLE, schema: nil)
-          @connection = connection
+        # @param owns_connection [Boolean] true only when Woods opened +connection+
+        #   itself; such a connection is reconnected after a call that did not
+        #   return normally. A host's connection is never reconnected.
+        def initialize(connection:, dimensions:, table: TABLE, schema: nil, owns_connection: false)
+          @connection = ExclusiveConnection.new(connection, owned: owns_connection)
           @dimensions = normalize_dimensions(dimensions)
           @table = table.to_s
           @schema = schema&.to_s

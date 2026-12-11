@@ -73,6 +73,23 @@ RSpec.describe 'Embedding provider snapshot restoration' do
     end
   end
 
+  it 'round-trips a declared Ollama connection_wait_timeout into the standalone provider' do
+    config = configuration(:ollama, model: 'custom-model', host: 'http://embedding.example.test:11499',
+                                    read_timeout: 30, connection_wait_timeout: 45, expected_dimensions: 3)
+    original = Woods::Builder.new(config).build_embedding_provider
+    stored = capture(config, provider: original)
+
+    expect(original.connection_wait_timeout).to eq(45)
+    expect(stored.embedding_provider).to include(read_timeout: 30, connection_wait_timeout: 45)
+    expect(restore(stored).connection_wait_timeout).to eq(45)
+  end
+
+  it 'hands a declared OpenAI connection_wait_timeout to the provider it builds' do
+    config = configuration(:openai, api_key: 'host-api-key-sentinel', connection_wait_timeout: 45)
+
+    expect(Woods::Builder.new(config).build_embedding_provider.connection_wait_timeout).to eq(45)
+  end
+
   it 'captures an injected provider without a separate live-provider argument or a width probe' do
     original = Woods::Embedding::Provider::Ollama.new(host: 'http://embedding.example.test', num_ctx: 4096,
                                                       expected_dimensions: 3)

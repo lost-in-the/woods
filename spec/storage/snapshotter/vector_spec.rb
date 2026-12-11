@@ -293,7 +293,7 @@ RSpec.describe Woods::Storage::Snapshotter::Vector do
       begin
         described_class.load_or_empty(artifact)
       rescue Woods::MCP::UnsupportedArtifact => e
-        expect(e.details[:found]).to eq('XXXX')
+        expect(e.details).not_to have_key(:found)
       end
     end
 
@@ -572,7 +572,7 @@ RSpec.describe Woods::Storage::Snapshotter::Vector do
         end
 
       expect(error).not_to be_nil
-      expect(error.details[:found]).to eq('NOPE')
+      expect(error.details).not_to have_key(:found)
     end
 
     it 'UnsupportedArtifact from unsupported schema_version includes :artifact_version in details' do
