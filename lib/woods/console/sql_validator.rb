@@ -72,16 +72,18 @@ module Woods
       # execution, outbound connections, session/sequence mutation, or memory
       # amplification.
       DANGEROUS_FUNCTIONS = %w[
-        pg_sleep lo_import lo_export lo_from_bytea lo_put lo_unlink lo_create lo_open lo_write
+        pg_sleep pg_sleep_for pg_sleep_until
+        lo_import lo_export lo_from_bytea lo_put lo_unlink lo_create lo_open lo_write
         pg_read_file pg_read_binary_file pg_write_file pg_ls_dir pg_ls_logdir pg_ls_waldir pg_stat_file
         load_file sleep benchmark nextval setval set_config
         pg_terminate_backend pg_cancel_backend pg_reload_conf pg_rotate_logfile pg_notify
         pg_advisory_lock pg_advisory_lock_shared pg_try_advisory_lock pg_try_advisory_lock_shared
-        pg_advisory_xact_lock pg_advisory_unlock pg_advisory_unlock_all
+        pg_advisory_xact_lock pg_advisory_xact_lock_shared pg_advisory_unlock pg_advisory_unlock_all
         pg_copy_logical_replication_slot pg_create_logical_replication_slot
         pg_create_physical_replication_slot pg_drop_replication_slot pg_logical_emit_message
         query_to_xml table_to_xml schema_to_xml database_to_xml
-        query_to_xmlschema table_to_xmlschema query_to_xml_and_xmlschema cursor_to_xml
+        query_to_xmlschema table_to_xmlschema query_to_xml_and_xmlschema table_to_xml_and_xmlschema
+        cursor_to_xml
         dblink dblink_exec dblink_connect dblink_connect_u dblink_send_query
         ts_stat repeat lpad rpad
       ].freeze

@@ -66,8 +66,11 @@ module Woods
       # a backslash escaping the next character (including newlines), as libpq
       # reads it
       [/\b((?:#{KEY_PATTERN})\s*=\s*)(?:#{QUOTED}|(?:\\[\s\S]|[^\s\\])+)/i, "\\1#{MARK}"],
-      # HTTP Authorization header values and common API key / JWT token shapes
-      [/\b((?:Bearer|Basic)\s+)[^\s'",;]+/i, "\\1#{MARK}"],
+      # HTTP Authorization header values and common API key / JWT token shapes.
+      # Skip English prose phrases ("bearer token", "basic auth") so operator
+      # error messages remain intact.
+      [/\b((?:Bearer|Basic)\s+)(?!(?:token|auth(?:entication|orization)?|header|credentials?)(?:\s|[.,;:!?)]|$))
+        [^\s'",;]+/xi, "\\1#{MARK}"],
       [/\b((?:api[-_]?key|access[-_]?token|auth[-_]?token|secret[-_]?key|token)\s*[=:]\s*)
         (?:#{QUOTED}|[^\s'",;]+)/xi, "\\1#{MARK}"],
       [/()(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|

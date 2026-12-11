@@ -229,10 +229,46 @@ RSpec.describe 'Wave 2 non-Console security hardening (1.6.6)' do
       expect { gate.check_sql!('SELECT * FROM dbstat') }.to raise_error(Woods::Console::TableGateError)
 
       validator = Woods::Console::SqlValidator.new
-      expect { validator.validate!("SELECT * FROM ts_stat('SELECT 1')") }
-        .to raise_error(Woods::Console::SqlValidationError)
-      expect { validator.validate!('WITH d AS MATERIALIZED (UPDATE users SET a = 1 RETURNING *) SELECT * FROM d') }
-        .to raise_error(Woods::Console::SqlValidationError)
+      [
+        "SELECT * FROM ts_stat('SELECT 1')",
+        "SELECT table_to_xml_and_xmlschema('vault_items', true, false, '')",
+        "SELECT pg_sleep_for('1 second')",
+        'SELECT pg_sleep_until(now())',
+        'SELECT pg_advisory_xact_lock_shared(1)',
+        'WITH d AS MATERIALIZED (UPDATE users SET a = 1 RETURNING *) SELECT * FROM d'
+      ].each do |sql|
+        expect { validator.validate!(sql) }.to raise_error(Woods::Console::SqlValidationError)
+      end
+    end
+
+    it 'strips PostgreSQL multiline E-string continuations without hiding trailing SQL (R5)' do
+      sql = "SELECT E'a'\n'b\\' || ' AS c, ssn AS s FROM users WHERE ssn <> ' || ' --'"
+      stripped = Woods::Console::SqlNoiseStripper.strip_noise(sql, dialect: :postgres)
+      expect(stripped).to include('ssn AS s FROM users')
+    end
+
+    it 'allows explicitly projected derived/CTE columns while refusing attribute calls (R8)' do
+      policy = Class.new { include Woods::Console::SqlOutputPolicy }.allocate
+      mv = double('ModelValidator')
+      allow(mv).to receive(:columns_for_table) { |t| t == 'users' ? %w[id email] : nil }
+      policy.instance_variable_set(:@model_validator, mv)
+      policy.instance_variable_set(:@connection, double('Conn'))
+
+      expect do
+        policy.send(:refuse_postgres_attribute_function_calls!, 'SELECT x.id FROM (SELECT id FROM users) x LIMIT 1')
+      end.not_to raise_error
+      expect do
+        policy.send(
+          :refuse_postgres_attribute_function_calls!,
+          'WITH t AS (SELECT user_id FROM orders) SELECT u.id FROM users u JOIN t ON t.user_id = u.id'
+        )
+      end.not_to raise_error
+      expect do
+        policy.send(:refuse_postgres_attribute_function_calls!, 'SELECT x.concat FROM (SELECT * FROM users) x LIMIT 1')
+      end.to raise_error(Woods::Console::ValidationError)
+      expect do
+        policy.send(:refuse_postgres_attribute_function_calls!, 'SELECT x.id FROM (SELECT id FROM users) x(a) LIMIT 1')
+      end.to raise_error(Woods::Console::ValidationError)
     end
 
     it 'keeps FROM scanning past keyword-named columns and preserves benign production.rb' do
