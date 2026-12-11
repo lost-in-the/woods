@@ -103,7 +103,9 @@ module Woods
       end
 
       def associations(model)
-        Array(model.dig('metadata', 'associations')).reject { |assoc| assoc['through'] }
+        Array(model.dig('metadata', 'associations')).reject do |assoc|
+          assoc['through'] || (assoc['type'].to_s == 'belongs_to' && assoc['polymorphic'])
+        end
       end
 
       def table_name(unit)

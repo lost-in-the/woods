@@ -101,7 +101,11 @@ module Woods
         @unit_cache = {}
         @domain_clusters_cache = {}
         @unit_cache_signatures = {}
-        @identifier_map = nil
+        @index_cache = {}
+        @index_identifier_sets = {}
+        @unit_filenames = {}
+        @memo_cache = {}
+        @cache_epoch = 0
         @auto_refresh = auto_refresh
         @pin_depth = 0
         @pin_owners = Hash.new(0)
@@ -382,27 +386,15 @@ module Woods
       # @return [void]
       def reload!
         @cache_mutex.synchronize do
+          @cache_epoch += 1
           @unit_cache = {}
           @unit_cache_signatures = {}
+          @domain_clusters_cache = {}
+          @index_cache = {}
+          @index_identifier_sets = {}
+          @memo_cache = {}
         end
-        @identifier_map = nil
-        @index_cache = {}
-        @domain_clusters_cache = {}
-        @index_identifier_sets = {}
         @recent_changes_mutex.synchronize { @recent_changes_cache = {} }
-        @scope_corpus = nil
-        @manifest = nil
-        @incremental_readiness = nil
-        @summary = nil
-        @dependency_graph = nil
-        @graph_analysis = nil
-        @flow_failures = nil
-        @raw_graph_data = nil
-        @normalized_graph_edges = nil
-        @graph_node_types = nil
-        @traversal_evidence_index = nil
-        remove_instance_variable(:@multi_database_graph) if defined?(@multi_database_graph)
-        remove_instance_variable(:@search_in_degree_map) if defined?(@search_in_degree_map)
       end
 
       # The directory the current read resolves payload artifacts against —
@@ -452,13 +444,13 @@ module Woods
       # @return [Woods::Resilience::IncrementalReadiness::Result]
       def incremental_readiness
         ensure_fresh!
-        @incremental_readiness ||= Resilience::IncrementalReadiness.new(index_dir: @index_dir).call
+        fetch_cached(:incremental_readiness) { Resilience::IncrementalReadiness.new(index_dir: @index_dir).call }
       end
 
       # @return [Hash] Parsed manifest.json
       def manifest
         ensure_fresh!
-        @manifest ||= parse_json('manifest.json')
+        fetch_cached(:manifest) { parse_json('manifest.json') }
       end
 
       # Template engines the extraction pipeline currently understands.
@@ -475,7 +467,7 @@ module Woods
       # @return [String, nil] SUMMARY.md content, or nil if not present
       def summary
         ensure_fresh!
-        @summary ||= begin
+        fetch_cached(:summary) do
           path = current_payload_dir.join('SUMMARY.md')
           path.exist? || path.symlink? ? read_utf8(path) : nil
         end
@@ -484,7 +476,7 @@ module Woods
       # @return [Woods::DependencyGraph] Graph loaded from disk
       def dependency_graph
         ensure_fresh!
-        @dependency_graph ||= Woods::DependencyGraph.from_h(raw_graph_data)
+        fetch_cached(:dependency_graph) { Woods::DependencyGraph.from_h(raw_graph_data) }
       end
 
       # Domain clusters for the pinned generation, computed once per exact
@@ -495,11 +487,17 @@ module Woods
       # @return [Array<Hash>] clusters, largest first
       def domain_clusters(min_size:, types: nil)
         key = [generation_identity, min_size, types&.map(&:to_s)]
-        cached = @cache_mutex.synchronize { @domain_clusters_cache[key] }
+        epoch = nil
+        cached = @cache_mutex.synchronize do
+          epoch = @cache_epoch
+          @domain_clusters_cache[key]
+        end
         return cached if cached
 
         clusters = Woods::GraphAnalyzer.new(dependency_graph).domain_clusters(min_size: min_size, types: types)
         @cache_mutex.synchronize do
+          return clusters unless @cache_epoch == epoch
+
           @domain_clusters_cache.shift while @domain_clusters_cache.size >= DOMAIN_CLUSTERS_CACHE_SIZE
           @domain_clusters_cache[key] = clusters
         end
@@ -508,7 +506,7 @@ module Woods
       # @return [Hash] Parsed graph_analysis.json
       def graph_analysis
         ensure_fresh!
-        @graph_analysis ||= parse_json('graph_analysis.json')
+        fetch_cached(:graph_analysis) { parse_json('graph_analysis.json') }
       end
 
       # The request flows a best-effort extraction could not assemble (W-14,
@@ -520,7 +518,7 @@ module Woods
       # @return [Array<Hash>]
       def flow_failures
         ensure_fresh!
-        @flow_failures ||= begin
+        fetch_cached(:flow_failures) do
           path = current_payload_dir.join('skipped_files.json')
           path.file? ? Array(JSON.parse(read_utf8(path))['flow_failures']).grep(Hash) : []
         end
@@ -1015,17 +1013,17 @@ module Woods
       # for search tie-breaking. Missing or unreadable graph degrades cleanly to
       # empty counts so search never fails when only _index.json is present.
       def search_in_degree_map
-        return @search_in_degree_map if defined?(@search_in_degree_map)
-
-        graph = raw_graph_data
-        reverse = graph.is_a?(Hash) ? graph['reverse'] : nil
-        @search_in_degree_map = if reverse.is_a?(Hash)
-                                  reverse.transform_values { |deps| deps.is_a?(Array) ? deps.size : 0 }
-                                else
-                                  {}
-                                end
-      rescue JSON::ParserError, IOError, SystemCallError
-        @search_in_degree_map = {}
+        fetch_cached(:search_in_degree_map) do
+          graph = raw_graph_data
+          reverse = graph.is_a?(Hash) ? graph['reverse'] : nil
+          if reverse.is_a?(Hash)
+            reverse.transform_values { |deps| deps.is_a?(Array) ? deps.size : 0 }.freeze
+          else
+            {}.freeze
+          end
+        rescue JSON::ParserError, IOError, SystemCallError
+          {}.freeze
+        end
       end
       private :search_in_degree_map
 
@@ -1076,7 +1074,7 @@ module Woods
       # record through the scope. Populated inside the caller's generation pin
       # and dropped with the other caches in {#reload!}.
       def scope_corpus
-        @scope_corpus ||= begin
+        fetch_cached(:scope_corpus) do
           pairs = []
           each_unit { |unit| pairs << [StorageIdentity.key(unit.fetch('identifier'), unit.fetch('type')), unit] }
           Retrieval::ScopeCorpus.new(pairs, records: :none)
@@ -1372,7 +1370,7 @@ module Woods
       # value is immutable.
       def raw_graph_data
         ensure_fresh!
-        @raw_graph_data ||= deep_freeze_json(parse_json('dependency_graph.json'))
+        fetch_cached(:raw_graph_data) { deep_freeze_json(parse_json('dependency_graph.json')) }
       end
 
       # Active namespace holder files (`{ namespace => relative_path }`) published
@@ -1798,7 +1796,7 @@ module Woods
       # dependencies at all. They are unioned here so traversal follows the
       # identifier's whole out-edge set.
       def normalized_graph_edges
-        @normalized_graph_edges ||= begin
+        fetch_cached(:normalized_graph_edges) do
           edges = normalize_all_edges(raw_graph_data['edges'] || {})
           variant_records.each do |record|
             identifier = record['identifier']
@@ -1807,7 +1805,7 @@ module Woods
             extra = normalize_all_edges(identifier => Array(record['edges']))
             edges[identifier] = ((edges[identifier] || []) + extra[identifier]).uniq
           end
-          edges
+          edges.transform_values(&:freeze).freeze
         end
       end
 
@@ -1818,7 +1816,7 @@ module Woods
       #
       # @return [Hash{String => Array<String>}]
       def graph_node_types
-        @graph_node_types ||= begin
+        fetch_cached(:graph_node_types) do
           types = (raw_graph_data['nodes'] || {}).transform_values { |node| [node['type']].compact }
           variant_records.each do |record|
             identifier = record['identifier']
@@ -1826,7 +1824,7 @@ module Woods
 
             (types[identifier] ||= []) << record['type']
           end
-          types.transform_values { |list| list.uniq.sort }
+          types.transform_values { |list| list.uniq.sort.freeze }.freeze
         end
       end
 
@@ -1838,10 +1836,10 @@ module Woods
       #
       # @return [Boolean]
       def multi_database_graph?
-        return @multi_database_graph if defined?(@multi_database_graph)
-
-        databases = (raw_graph_data['nodes'] || {}).each_value.filter_map { |node| node['database'] }
-        @multi_database_graph = databases.uniq.size > 1
+        fetch_cached(:multi_database_graph) do
+          databases = (raw_graph_data['nodes'] || {}).each_value.filter_map { |node| node['database'] }
+          databases.uniq.size > 1
+        end
       end
 
       # @return [Array<Hash>] the graph's `variants` section, empty when the
@@ -1854,7 +1852,7 @@ module Woods
 
       # Build identifier → { type_dir, filename } map from all _index.json files.
       def identifier_map
-        @identifier_map ||= build_identifier_map
+        fetch_cached(:identifier_map) { build_identifier_map }
       end
 
       def build_identifier_map
@@ -1885,11 +1883,12 @@ module Woods
       # identifier, memoized for the reader's life, since a corpus scan
       # derives one per unit and a resident reader scans every generation.
       def unit_filename(identifier)
-        @unit_filenames ||= {}
-        @unit_filenames[identifier] ||= begin
-          base = identifier.gsub('::', '__').gsub(/[^a-zA-Z0-9_-]/, '_')
-          "#{base}_#{Digest::SHA256.hexdigest(identifier)[0, 8]}.json".freeze
-        end
+        cached = @cache_mutex.synchronize { @unit_filenames[identifier] }
+        return cached if cached
+
+        base = identifier.gsub('::', '__').gsub(/[^a-zA-Z0-9_-]/, '_')
+        name = "#{base}_#{Digest::SHA256.hexdigest(identifier)[0, 8]}.json".freeze
+        @cache_mutex.synchronize { @unit_filenames[identifier] ||= name }
       end
 
       # The duplicate scan is linear in the directory, and typed reads need it
@@ -1908,7 +1907,7 @@ module Woods
       # index. Returned rather than re-read from the ivar so a caller holds the
       # set it validated even if {#reload!} replaces the memo meanwhile.
       def index_identifier_set(dir, entries = published_unit_entries(dir))
-        (@index_identifier_sets ||= {})[dir] ||= begin
+        fetch_keyed_cache(:@index_identifier_sets, dir) do
           seen = Set.new
           entries.each do |entry|
             id = entry.is_a?(Hash) && entry['identifier']
@@ -1916,7 +1915,7 @@ module Woods
               raise IOError, "invalid or duplicate unit identifier in #{dir}/_index.json"
             end
           end
-          seen
+          seen.freeze
         end
       end
 
@@ -2026,8 +2025,7 @@ module Woods
 
       # Read and cache an _index.json file for a type directory.
       def read_index(dir)
-        @index_cache ||= {}
-        @index_cache[dir] ||= begin
+        fetch_keyed_cache(:@index_cache, dir) do
           dir_path = current_payload_dir.join(dir)
           raise IOError, "symlink unit directory: #{dir}" if dir_path.symlink?
 
@@ -2035,6 +2033,52 @@ module Woods
           raise IOError, "symlink unit index: #{dir}" if path.symlink?
 
           path.file? ? JSON.parse(read_utf8(path)) : []
+        end
+      end
+
+      # Memoize one generation-scoped value under {@cache_mutex}. Computation
+      # runs outside the lock so nested cached lookups never deadlock and
+      # concurrent readers do not serialize disk I/O; {@cache_epoch} ensures
+      # an in-flight computation from before {#reload!} never repopulates the
+      # post-reload cache.
+      def fetch_cached(key)
+        epoch = nil
+        @cache_mutex.synchronize do
+          return @memo_cache[key] if @memo_cache.key?(key)
+
+          epoch = @cache_epoch
+        end
+
+        value = yield
+
+        @cache_mutex.synchronize do
+          return value unless @cache_epoch == epoch
+
+          @memo_cache[key] = value unless @memo_cache.key?(key)
+          @memo_cache[key]
+        end
+      end
+
+      # Memoize one generation-scoped bucket inside a keyed Hash cache under
+      # {@cache_mutex}, with the same lock-free compute and epoch guard as
+      # {#fetch_cached}.
+      def fetch_keyed_cache(store_ivar, key)
+        epoch = nil
+        @cache_mutex.synchronize do
+          store = instance_variable_get(store_ivar)
+          return store[key] if store.key?(key)
+
+          epoch = @cache_epoch
+        end
+
+        value = yield
+
+        @cache_mutex.synchronize do
+          return value unless @cache_epoch == epoch
+
+          store = instance_variable_get(store_ivar)
+          store[key] = value unless store.key?(key)
+          store[key]
         end
       end
 
@@ -2152,8 +2196,8 @@ module Woods
       # every candidate edge, including legacy reverse evidence recovery.
       def traverse_with_evidence(identifier, **options)
         with_pinned_generation do
-          @traversal_evidence_index ||= TraversalEvidenceIndex.new(raw_graph_data)
-          TraversalEvidence.new(@traversal_evidence_index).call(identifier, **options)
+          index = fetch_cached(:traversal_evidence_index) { TraversalEvidenceIndex.new(raw_graph_data) }
+          TraversalEvidence.new(index).call(identifier, **options)
         end
       end
 
