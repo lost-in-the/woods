@@ -128,9 +128,11 @@ module Woods
         end
 
         mysql = dialect == :mysql
+        postgres = dialect == :postgres
         out = +''
         i = 0
         len = sql.length
+        pg_escape_cont = false
 
         while i < len
           ch = sql[i]
@@ -138,14 +140,16 @@ module Woods
           output_start = out.length
 
           if ch == "'"
+            is_pg_escape = postgres && (pg_escape_cont || postgres_escape_string?(sql, i))
+            pg_escape_cont = false
             close = single_quote_end(
               sql, i,
-              backslash_escapes: (mysql && !no_backslash_escapes) ||
-                (dialect == :postgres && postgres_escape_string?(sql, i))
+              backslash_escapes: (mysql && !no_backslash_escapes) || is_pg_escape
             )
             if close
               out << "''"
               i = close
+              pg_escape_cont = postgres_escape_continues?(sql, i) if is_pg_escape
             else
               # Unterminated literal — never under-detect; keep the char.
               out << ch
@@ -225,6 +229,7 @@ module Woods
               i += 1
             end
           else
+            pg_escape_cont = false unless ch.match?(/[ \t\f\v\n\r]/)
             out << ch
             i += 1
           end
@@ -378,6 +383,43 @@ module Woods
         quote_index < 2 || !sql[quote_index - 2].match?(/[A-Za-z0-9_$\u0080-\u{10ffff}]/u)
       end
       private_class_method :postgres_escape_string?
+
+      # PostgreSQL joins adjacent single-quoted literals separated by whitespace
+      # (and/or comments) containing at least one newline (`\n` or `\r`). When
+      # the leading literal is an `E'...'` escape string, every continuation
+      # segment stays in escape-string mode (`\'` escapes quotes).
+      def self.postgres_escape_continues?(sql, index) # rubocop:disable Metrics/CyclomaticComplexity,Metrics/MethodLength,Metrics/PerceivedComplexity
+        pos = index
+        len = sql.length
+        saw_newline = false
+        while pos < len
+          c = sql[pos]
+          if ["\n", "\r"].include?(c)
+            saw_newline = true
+            pos += 1
+          elsif [' ', "\t", "\f", "\v"].include?(c)
+            pos += 1
+          elsif sql[pos, 2] == '--'
+            nl = line_comment_end(sql, pos, postgres: true)
+            return false unless nl
+
+            saw_newline = true
+            pos = nl + 1
+          elsif sql[pos, 2] == '/*'
+            c_end = block_comment_end(sql, pos, nested: true)
+            return false unless c_end
+
+            saw_newline ||= sql[pos...c_end].match?(/[\n\r]/)
+            pos = c_end
+          elsif c == "'"
+            return saw_newline
+          else
+            return false
+          end
+        end
+        false
+      end
+      private_class_method :postgres_escape_continues?
     end # rubocop:enable Metrics/ModuleLength
   end
 end

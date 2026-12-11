@@ -110,6 +110,7 @@ module ConsoleTransactionTransport
     return JSON.parse(@server.handle_json(payload)) unless rack
 
     env = Rack::MockRequest.env_for('/mcp/console', method: 'POST', input: payload,
+                                                    'HTTP_HOST' => '127.0.0.1',
                                                     'CONTENT_TYPE' => 'application/json',
                                                     'HTTP_ACCEPT' => 'application/json, text/event-stream',
                                                     'HTTP_MCP_PROTOCOL_VERSION' => PROTOCOL,

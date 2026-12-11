@@ -59,7 +59,18 @@ RSpec.describe 'Wave 2 security hardening (2.1.2)' do
       end
     end
 
-    it 'refuses derived-table alias attribute notation calls and qualified star function args' do
+    it 'allows explicitly projected derived/CTE columns while refusing attribute calls and wildcards' do
+      expect do
+        executor.send(:refuse_postgres_attribute_function_calls!, 'SELECT x.id FROM (SELECT id FROM users) x LIMIT 1')
+      end.not_to raise_error
+
+      expect do
+        executor.send(
+          :refuse_postgres_attribute_function_calls!,
+          'WITH t AS (SELECT user_id FROM orders) SELECT u.id FROM users u JOIN t ON t.user_id = u.id'
+        )
+      end.not_to raise_error
+
       expect do
         executor.send(
           :refuse_postgres_attribute_function_calls!,
@@ -68,8 +79,32 @@ RSpec.describe 'Wave 2 security hardening (2.1.2)' do
       end.to raise_error(Woods::Console::ValidationError)
 
       expect do
+        executor.send(
+          :refuse_postgres_attribute_function_calls!,
+          'SELECT x.concat FROM (SELECT id FROM users) x LIMIT 1'
+        )
+      end.to raise_error(Woods::Console::ValidationError)
+
+      expect do
+        executor.send(
+          :refuse_postgres_attribute_function_calls!,
+          'SELECT x.id FROM (SELECT id FROM users) x(a) LIMIT 1'
+        )
+      end.to raise_error(Woods::Console::ValidationError)
+
+      expect do
         executor.send(:refuse_postgres_attribute_function_calls!, "SELECT concat('a', u.*, 'b') FROM users u")
       end.to raise_error(Woods::Console::ValidationError)
+    end
+
+    it 'strips PostgreSQL multiline E-string continuations without hiding trailing SQL (R5)' do
+      sql = "SELECT E'a'\n'b\\' || ' AS c, ssn AS s FROM users WHERE ssn <> ' || ' --'"
+      stripped = Woods::Console::SqlNoiseStripper.strip_noise(sql, dialect: :postgres)
+      expect(stripped).to include('ssn AS s FROM users')
+
+      sleep_sql = "SELECT E'a'\n'b\\' || ' AS c, pg_sleep(1.5) WHERE 'x' <> ' || ' --'"
+      expect { Woods::Console::SqlValidator.new.validate!(sleep_sql) }
+        .to raise_error(Woods::Console::SqlValidationError)
     end
 
     it 'extracts table name from 3-part catalog.schema.table references' do
@@ -80,9 +115,12 @@ RSpec.describe 'Wave 2 security hardening (2.1.2)' do
   describe Woods::Extractors::PackageExtractor do
     it 'treats absent packwerk.yml cleanly without recording a consumer failure' do
       Dir.mktmpdir('woods-pkg-212') do |dir|
-        stub_const('Rails', double('Rails', root: Pathname.new(dir), logger: double.as_null_object))
+        logger = instance_double('Logger', warn: nil, error: nil, info: nil, debug: nil)
+        stub_const('Rails', double('Rails', root: Pathname.new(dir), logger: logger))
         extractor = described_class.new
         expect(extractor.send(:load_packwerk_config)).to eq({})
+        expect(logger).not_to have_received(:warn)
+        expect(logger).not_to have_received(:error)
       end
     end
   end
@@ -123,6 +161,15 @@ RSpec.describe 'Wave 2 security hardening (2.1.2)' do
       expect(policy.host_allowed?(nil)).to be(false)
       expect(policy.host_allowed?('')).to be(false)
       expect(policy.host_allowed?('localhost')).to be(true)
+    end
+  end
+
+  describe Woods::DiagnosticRedaction do
+    it 'preserves English "bearer token" prose while redacting real Bearer secrets' do
+      msg = 'ConfigurationError: bearer token must be at least 32 characters (got 5)'
+      expect(described_class.redact(msg)).to eq(msg)
+      expect(described_class.redact('Authorization: Bearer tok-secret-999'))
+        .to eq('Authorization: Bearer [REDACTED]')
     end
   end
 end
