@@ -74,7 +74,7 @@ module Woods
           return output ? entry.merge('env' => { 'WOODS_OUTPUT' => output }) : entry
         end
 
-        unless service.to_s.match?(/\A[a-zA-Z0-9._-]+\z/)
+        unless service.to_s.match?(/\A[a-zA-Z0-9][a-zA-Z0-9._-]*\z/)
           raise ArgumentError, "invalid Docker Compose service name: #{service.inspect}"
         end
 
