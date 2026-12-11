@@ -11,6 +11,7 @@ require_relative 'callback_analyzer'
 require_relative 'constant_paths'
 require_relative 'table_catalog'
 require_relative 'method_effects'
+require_relative 'model_unit_memo'
 
 module Woods
   module Extractors
@@ -67,7 +68,8 @@ module Woods
       attr_reader :warnings
 
       # @param table_catalog [TableCatalog, nil] defaults to the running application's tables
-      def initialize(table_catalog: nil)
+      # @param memo [ModelUnitMemo, nil] optional content-addressed unit memo (WDS-269)
+      def initialize(table_catalog: nil, memo: nil)
         @concern_cache = {}
         @table_schema_cache = {}.compare_by_identity
         @non_app_const_cache = {}
@@ -75,6 +77,7 @@ module Woods
         @builtin_singleton_modules = nil
         @warnings = []
         @table_catalog = table_catalog
+        @memo = memo
       end
 
       # Extract all ActiveRecord models in the application
@@ -116,13 +119,24 @@ module Woods
         unit.namespace = model.module_parent.name unless model.module_parent == Object
         included_modules = extract_included_modules(model)
         concern_sources = source ? included_modules.filter_map { |mod| concern_source(mod) } : []
-        inlined_source, inlined_concerns = build_model_source_with_concerns(
-          model, source, concern_sources: concern_sources
-        )
         abstract = abstract_class?(model)
         table_exists = abstract ? false : model.table_exists?
         columns = table_exists ? model.columns : []
         schema = table_exists ? table_schema(model) : { indexes: [], foreign_keys: [] }
+
+        warnings_before = @warnings.size
+        memo_digest = compute_memo_digest(
+          model, source_path: source_path, source: source, namespace: unit.namespace,
+                 included_modules: included_modules, concern_sources: concern_sources,
+                 abstract: abstract, table_exists: table_exists, columns: columns, schema: schema
+        )
+        if memo_digest && (cached = @memo.fetch(model.name, memo_digest, file_path: source_path))
+          return cached
+        end
+
+        inlined_source, inlined_concerns = build_model_source_with_concerns(
+          model, source, concern_sources: concern_sources
+        )
         unit.source_code = build_composite_source(
           model, inlined_source,
           table_exists: table_exists, columns: columns,
@@ -150,6 +164,8 @@ module Woods
 
         # Build semantic chunks for all models (summary, associations, callbacks, validations)
         unit.chunks = build_chunks(unit)
+
+        @memo.store(model.name, memo_digest, unit) if memo_digest && @warnings.size == warnings_before
 
         unit
       rescue StandardError => e
@@ -1815,6 +1831,130 @@ module Woods
           return 0 unless path && File.exist?(path)
 
           SourceFile.readlines(path).count { |l| l.strip.present? && !l.strip.start_with?('#') }
+        end
+      end
+
+      # Build a content-addressed digest of every source, concern, schema, and
+      # live-reflection input that determines {#extract_model}'s output (WDS-269).
+      # Returns nil when memoization is disabled, schema reads failed, any
+      # association raises NameError, or an input is not JSON-representable.
+      def compute_memo_digest(model, source_path:, source:, namespace:, included_modules:,
+                              concern_sources:, abstract:, table_exists:, columns:, schema:)
+        return nil unless @memo && !schema[:indexes].nil? && !schema[:foreign_keys].nil?
+
+        assoc_facts = memo_association_facts(model)
+        return nil unless assoc_facts
+
+        callbacks = extract_callbacks(model)
+        payload = [
+          model.name,
+          app_relative_path(source_path) || source_path,
+          namespace,
+          model.superclass.name,
+          SourceOrigin.constant_origin(model),
+          inheritance_dependency(model),
+          source ? Digest::SHA256.hexdigest(source) : nil,
+          concern_sources.map { |n, code, path| [n, Digest::SHA256.hexdigest(code), app_relative_path(path) || path] },
+          included_modules.map(&:name),
+          extract_extended_modules(model).map(&:name),
+          memo_schema_facts(model, abstract: abstract, table_exists: table_exists, columns: columns, schema: schema),
+          memo_runtime_facts(model, abstract: abstract, table_exists: table_exists, callbacks: callbacks),
+          assoc_facts
+        ]
+        ModelUnitMemo.digest_inputs(payload)
+      rescue ModelUnitMemo::UnserializableValue
+        nil
+      end
+
+      def memo_schema_facts(model, abstract:, table_exists:, columns:, schema:)
+        table_id = if abstract
+                     nil
+                   else
+                     (@table_catalog ||= TableCatalog.from_runtime(consumer: self)).for_model(model)&.identifier
+                   end
+        [
+          abstract,
+          table_exists,
+          abstract ? nil : model.table_name,
+          abstract ? nil : model.primary_key,
+          database_name_for(model),
+          table_id,
+          table_exists ? model.column_names : [],
+          columns.map { |c| [c.name, c.type.to_s, c.sql_type, c.limit, c.null, c.default] },
+          schema[:indexes].map { |i| [i.name, i.columns, i.unique] },
+          schema[:foreign_keys].map do |fk|
+            [fk.from_table, fk.column, fk.to_table, fk.primary_key, fk.name, fk.on_delete, fk.on_update]
+          end
+        ]
+      end
+
+      def memo_runtime_facts(model, abstract:, table_exists:, callbacks:)
+        [
+          abstract ? nil : model.inheritance_column,
+          abstract ? false : sti_base?(model, table_exists: table_exists),
+          abstract ? false : sti_child?(model),
+          callbacks,
+          memo_callback_dispatch(model, callbacks),
+          extract_validations(model),
+          extract_enums(model),
+          extract_polymorphic_interfaces(model),
+          model.methods(false).sort,
+          filter_instance_methods(model.instance_methods(false)).sort,
+          extract_attribute_writers(model, table_exists: table_exists),
+          model.ancestors.map(&:name)
+        ]
+      end
+
+      def memo_association_facts(model)
+        model.reflect_on_all_associations.map do |assoc|
+          polymorphic = polymorphic_reflection?(assoc)
+          target = association_target(model, assoc)
+          through = assoc.options[:through]&.to_s
+          [
+            assoc.macro, assoc.name, target, polymorphic,
+            polymorphic ? application_constant?(target) : nil,
+            assoc.options.except(:through).each_with_object({}) do |(k, v), out|
+              out[k.to_s] = stable_option_digest_value(v)
+            end,
+            through,
+            through ? through_association_database(assoc) : nil,
+            through ? through_chain_models(assoc) : nil
+          ]
+        end
+      rescue NameError
+        nil
+      end
+
+      def stable_option_digest_value(value)
+        case value
+        when Proc
+          ['proc', value.source_location]
+        when Array
+          value.map { |item| stable_option_digest_value(item) }
+        when Hash
+          value.each_with_object({}) { |(k, v), out| out[k.to_s] = stable_option_digest_value(v) }
+        when nil, true, false, Integer, Float, String, Symbol
+          value
+        else
+          value.to_s
+        end
+      end
+
+      def memo_callback_dispatch(model, callbacks)
+        callbacks.map do |cb|
+          filter = cb[:filter]
+          next nil unless filter.is_a?(String) && filter.match?(/\A[a-zA-Z_]\w*[!?=]?\z/)
+          next nil unless model.method_defined?(filter) || model.private_method_defined?(filter)
+
+          chain = []
+          method = model.instance_method(filter)
+          while method
+            chain << [method.owner.name, method.source_location]
+            method = method.super_method
+          end
+          chain
+        rescue NameError
+          nil
         end
       end
     end
