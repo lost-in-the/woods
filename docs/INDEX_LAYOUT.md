@@ -120,8 +120,8 @@ families and `manifest.provenance.mode`; it is not Rails runtime evidence.
 
 ### Action-specific route dispatch (`target_member`)
 
-In `dependency_graph.json`, `route_dispatch` edges in `edges`, `variants`, and `reverse_via` may carry an additive
-`target_member` object beside `target` and `via`:
+In `dependency_graph.json`, `route_dispatch` edges may carry additive `target_member` metadata.
+It appears beside `target` and `via` in `edges`, `variants`, and `reverse_via`:
 
 ```json
 {
@@ -140,21 +140,21 @@ In `dependency_graph.json`, `route_dispatch` edges in `edges`, `variants`, and `
 }
 ```
 
-- Unit endpoints (`target` controller identifier, `type: "controller"`, and `via: "route_dispatch"`), graph reach,
-  PageRank, and shortest-path selection are unchanged; no method units are invented.
-- `resolution` is one of `resolved`, `inherited_gem_action`, `implicit_render`, `dynamic_action`, `missing_action`,
-  `unresolved_controller`, or `unresolved`.
-- Definition evidence (`owner`, `defined_in`, `file`, `line`, `column`) is resolved from the generation's `:controller`
-  node (`action_sources` and `inherited_gem_action_owners`), preserving inherited and concern-defined owners without
-  caching stale owner facts on route units.
+- Unit endpoints retain the controller identifier, `type: "controller"`, and `via: "route_dispatch"`.
+  Graph reach, PageRank, and shortest-path selection are unchanged; no method units are invented.
+- `resolution` is `resolved`, `inherited_gem_action`, `implicit_render`, or `dynamic_action`.
+  It can also be `missing_action`, `unresolved_controller`, or `unresolved`.
+- Definition evidence (`owner`, `defined_in`, `file`, `line`, `column`) comes from the generation's `:controller` node.
+  It uses `action_sources` and `inherited_gem_action_owners`, preserving inherited and concern-defined owners.
+  Route units do not cache stale owner facts.
 - Non-controller endpoints (`mount`, `redirect`, `rack_endpoint`) never carry `route_dispatch` or `target_member`.
-- Readers (`PublishedIndex#edges`, `TraversalEvidence`, `ShortestPath` / MCP `path`, and Markdown/Obsidian export)
-  preserve `target_member` when present and accept older indexes without it.
-- Adopting this feature on a pre-feature published index requires a full `woods:extract`. Readiness and build
-  fingerprints do not force a rebuild, and controller-only incremental extraction carries unchanged pre-feature route
-  edges without backfilling `target_member`.
-- On legacy `route_dispatch` edges, an absent `target_member` means dispatch evidence was **not captured** by the
-  writer, never `missing_action` or that the route has no action.
+- Readers preserve `target_member` when present and accept older indexes without it.
+  These include `PublishedIndex#edges`, `TraversalEvidence`, `ShortestPath`, MCP `path`, and Markdown/Obsidian export.
+- Adopting this feature on a pre-feature published index requires a full `woods:extract`.
+  Readiness and build fingerprints do not force a rebuild.
+  Controller-only incremental extraction carries unchanged pre-feature route edges without backfilling `target_member`.
+- On legacy `route_dispatch` edges, absent `target_member` means evidence was **not captured** by the writer.
+  It never means `missing_action` or that the route has no action.
 
 ### Constant-reference spans
 
