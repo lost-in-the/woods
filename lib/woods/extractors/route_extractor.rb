@@ -229,7 +229,7 @@ module Woods
         unit.namespace = extract_namespace(controller_class)
         unit.source_code = build_route_source(verb, path, controller, action, route)
         unit.metadata = build_route_metadata(verb, path, controller, action, route)
-        unit.dependencies = build_route_dependencies(controller_class)
+        unit.dependencies = build_route_dependencies(controller_class, action)
 
         locate(unit, route)
       rescue StandardError => e
@@ -549,12 +549,21 @@ module Woods
         end
       end
 
-      # Build dependencies linking route to its controller.
+      # Build dependencies linking route to its controller and routed action.
+      #
+      # Only the route-table action name is recorded here; owner and definition
+      # evidence are resolved from generation-bound controller records in
+      # {DependencyGraph} so controller edits never leave stale facts on carried
+      # route units.
       #
       # @param controller_class [String] The controller class name
+      # @param action [String, Symbol, nil] The routed action name
       # @return [Array<Hash>]
-      def build_route_dependencies(controller_class)
-        [{ type: :controller, target: controller_class, via: :route_dispatch }]
+      def build_route_dependencies(controller_class, action = nil)
+        dep = { type: :controller, target: controller_class, via: :route_dispatch }
+        action_name = action.to_s
+        dep[:target_member] = { kind: 'action', name: action_name } unless action_name.empty?
+        [dep]
       end
     end
   end

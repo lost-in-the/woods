@@ -843,6 +843,209 @@ RSpec.describe 'Booted-app extraction', :booted_app do
       expect(node['database']).to eq(expected_database)
     end
   end
+
+  describe 'action-specific route dispatch (WDS-271)' do
+    it 'publishes resolved target_member across graph, reverse_via, PublishedIndex, traversal, and path' do
+      require 'woods/published_index'
+      require 'woods/mcp/path_tool'
+
+      route_unit = find_unit(:routes, 'GET /posts')
+      expect(route_unit['dependencies']).to include(
+        'type' => 'controller', 'target' => 'PostsController', 'via' => 'route_dispatch',
+        'target_member' => { 'kind' => 'action', 'name' => 'index' }
+      )
+
+      graph = JSON.parse(File.read(File.join(payload_dir, 'dependency_graph.json')))
+      index_line = PostsController.instance_method(:index).source_location.last
+      create_line = PostsController.instance_method(:create).source_location.last
+
+      posts_get = graph['edges']['GET /posts'].find { |edge| edge['via'] == 'route_dispatch' }
+      posts_post = graph['edges']['POST /posts'].find { |edge| edge['via'] == 'route_dispatch' }
+      expect(posts_get['target_member']).to include(
+        'kind' => 'action', 'name' => 'index', 'resolution' => 'resolved',
+        'owner' => 'PostsController', 'defined_in' => 'PostsController',
+        'file' => 'app/controllers/posts_controller.rb', 'line' => index_line
+      )
+      expect(posts_post['target_member']).to include(
+        'kind' => 'action', 'name' => 'create', 'resolution' => 'resolved',
+        'owner' => 'PostsController', 'defined_in' => 'PostsController',
+        'file' => 'app/controllers/posts_controller.rb', 'line' => create_line
+      )
+
+      reverse_members = graph['reverse_via']['PostsController']
+                        .select { |rec| rec['via'] == 'route_dispatch' }
+                        .to_h { |rec| [rec['source'], rec['target_member']] }
+      expect(reverse_members['GET /posts']).to include('name' => 'index', 'resolution' => 'resolved')
+      expect(reverse_members['POST /posts']).to include('name' => 'create', 'resolution' => 'resolved')
+
+      Woods::PublishedIndex.open(@output_dir) do |index|
+        edge = index.edges(via: :route_dispatch).find { |e| e[:from] == 'GET /posts' }
+        expect(edge[:target_member]).to include('name' => 'index', 'resolution' => 'resolved',
+                                                'owner' => 'PostsController')
+      end
+
+      reader = Woods::MCP::IndexReader.new(@output_dir)
+      explained = reader.traverse_dependents('PostsController', depth: 1, explain: true)
+      explained_route = explained[:explanation][:edges].values.find do |edge|
+        edge[:source][:identifier] == 'GET /posts' && edge[:via] == 'route_dispatch'
+      end
+      expect(explained_route[:target_member]).to include('name' => 'index', 'resolution' => 'resolved',
+                                                         'owner' => 'PostsController')
+
+      path = Woods::MCP::PathTool.call(reader, from: 'GET /posts', to: 'Post')
+      expect(path).to include(found: true, hop_count: 2)
+      expect(path[:hops].first[:target_member]).to include(name: 'index', resolution: 'resolved',
+                                                           owner: 'PostsController')
+    end
+
+    it 'resolves inherited, concern, dynamic, missing, unresolved, and non-controller routes and stays fresh on edit' do
+      concern_rel = 'app/controllers/concerns/wds271_dispatch_concern.rb'
+      base_rel = 'app/controllers/wds271_base_controller.rb'
+      child_rel = 'app/controllers/wds271_items_controller.rb'
+      dynamic_rel = 'app/controllers/wds271_dynamic_controller.rb'
+      dynamic_view_rel = 'app/views/wds271_dynamic/anything.html.erb'
+      concern_path = Rails.root.join(concern_rel).to_s
+      base_path = Rails.root.join(base_rel).to_s
+      child_path = Rails.root.join(child_rel).to_s
+      dynamic_path = Rails.root.join(dynamic_rel).to_s
+      dynamic_view_path = Rails.root.join(dynamic_view_rel).to_s
+      inc_dir = Dir.mktmpdir('woods_wds271_inc')
+      full_dir = Dir.mktmpdir('woods_wds271_full')
+
+      FileUtils.mkdir_p(File.dirname(concern_path))
+      FileUtils.mkdir_p(File.dirname(dynamic_view_path))
+      File.write(concern_path, <<~RUBY)
+        # frozen_string_literal: true
+
+        module Wds271DispatchConcern
+          extend ActiveSupport::Concern
+
+          def from_concern
+            head :ok
+          end
+        end
+      RUBY
+      File.write(base_path, <<~RUBY)
+        # frozen_string_literal: true
+
+        class Wds271BaseController < ApplicationController
+          def from_parent
+            head :ok
+          end
+        end
+      RUBY
+      File.write(child_path, <<~RUBY)
+        # frozen_string_literal: true
+
+        class Wds271ItemsController < Wds271BaseController
+          include Wds271DispatchConcern
+
+          def own_action
+            head :ok
+          end
+        end
+      RUBY
+      File.write(dynamic_path, <<~RUBY)
+        # frozen_string_literal: true
+
+        class Wds271DynamicController < ApplicationController
+          def action_missing(_name)
+            head :ok
+          end
+        end
+      RUBY
+      File.write(dynamic_view_path, "<p>dynamic template</p>\n")
+
+      load concern_path
+      load base_path
+      load child_path
+      load dynamic_path
+
+      Rails.application.routes.draw do
+        get '/wds271/own', to: 'wds271_items#own_action'
+        get '/wds271/parent', to: 'wds271_items#from_parent'
+        get '/wds271/concern', to: 'wds271_items#from_concern'
+        get '/wds271/missing', to: 'wds271_items#nonexistent'
+        get '/wds271/dynamic', to: 'wds271_dynamic#anything'
+        get '/wds271/ghost', to: 'wds271_ghost#index'
+        get '/wds271/redirect', to: redirect('/wds271/own')
+      end
+
+      Woods::Extractor.new(output_dir: inc_dir).extract_all
+      inc_payload = Woods::Generation.new(output_dir: inc_dir).payload_dir
+      graph = JSON.parse(File.read(File.join(inc_payload, 'dependency_graph.json')))
+
+      expect(graph['edges']['GET /wds271/own'].first['target_member']).to include(
+        'kind' => 'action', 'name' => 'own_action', 'resolution' => 'resolved',
+        'owner' => 'Wds271ItemsController', 'defined_in' => 'Wds271ItemsController', 'file' => child_rel
+      )
+      expect(graph['edges']['GET /wds271/parent'].first['target_member']).to include(
+        'kind' => 'action', 'name' => 'from_parent', 'resolution' => 'resolved',
+        'owner' => 'Wds271BaseController', 'defined_in' => 'Wds271BaseController', 'file' => base_rel
+      )
+      expect(graph['edges']['GET /wds271/concern'].first['target_member']).to include(
+        'kind' => 'action', 'name' => 'from_concern', 'resolution' => 'resolved',
+        'owner' => 'Wds271DispatchConcern', 'defined_in' => 'Wds271DispatchConcern', 'file' => concern_rel
+      )
+      expect(graph['edges']['GET /wds271/missing'].first['target_member']).to eq(
+        'kind' => 'action', 'name' => 'nonexistent', 'resolution' => 'missing_action'
+      )
+      expect(graph['nodes']).to have_key('wds271_dynamic/anything.html.erb')
+      expect(graph['edges']['GET /wds271/dynamic'].first['target_member']).to eq(
+        'kind' => 'action', 'name' => 'anything', 'resolution' => 'dynamic_action'
+      )
+      expect(Woods::DependencyGraph.from_h(graph).edge_records('GET /wds271/dynamic').first[:target_member]).to eq(
+        kind: 'action', name: 'anything', resolution: 'dynamic_action'
+      )
+      expect(graph['edges']['GET /wds271/ghost'].first['target_member']).to eq(
+        'kind' => 'action', 'name' => 'index', 'resolution' => 'unresolved_controller'
+      )
+      expect(graph['edges']['GET /wds271/redirect (redirect)'].map { |edge| edge['via'] })
+        .not_to include('route_dispatch')
+
+      # Edit controller without touching config/routes.rb: remove `own_action`
+      File.write(child_path, <<~RUBY)
+        # frozen_string_literal: true
+
+        class Wds271ItemsController < Wds271BaseController
+          include Wds271DispatchConcern
+        end
+      RUBY
+      Wds271ItemsController.send(:remove_method, :own_action)
+      Wds271ItemsController.clear_action_methods! if Wds271ItemsController.respond_to?(:clear_action_methods!)
+
+      Woods::Extractor.new(output_dir: inc_dir).extract_changed([child_rel])
+      Woods::Extractor.new(output_dir: full_dir).extract_all
+
+      inc_after = JSON.parse(File.read(File.join(Woods::Generation.new(output_dir: inc_dir).payload_dir,
+                                                 'dependency_graph.json')))
+      full_after = JSON.parse(File.read(File.join(Woods::Generation.new(output_dir: full_dir).payload_dir,
+                                                  'dependency_graph.json')))
+
+      expect(inc_after['edges']['GET /wds271/own'].first['target_member']).to eq(
+        'kind' => 'action', 'name' => 'own_action', 'resolution' => 'missing_action'
+      )
+      expect(inc_after['edges']['GET /wds271/own']).to eq(full_after['edges']['GET /wds271/own'])
+      expect(inc_after['edges']['GET /wds271/dynamic']).to eq(full_after['edges']['GET /wds271/dynamic'])
+      expect(inc_after['edges']['GET /wds271/dynamic'].first['target_member']).to eq(
+        'kind' => 'action', 'name' => 'anything', 'resolution' => 'dynamic_action'
+      )
+      expect(Woods::DependencyGraph.from_h(inc_after).edge_records('GET /wds271/dynamic').first[:target_member]).to eq(
+        kind: 'action', name: 'anything', resolution: 'dynamic_action'
+      )
+      expect(inc_after['reverse_via']['Wds271ItemsController'])
+        .to eq(full_after['reverse_via']['Wds271ItemsController'])
+    ensure
+      %i[Wds271ItemsController Wds271BaseController Wds271DynamicController Wds271DispatchConcern].each do |const|
+        Object.send(:remove_const, const) if Object.const_defined?(const)
+      end
+      FileUtils.rm_f([concern_path, base_path, child_path, dynamic_path, dynamic_view_path])
+      FileUtils.rm_rf(File.dirname(dynamic_view_path)) if dynamic_view_path
+      Rails.application.reload_routes!
+      FileUtils.rm_rf(inc_dir) if inc_dir
+      FileUtils.rm_rf(full_dir) if full_dir
+    end
+  end
 end
 
 RSpec.describe 'Middleware extraction across Rails processes', :booted_app do

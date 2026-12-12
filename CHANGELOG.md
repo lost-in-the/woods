@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add additive `target_member` metadata to `route_dispatch` edges across `RouteExtractor`, `DependencyGraph`
+  (`edges`, `variants`, `reverse_via`, `dependents_detail`, `ShortestPath`), `PublishedIndex#edges`, MCP `path` /
+  `dependencies` / `dependents` (`explain: true`), and Obsidian/Markdown export.
+  Route units record only the route-table action name (`{ kind: "action", name }`), while `DependencyGraph` resolves
+  `resolution` (`resolved`, `inherited_gem_action`, `implicit_render`, `dynamic_action`, `missing_action`,
+  `unresolved_controller`, `unresolved`) and runtime-reflected `owner`/`defined_in`/`file`/`line`/`column` from
+  generation-bound controller records so controller edits never leave stale facts on carried route units.
+  Unit endpoints, `via` labels, graph reach, and shortest-path semantics remain unchanged.
+
 ### Documentation
 
 - Clarify the `2.2.1` `UnitFileRead` changelog entry and reopen `main` at `2.2.2.alpha` after the `2.2.1`, `2.1.2`, and `1.6.6` security releases.

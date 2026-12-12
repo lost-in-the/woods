@@ -120,7 +120,7 @@ module Woods
           others = Array(hop[:target_types]) - [hop[:target_type]]
           target = "#{hop[:target]} (#{hop[:target_type]}#{"; also #{others.join(', ')}" if others.any?})"
           via = hop[:via].empty? ? 'unlabelled' : hop[:via].join(', ')
-          "#{hop[:source]} (#{hop[:source_type]}) -[#{via}]-> #{target}#{evidence_marker(hop)}"
+          "#{hop[:source]} (#{hop[:source_type]}) -[#{via}]-> #{target}#{member_suffix(hop)}#{evidence_marker(hop)}"
         end
 
         # How well the path is supported, in one line ({Woods::EdgeEvidence}).
@@ -139,6 +139,22 @@ module Woods
         end
 
         private
+
+        # @return [String, nil]
+        def member_suffix(hop)
+          members = hop[:target_member] ? [hop[:target_member]] : Array(hop[:target_members])
+          return nil if members.empty?
+
+          " #{members.map { |member| format_member(member) }.join(', ')}"
+        end
+
+        def format_member(member)
+          name = member[:name] || member['name']
+          resolution = member[:resolution] || member['resolution']
+          owner = member[:owner] || member['owner']
+          details = [resolution, ("owner: #{owner}" if owner)].compact
+          details.empty? ? "##{name}" : "##{name} (#{details.join(', ')})"
+        end
 
         # @return [String, nil]
         def evidence_marker(hop)

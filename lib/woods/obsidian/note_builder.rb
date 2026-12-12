@@ -165,15 +165,29 @@ module Woods
         rows = depends_on.filter_map do |dep|
           target = dep[:target] || dep['target']
           via = dep[:via] || dep['via']
+          member = dep[:target_member] || dep['target_member']
           link = link(target, id)
           next unless link
 
-          [target.to_s, via.to_s, "- #{link}#{" — *#{via}*" if via}"]
+          member_label = format_target_member(member)
+          [target.to_s, via.to_s, member_label.to_s, "- #{link}#{" — *#{via}*" if via}#{member_label}"]
         end
         return nil if rows.empty?
 
-        lines = rows.sort_by { |target, via, _| [target, via] }.map(&:last)
+        lines = rows.sort_by { |target, via, member_label, _| [target, via, member_label] }.map(&:last)
         (['## Depends on'] + lines).join("\n")
+      end
+
+      def format_target_member(member)
+        return nil unless member.is_a?(Hash)
+
+        name = member[:name] || member['name']
+        return nil unless name
+
+        resolution = member[:resolution] || member['resolution']
+        owner = member[:owner] || member['owner']
+        details = [resolution, ("owner: #{owner}" if owner)].compact
+        details.empty? ? " (`##{name}`)" : " (`##{name}`, #{details.join(', ')})"
       end
 
       def used_by_section(id, used_by)

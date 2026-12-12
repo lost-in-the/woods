@@ -801,6 +801,15 @@ otherwise eligible files and the manifest records `metadata.git_filter: "unavail
   - `rack_endpoint`: any other Rack callable (`to: ApiFallback.new`, a lambda). `metadata.app` is its class name
 - Kinds are read from the live endpoint behind `route.app` (unwrapping `ActionDispatch::Routing::Mapper::Constraints`), never from the routes file. A blank verb (`mount`, `via: :all`) renders as `ANY`: `"ANY /cable (mount)"`, `"GET /settings (redirect)"`, `"GET / [subdomain=www] (redirect)"`
 - These units emit no `route_dispatch` edge. The one route still skipped is a controller route whose action is a dynamic path segment (`get ':action', controller: ...`): it names no single action
+- **Action-specific dispatch (`target_member`).**
+  Each controller route's `route_dispatch` dependency keeps `type: :controller`, `target` (the controller class), and
+  `via: :route_dispatch`, and adds `target_member: { kind: "action", name: "<action>" }`.
+  Route unit JSON stores only the route-table action name; `DependencyGraph` resolves `resolution` and runtime-reflected
+  `owner`, `defined_in`, `file`, `line`, and `column` from generation-bound controller node records (`action_sources`,
+  `inherited_gem_actions`, `action_missing`, and implicit view templates).
+  Controller edits therefore refresh published graph edges without re-running `RouteExtractor` or leaving stale owner
+  facts on carried route units.
+  Non-controller endpoints (`mount`, `redirect`, `rack_endpoint`) emit no `route_dispatch` edge and no `target_member`.
 - Since routes don't map to individual files, incremental re-extraction re-runs `RouteExtractor` wholesale whenever `config/routes.rb` or a file under `config/routes/` (a `draw` file) changes, it isn't skipped, just not diffed per file
 - **Source locations.** Where the runtime exposes `route.source_location` (Rails 7.1+ with `ActionDispatch::Routing::Mapper.route_source_locations` on, the development default), a route drawn in `config/routes.rb` or under `config/routes/` carries that file as its `file_path`, `metadata.line_number`, a `# Source:` line in its source, and a `{ type: :route_file, via: :drawn_in }` edge. A location in a gem, outside the route files, or pointing at a missing file is ignored. Older runtimes, and environments with the flag off, leave `file_path` empty
 - **`route_file` units.** `config/routes.rb` and every Ruby file under `config/routes/` is also a `route_file` unit identified by its path, whether or not locations are available. It holds the file's source (redacted like configuration source), `metadata.declarations` (the routing DSL calls the file makes, as `{ line, method, argument }`), `metadata.draws` with a `{ type: :route_file, via: :draw }` edge per `draw`, `metadata.source_locations`, and `metadata.routes` / `route_count` for the routes located in it. Declarations are a static reading of the file, not the routes the runtime expands them into

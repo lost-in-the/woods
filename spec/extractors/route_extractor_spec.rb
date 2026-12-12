@@ -239,7 +239,12 @@ RSpec.describe Woods::Extractors::RouteExtractor do
 
       expect(unit.identifier).to eq('ANY /404')
       expect(unit.metadata).to include(http_method: 'ANY', controller: 'errors', action: 'not_found')
-      expect(unit.dependencies).to include(type: :controller, target: 'ErrorsController', via: :route_dispatch)
+      expect(unit.dependencies).to include(
+        type: :controller,
+        target: 'ErrorsController',
+        via: :route_dispatch,
+        target_member: { kind: 'action', name: 'not_found' }
+      )
     end
 
     it 'renders the declaration as a match via: :all' do
@@ -270,11 +275,32 @@ RSpec.describe Woods::Extractors::RouteExtractor do
       allow(Rails).to receive(:respond_to?).with(:application).and_return(true)
     end
 
-    it 'links to controller as dependency' do
+    it 'links to controller as dependency with additive route-table action target_member' do
       unit = described_class.new.extract_all.first
       controller_deps = unit.dependencies.select { |d| d[:type] == :controller }
       expect(controller_deps.first[:target]).to eq('UsersController')
       expect(controller_deps.first[:via]).to eq(:route_dispatch)
+      expect(controller_deps.first[:target_member]).to eq(kind: 'action', name: 'index')
+    end
+
+    it 'keeps distinct action target_members for two routes on the same controller without caching owner facts' do
+      routes = [
+        build_route(verb: 'GET', path: '/users', controller: 'users', action: 'index'),
+        build_route(verb: 'POST', path: '/users', controller: 'users', action: 'create')
+      ]
+      routes_collection = double('RoutesCollection', routes: routes)
+      application = double('Application', routes: routes_collection)
+      stub_const('Rails', double('Rails', application: application, logger: logger))
+      allow(Rails).to receive(:respond_to?).with(:application).and_return(true)
+
+      units = described_class.new.extract_all
+      members = units.to_h { |u| [u.identifier, u.dependencies.first[:target_member]] }
+
+      expect(members).to eq(
+        'GET /users' => { kind: 'action', name: 'index' },
+        'POST /users' => { kind: 'action', name: 'create' }
+      )
+      expect(members.values.flat_map(&:keys).uniq).to eq(%i[kind name])
     end
 
     it 'all dependencies have :via key' do
@@ -465,8 +491,11 @@ RSpec.describe Woods::Extractors::RouteExtractor do
         #
         # get '/settings', to: 'settings#show'
       SOURCE
-      expect(controller_unit.dependencies).to eq([{ type: :controller, target: 'SettingsController',
-                                                    via: :route_dispatch }])
+      expect(controller_unit.dependencies).to eq([
+                                                   { type: :controller, target: 'SettingsController',
+                                                     via: :route_dispatch,
+                                                     target_member: { kind: 'action', name: 'show' } }
+                                                 ])
     end
   end
 

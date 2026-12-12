@@ -411,5 +411,36 @@ RSpec.describe Woods::PublishedIndex do
       expect(Woods::PublishedIndex::EdgeShaper.dependents(graph, 'Account', 'belongs_to'))
         .to eq(%w[Order Invoice BillingJob])
     end
+
+    it 'preserves additive target_member on primary and variant route_dispatch edges' do
+      member = { 'kind' => 'action', 'name' => 'index', 'resolution' => 'resolved',
+                 'owner' => 'PostsController', 'defined_in' => 'PostsController',
+                 'file' => 'app/controllers/posts_controller.rb', 'line' => 6 }
+      variant_member = { 'kind' => 'action', 'name' => 'create', 'resolution' => 'missing_action' }
+      graph = {
+        'edges' => {
+          'GET /posts' => [{ 'target' => 'PostsController', 'via' => 'route_dispatch', 'target_member' => member }],
+          'Comment' => [{ 'target' => 'Post', 'via' => 'belongs_to' }]
+        },
+        'variants' => [
+          {
+            'identifier' => 'POST /posts',
+            'edges' => [{ 'target' => 'PostsController', 'via' => 'route_dispatch',
+                          'target_member' => variant_member }]
+          }
+        ]
+      }
+
+      dispatches = Woods::PublishedIndex::EdgeShaper.call(graph, via: 'route_dispatch')
+      expect(dispatches).to eq([
+                                 { from: 'GET /posts', to: 'PostsController', via: 'route_dispatch',
+                                   through: nil, through_db: nil, disable_joins: false, target_member: member },
+                                 { from: 'POST /posts', to: 'PostsController', via: 'route_dispatch',
+                                   through: nil, through_db: nil, disable_joins: false,
+                                   target_member: variant_member }
+                               ])
+      non_dispatch = Woods::PublishedIndex::EdgeShaper.call(graph, via: 'belongs_to').first
+      expect(non_dispatch).not_to have_key(:target_member)
+    end
   end
 end

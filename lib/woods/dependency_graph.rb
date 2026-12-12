@@ -4,6 +4,7 @@ require 'set'
 require 'json'
 require_relative 'source_contributors'
 require_relative 'shortest_path'
+require_relative 'route_dispatch_target'
 
 module Woods
   # DependencyGraph tracks relationships between code units for:
@@ -50,8 +51,8 @@ module Woods
     # node and this is what coverage reads.
     NODE_ATTRIBUTE_KEYS = %i[
       database table foreign_key_tables package enforce_dependencies commit_count change_frequency kind source_paths
-      actions inherited_gem_actions action_missing route_action container lines loc unresolved_render_count
-      fact_actions git_sources
+      actions action_sources inherited_gem_actions inherited_gem_action_owners action_missing route_action container
+      lines loc unresolved_render_count fact_actions git_sources
     ].freeze
 
     # The node summaries this writer publishes for every unit (#837), listed
@@ -79,8 +80,9 @@ module Woods
     # Optional edge keys beyond target and via. `through` is the through
     # association name; `through_db` is the through model's resolved
     # database, emitted only when present; `disable_joins` is emitted only
-    # when true.
-    EDGE_ATTRIBUTE_KEYS = %i[through through_db disable_joins].freeze
+    # when true; `target_member` is an additive member-target hash (such as a
+    # route's dispatched controller action and its resolved owner/source).
+    EDGE_ATTRIBUTE_KEYS = %i[through through_db disable_joins target_member].freeze
 
     def initialize
       @nodes = {}      # identifier => { type => { type:, file_path:, namespace: } }
@@ -93,6 +95,8 @@ module Woods
       @suffix_groups = nil
       @pagerank = nil
       @structural_graph = nil
+      @implicit_render_actions = nil
+      @template_actions = nil
     end
 
     # Register a unit in the graph.
@@ -289,6 +293,8 @@ module Woods
       @suffix_groups = nil
       @pagerank = nil
       @structural_graph = nil
+      @implicit_render_actions = nil
+      @template_actions = nil
     end
     private :invalidate_derived
 
@@ -377,7 +383,7 @@ module Woods
     # @param type [Symbol, nil] one registered type, or every one when nil
     # @return [Array<Hash>] `{ target:, via:, through?, disable_joins? }`
     def edge_records(identifier, type: nil)
-      edges_for(identifier, type).map(&:dup)
+      edges_for(identifier, type).map { |edge| detached_snapshot(resolved_edge(edge)) }
     end
 
     # Identifiers defined by a given file path.
@@ -721,11 +727,19 @@ module Woods
       entries = (@reverse[identifier] || []).flat_map do |source|
         sorted_nodes(@nodes[source] || {}).flat_map do |type, node|
           Array(@edges[source]&.[](type)).filter_map do |edge|
-            { type: node[:type], identifier: source, via: edge[:via] } if edge[:target] == identifier
+            next unless edge[:target] == identifier
+
+            resolved = resolved_edge(edge)
+            entry = { type: node[:type], identifier: source, via: resolved[:via] }
+            entry[:target_member] = detached_snapshot(resolved[:target_member]) if resolved[:target_member]
+            entry
           end
         end
       end
-      entries.sort_by { |entry| [entry[:identifier], entry[:type].to_s, entry[:via].to_s] }
+      entries.sort_by do |entry|
+        [entry[:identifier], entry[:type].to_s, entry[:via].to_s,
+         entry.dig(:target_member, :kind).to_s, entry.dig(:target_member, :name).to_s]
+      end
     end
 
     # A shortest chain of forward edges from one unit to another: how +from+
@@ -948,9 +962,16 @@ module Woods
       attrs[:container] = container[:kind] if container.is_a?(Hash) && !container[:kind].nil?
       attrs.merge!(source_size_attributes(metadata[:source_size] || metadata['source_size']))
       attrs[:actions] = metadata[:actions] if unit.type == :controller && metadata[:actions].is_a?(Array)
-      gem_actions = metadata[:inherited_gem_actions]
+      action_sources = metadata[:action_sources] || metadata['action_sources']
+      if unit.type == :controller && action_sources.is_a?(Hash) && action_sources.any?
+        normalized_sources = RouteDispatchTarget.normalize_action_sources(action_sources)
+        attrs[:action_sources] = normalized_sources if normalized_sources.any?
+      end
+      gem_actions = metadata[:inherited_gem_actions] || metadata['inherited_gem_actions']
       if unit.type == :controller && gem_actions.is_a?(Hash) && gem_actions.any?
         attrs[:inherited_gem_actions] = gem_actions.keys
+        gem_owners = RouteDispatchTarget.normalize_owner_map(gem_actions)
+        attrs[:inherited_gem_action_owners] = gem_owners if gem_owners.any?
       end
       attrs[:action_missing] = true if unit.type == :controller && metadata[:action_missing] == true
       attrs[:route_action] = metadata[:action] if unit.type == :route && metadata[:controller] && metadata[:action]
@@ -1181,8 +1202,9 @@ module Woods
       @edges.each do |source, by_type|
         by_type.each do |type, edges|
           edges.each do |edge|
-            record = { source: source, source_type: type }.merge(edge.except(:target))
-            (buckets[edge[:target]] ||= []) << record
+            resolved = resolved_edge(edge)
+            record = { source: source, source_type: type }.merge(resolved.except(:target))
+            (buckets[resolved[:target]] ||= []) << record
           end
         end
       end
@@ -1235,10 +1257,70 @@ module Woods
     def primary_edges
       @edges.each_with_object({}) do |(identifier, by_type), edges|
         primary_type = primary_type_for(identifier, by_type)
-        edges[identifier] = by_type.fetch(primary_type, []).map(&:dup)
+        edges[identifier] = by_type.fetch(primary_type, []).map { |edge| resolved_edge(edge) }
       end
     end
     private :primary_edges
+
+    # Resolve any additive `target_member` against the generation's current
+    # `:controller` node so controller edits never leave stale owner facts on
+    # carried route edges.
+    #
+    # @param edge [Hash]
+    # @return [Hash] detached copy
+    def resolved_edge(edge)
+      member = edge[:target_member]
+      return edge.dup unless member
+
+      resolved = RouteDispatchTarget.resolve(
+        member,
+        controller_node: @nodes.dig(edge[:target], :controller),
+        template_actions: -> { implicit_render_actions(edge[:target]) }
+      )
+      edge.merge(target_member: resolved)
+    end
+    private :resolved_edge
+
+    # Actions Rails can serve for +controller+ by rendering an implicit template
+    # owned by the controller or one of its `:inheritance` ancestors.
+    #
+    # @param controller [String]
+    # @return [Set<String>]
+    def implicit_render_actions(controller)
+      (@implicit_render_actions ||= {})[controller] ||=
+        controller_lineage(controller).each_with_object(Set.new) do |owner, actions|
+          actions.merge(template_actions.fetch(owner, []))
+        end
+    end
+    private :implicit_render_actions
+
+    def controller_lineage(controller)
+      lineage = []
+      pending = [controller]
+      while (current = pending.shift)
+        next if lineage.include?(current)
+
+        lineage << current
+        Array(@edges.dig(current, :controller)).each do |edge|
+          pending << edge[:target] if edge[:via] == :inheritance
+        end
+      end
+      lineage
+    end
+    private :controller_lineage
+
+    def template_actions
+      @template_actions ||= units_of_type(:view_template).each_with_object({}) do |identifier, owners|
+        name = File.basename(identifier)
+        next if name.start_with?('_')
+
+        action = name.split('.', 2).first
+        Array(@edges.dig(identifier, :view_template)).each do |edge|
+          (owners[edge[:target]] ||= Set.new) << action if edge[:via] == :view_render
+        end
+      end
+    end
+    private :template_actions
 
     # Every non-primary node, flattened for serialization. Each record carries
     # its own edges, so a variant round-trips whole.
@@ -1255,7 +1337,7 @@ module Woods
             namespace: node[:namespace]
           }.merge(node.slice(*NODE_ATTRIBUTE_KEYS)).merge(
             # Copied like {#primary_edges} — see EXTB-11.
-            edges: (@edges[identifier]&.[](type) || []).map(&:dup)
+            edges: (@edges[identifier]&.[](type) || []).map { |edge| resolved_edge(edge) }
           )
         end
       end
@@ -1395,6 +1477,8 @@ module Woods
       case key
       when :source_paths, :foreign_key_tables, :actions, :inherited_gem_actions, :fact_actions
         Array(value).map(&:to_s).uniq.sort
+      when :action_sources then RouteDispatchTarget.normalize_action_sources(value)
+      when :inherited_gem_action_owners then RouteDispatchTarget.normalize_owner_map(value)
       when :commit_count, :lines, :loc, :unresolved_render_count, :git_sources then value.to_i
       when :enforce_dependencies then [true, false].include?(value) ? value : value.to_s
       when :action_missing then value == true
@@ -1434,6 +1518,9 @@ module Woods
 
         if key == :disable_joins
           attrs[key] = true if value == true
+        elsif key == :target_member
+          normalized = RouteDispatchTarget.normalize_member(value)
+          attrs[key] = normalized if normalized
         else
           attrs[key] = value.to_s unless value.to_s.empty?
         end
