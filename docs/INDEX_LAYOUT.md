@@ -121,7 +121,7 @@ families and `manifest.provenance.mode`; it is not Rails runtime evidence.
 ### Action-specific route dispatch (`target_member`)
 
 In `dependency_graph.json`, `route_dispatch` edges may carry additive `target_member` metadata.
-It appears beside `target` and `via` in `edges`, `variants`, and `reverse_via`:
+Forward records in `edges` and `variants` place it beside `target` and `via`:
 
 ```json
 {
@@ -136,6 +136,24 @@ It appears beside `target` and `via` in `edges`, `variants`, and `reverse_via`:
     "file": "app/controllers/posts_controller.rb",
     "line": 6,
     "column": 2
+  }
+}
+```
+
+In `reverse_via`, the target is the bucket key, not a field on each record.
+Each reverse record identifies the caller with `source` and `source_type`:
+
+```json
+{
+  "reverse_via": {
+    "PostsController": [
+      {
+        "source": "GET /posts",
+        "source_type": "route",
+        "via": "route_dispatch",
+        "target_member": { "kind": "action", "name": "index", "resolution": "resolved" }
+      }
+    ]
   }
 }
 ```
