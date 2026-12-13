@@ -47,7 +47,7 @@ module Woods
             next unless seen_edges.add?(edge_key)
 
             lines << if via
-                       "  #{node_id} -->|#{via}| #{target_id}"
+                       "  #{node_id} -->|#{escape_edge_label(via)}| #{target_id}"
                      else
                        "  #{node_id} --> #{target_id}"
                      end
@@ -82,7 +82,7 @@ module Woods
 
         # Render subgraphs per type
         by_type.each do |type, identifiers|
-          lines << "  subgraph #{type}"
+          lines << "  subgraph #{sanitize_id(type)}"
           identifiers.each do |id|
             node_id = sanitize_id(id)
             lines << "    #{node_id}[\"#{escape_label(id)}\"]"
@@ -105,7 +105,7 @@ module Woods
             next unless seen_edges.add?(edge_key)
 
             lines << if edge[:via]
-                       "  #{sanitize_id(source)} -->|#{edge[:via]}| #{sanitize_id(target)}"
+                       "  #{sanitize_id(source)} -->|#{escape_edge_label(edge[:via])}| #{sanitize_id(target)}"
                      else
                        "  #{sanitize_id(source)} --> #{sanitize_id(target)}"
                      end
@@ -148,7 +148,7 @@ module Woods
 
             lines << "  #{receiver_id}[\"#{escape_label(receiver)}\"]" if seen_nodes.add?(receiver_id)
 
-            label = [category, method_name].compact.join(': ')
+            label = escape_edge_label([category, method_name].compact.join(': '))
             lines << "  #{node_id} -->|#{label}| #{receiver_id}"
           end
         end
@@ -265,7 +265,11 @@ module Woods
       # @param label [String] Raw label text
       # @return [String] Escaped label
       def escape_label(label)
-        label.to_s.gsub('"', '&quot;')
+        label.to_s.gsub(/[\x00-\x1f\x7f`]/, ' ').gsub('"', '&quot;').squeeze(' ').strip
+      end
+
+      def escape_edge_label(label)
+        label.to_s.gsub(/[\x00-\x1f\x7f|`"]/, ' ').squeeze(' ').strip
       end
 
       # Determine Mermaid node shape based on dominant transformation category.

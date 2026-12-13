@@ -152,7 +152,9 @@ module Woods
         begin
           attempt += 1
           yield
-        rescue CircuitOpenError, ArgumentError, Embedding::InputLimitError
+        rescue CircuitOpenError, ArgumentError, Embedding::InputLimitError, Embedding::Provider::ConnectionBusy
+          # A busy connection means another call is still stuck on the same
+          # exchange; waiting and asking again would only queue behind it.
           raise
         rescue StandardError => e
           raise e if attempt > @max_retries || !retryable_error?(e)

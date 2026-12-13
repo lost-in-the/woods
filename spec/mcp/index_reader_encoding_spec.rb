@@ -90,7 +90,7 @@ RSpec.describe Woods::MCP::IndexReader do
 
         in_us_ascii_locale do
           expect { operation == :typed ? reader.find_unit('Café', type: 'model') : reader.each_unit.to_a }
-            .to raise_error(JSON::ParserError, /UTF-8/)
+            .to raise_error(IOError, /invalid UTF-8 in unit file/)
         end
       end
     end
@@ -116,7 +116,7 @@ RSpec.describe Woods::MCP::IndexReader do
       end
 
       expect { in_us_ascii_locale { reader.find_unit('Café', type: 'model') } }
-        .to raise_error(IOError, /symlink unit file/)
+        .to raise_error(IOError, /symlink unit file: .* \(Errno::ELOOP\)/)
     end
 
     it 'rejects a unit replaced with a FIFO before opening without blocking' do

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative '../index_file'
 require_relative 'local_corpus_stats'
 require_relative 'search_text'
 
@@ -409,6 +410,7 @@ module Woods
         LOCK_ATTEMPTS = 3
 
         # @param database [String, Pathname] Database file, or ":memory:" for an explicit in-memory store
+        # @raise [Woods::IndexFile::Refused] when the database or a journal is a link or not a regular file
         def initialize(database:)
           begin
             require 'sqlite3'
@@ -419,7 +421,7 @@ module Woods
                   "`config.metadata_store = :in_memory` if you don't need cross-process persistence."
           end
           database = database.to_s
-          FileUtils.mkdir_p(File.dirname(File.expand_path(database))) unless database == ':memory:'
+          refuse_unsafe_database!(database) unless database == ':memory:'
           @db = ::SQLite3::Database.new(database)
           @db.results_as_hash = true
           # SQLite's busy handler only helps when it is set. Two processes
@@ -430,6 +432,31 @@ module Woods
           @db.busy_timeout = 5_000
           create_table
         end
+
+        # SQLite opens the database and its journals by name and writes to
+        # them, so each must be a regular file or absent
+        # ({Woods::IndexFile.regular_file?}). The directory holding them is
+        # the index root (or one an operator chose), which may be a link.
+        #
+        # @raise [Woods::IndexFile::Refused]
+        def refuse_unsafe_database!(database)
+          path = File.expand_path(database)
+          root, relative = Woods::IndexFile.host_index_path(Woods::IndexFile.configured_index_dir, path)
+          if root
+            parent_rel = File.dirname(relative)
+            Woods::IndexFile.writable_directory(root, parent_rel, create: true) unless parent_rel == '.'
+            ['', '-wal', '-shm', '-journal'].each do |suffix|
+              Woods::IndexFile.regular_file?(root, "#{relative}#{suffix}", writable: true)
+            end
+          else
+            directory = File.dirname(path)
+            FileUtils.mkdir_p(directory)
+            ['', '-wal', '-shm', '-journal'].each do |suffix|
+              Woods::IndexFile.regular_file?(directory, "#{File.basename(path)}#{suffix}", writable: true)
+            end
+          end
+        end
+        private :refuse_unsafe_database!
 
         # @see Interface#store
         # @raise [ArgumentError] if +metadata+ carries no type key
@@ -469,7 +496,7 @@ module Woods
           row = @db.get_first_row('SELECT data FROM units WHERE id = ?', [id])
           return nil unless row
 
-          JSON.parse(row['data'])
+          Woods::IndexFile.parse_json(row['data'], 'a metadata store row', expect: Hash)
         end
 
         # @see Interface#find_batch
@@ -479,7 +506,7 @@ module Woods
           placeholders = Array.new(ids.size, '?').join(', ')
           rows = @db.execute("SELECT id, data FROM units WHERE id IN (#{placeholders})", ids)
           rows.to_h do |row|
-            [row['id'], JSON.parse(row['data'])]
+            [row['id'], Woods::IndexFile.parse_json(row['data'], 'a metadata store row', expect: Hash)]
           end
         end
 
@@ -595,7 +622,7 @@ module Woods
         # @param row [Hash] Database row with 'id' and 'data' keys
         # @return [Hash] Parsed metadata with 'id' key set
         def parse_row(row)
-          parsed = JSON.parse(row['data'])
+          parsed = Woods::IndexFile.parse_json(row['data'], 'a metadata store row', expect: Hash)
           parsed['id'] = row['id']
           parsed
         end

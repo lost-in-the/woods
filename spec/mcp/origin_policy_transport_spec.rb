@@ -55,7 +55,7 @@ RSpec.describe 'HTTP origin policy with the real MCP transport' do
         [[], 'https://localhost:443', 'localhost', 200],
         [[], 'http://[::1]:9292', '[::1]:9292', 200],
         [[], nil, '[::1]:9292', 200],
-        [[], nil, nil, 200],
+        [[], nil, nil, 403],
         [[], 'http://localhost', nil, 403],
         [[], '', 'localhost:9292', 403],
         [[], 'null', 'localhost:9292', 403],

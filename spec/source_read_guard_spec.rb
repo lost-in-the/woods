@@ -39,9 +39,7 @@ module SourceReadGuard
     ['lib/woods/extractors/config_file_extractor.rb', 'read_outline'] =>
       'reports invalid UTF-8 as parse_error metadata (its own contract), never scrubs',
     ['lib/woods/extractors/test_support_catalog.rb', 'analyze'] =>
-      'refuses invalid UTF-8 with ArgumentError (documented contract), never scrubs',
-    ['lib/woods/extractors/external_consumer_declarations.rb', 'load_file'] =>
-      'a declaration file with invalid UTF-8 is a configuration error, not source to scrub'
+      'refuses invalid UTF-8 with ArgumentError (documented contract), never scrubs'
   }.freeze
 
   # Collects receiver-qualified File/IO reads with their enclosing method.

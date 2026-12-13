@@ -235,6 +235,18 @@ RSpec.describe Woods::Extractors::ScheduledJobExtractor do
       end
     end
 
+    it 'rejects YAML alias bombs in recurring.yml without expanding them' do
+      create_file('config/recurring.yml', <<~YAML)
+        a: &a [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]
+        c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]
+        d: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]
+        e: &e [*d, *d, *d, *d, *d, *d, *d, *d, *d, *d]
+      YAML
+      expect(Rails.logger).to receive(:error).with(/YAML expansion node limit exceeded/)
+      expect(described_class.new.extract_all).to eq([])
+    end
+
     it 'selects custom environment sections and respects an empty active section' do
       path = create_file('config/recurring.yml', <<~YAML)
         production: &production

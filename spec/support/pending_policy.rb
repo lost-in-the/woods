@@ -38,6 +38,10 @@ module PendingPolicy
      'Woods::Operator::PipelineGuard#state_status reports :permission_denied for a state file ' \
      'this process cannot read, distinct from :corrupt',
      'requires non-root: chmod 0o000 does not stop root from reading', -> { Process.uid.zero? }],
+    ['spec/published_index_unit_read_errors_spec.rb',
+     'Reading a listed unit file that cannot be read when the unit file cannot be opened ' \
+     'raises IOError from PublishedIndex#unit and IndexReader#find_unit',
+     'file permissions do not bind the root user', -> { Process.uid.zero? }],
     ['spec/mcp/tasks/pipeline_tasks_spec.rb',
      'pipeline tools and the Tasks extension when opted-in task storage is read-only ' \
      'fails closed without starting untrackable work',

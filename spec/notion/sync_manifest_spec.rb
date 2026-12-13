@@ -167,7 +167,7 @@ RSpec.describe Woods::Notion::SyncManifest do
 
       reloaded = nil
       expect { reloaded = described_class.new(path: path, database_ids: database_ids) }
-        .to output(/scope "data_models".*db-OLD/im).to_stderr
+        .to output(/discarding a notion sync manifest scope .*written for another database/i).to_stderr
       expect(reloaded.unchanged?('data_models', 'users', 'h')).to be(false)
       expect(reloaded.unchanged?('columns', 'users.id', 'h')).to be(true)
     end
@@ -180,7 +180,7 @@ RSpec.describe Woods::Notion::SyncManifest do
 
       reloaded = nil
       expect { reloaded = described_class.new(path: path, database_ids: { data_models: 'db-models' }) }
-        .to output(/scope "columns"/i).to_stderr
+        .to output(/discarding a notion sync manifest scope .*written for another database/i).to_stderr
       expect(reloaded).to be_empty
     end
 
@@ -266,7 +266,7 @@ RSpec.describe Woods::Notion::SyncManifest do
     # new" is always a correct answer.
     before do
       File.write(path, '{}')
-      allow(Woods::AtomicFile).to receive(:read).and_raise(Errno::EACCES, path)
+      allow(Woods::IndexFile).to receive(:read).and_raise(Errno::EACCES, path)
     end
 
     it 'starts empty rather than raising' do

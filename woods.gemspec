@@ -84,8 +84,8 @@ Gem::Specification.new do |spec|
   # The floor is json_schemer's own. Remove this line once either gem fixes it.
   spec.add_dependency 'regexp_parser', '>= 2.0', '!= 2.13.2'
   # Older supported Active Support encoders pass quirks_mode, removed in JSON 3.
-  spec.add_dependency 'json', '>= 2.19.9', '< 3'
-  spec.add_dependency 'msgpack', '>= 1.8.2', '< 2'
+  spec.add_dependency 'json', '>= 2.21.2', '< 3'
+  spec.add_dependency 'msgpack', '>= 1.8.7', '< 2'
   # `prism` ships in stdlib on Ruby 3.3+; the gem fills the gap for 3.0–3.2.
   # Woods::Ast::Parser auto-detects Prism vs the parser gem — this dep
   # guarantees the Prism path on the lower Ruby range so parsing stays

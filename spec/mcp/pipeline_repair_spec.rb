@@ -183,7 +183,7 @@ RSpec.describe 'Index MCP pipeline repair contract' do
     File.write(guard_state_path, '{not-json')
     server
     allow(File).to receive(:open).and_call_original
-    allow(File).to receive(:open).with(guard_state_path, File::RDWR).and_raise(Errno::EACCES)
+    allow(File).to receive(:open).with(guard_state_path, File::RDWR | File::NOFOLLOW | File::NONBLOCK).and_raise(Errno::EACCES)
 
     result = repair('reset_cooldowns')
 
@@ -191,6 +191,33 @@ RSpec.describe 'Index MCP pipeline repair contract' do
     expect(result.dig('structuredContent', 'data')).to be_nil
     expect(File.binread(guard_state_path)).to eq('{not-json')
     expect(guard.allow?(:extraction)).to be(false)
+  end
+
+  context 'when the guard state directory is a link' do
+    let(:outside) { Dir.mktmpdir('woods-mcp-repair-outside') }
+    let(:guard) do
+      linked = File.join(state_dir, 'guard-state')
+      File.symlink(outside, linked)
+      Woods::Operator::PipelineGuard.new(state_dir: linked, cooldown: 300)
+    end
+
+    after { FileUtils.rm_rf(outside) }
+
+    it 'refuses to reset cooldowns through it and names the real remedy' do
+      File.write(File.join(outside, 'pipeline_guard.json'), '{}')
+      result = repair('reset_cooldowns')
+      expect(result['isError']).to be(true)
+      expect(result.dig('_meta', 'error_code')).to eq('cooldown_state_dir_refused')
+      expect(result.dig('_meta', 'repaired')).to be(false)
+      expect(result.dig('content', 0, 'text')).to include('state directory is a link').and include('state_dir')
+      expect(result.dig('content', 0, 'text')).not_to include('pipeline_guard.json')
+      expect(File.read(File.join(outside, 'pipeline_guard.json'))).to eq('{}')
+    end
+
+    it 'reports the refused directory, not corrupt state, when a pipeline tool checks the cooldown' do
+      response = Woods::MCP::Server.send(:cooldown_error, guard, :extraction, 'pipeline_extract')
+      expect(response.to_h.dig(:_meta, :error_code)).to eq(:cooldown_state_dir_refused)
+    end
   end
 
   def repair(action)

@@ -18,9 +18,14 @@ RSpec.describe Woods::MCP::OriginGuard do
   describe 'default (loopback-only) policy' do
     subject(:middleware) { described_class.new(inner_app) }
 
-    it 'allows requests with no Origin header (curl, server-to-server)' do
-      status, = call(middleware, origin: nil)
+    it 'allows requests with no Origin header and a loopback Host (curl, server-to-server)' do
+      status, = call(middleware, origin: nil, host: 'localhost')
       expect(status).to eq(200)
+    end
+
+    it 'rejects requests with no Host header' do
+      status, = call(middleware, origin: nil, host: nil)
+      expect(status).to eq(403)
     end
 
     it 'refuses invalid host encoding with a valid origin instead of raising' do

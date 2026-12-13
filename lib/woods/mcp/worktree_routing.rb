@@ -5,6 +5,7 @@ require 'open3'
 require 'pathname'
 require_relative '../atomic_file'
 require_relative '../generation'
+require_relative '../index_file'
 require_relative '../git_command'
 require_relative 'index_reader'
 
@@ -224,8 +225,8 @@ module Woods
         end
 
         def recorded_root
-          path = @default_reader.payload_dir.join('source_inputs.json')
-          data = JSON.parse(AtomicFile.read_contained(path, root: @default_reader.payload_dir))
+          text = IndexFile.read(@default_reader.payload_dir, 'source_inputs.json')
+          data = IndexFile.parse_json(text, 'source_inputs.json', expect: Hash)
           root = data.is_a?(Hash) ? data['root'] : nil
           root.is_a?(String) && root.start_with?('/') ? root : nil
         rescue StandardError

@@ -55,7 +55,7 @@ RSpec.describe 'Incremental writer baseline compatibility' do
       previous = artifacts
 
       expect { extractor.send(:prepare_incremental_run, operation: operation) }
-        .to raise_error(Woods::ExtractionError, /1\.6\.3.*woods:extract/)
+        .to raise_error(Woods::ExtractionError, /major version below 2.*woods:extract/)
       expect(artifacts).to eq(previous)
     end
   end

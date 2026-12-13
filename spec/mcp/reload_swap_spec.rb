@@ -98,7 +98,7 @@ RSpec.describe 'Index MCP transactional store reload' do
       old_identifier_map = reader.send(:identifier_map)
 
       allow(Woods::Storage::Snapshotter::Vector).to receive(:load_dump_dir)
-        .and_raise(RuntimeError, 'vectors.bin truncated')
+        .and_raise(IOError, 'vectors.bin truncated')
 
       response = call_tool('reload')
 
@@ -128,7 +128,7 @@ RSpec.describe 'Index MCP transactional store reload' do
     it 'exposes the reload condition additively through woods_status' do
       server
       allow(Woods::Storage::Snapshotter::Vector).to receive(:load_dump_dir)
-        .and_raise(RuntimeError, 'vectors.bin unreadable')
+        .and_raise(IOError, 'vectors.bin unreadable')
       call_tool('reload')
 
       status = parse_response(call_tool('woods_status'))
@@ -210,7 +210,8 @@ RSpec.describe 'Index MCP transactional store reload' do
       expect(response.meta[:phase]).to eq('reload')
       expect(response.meta[:generation]).to eq(1)
       expect(response.meta[:stores]).to eq(%w[vector])
-      expect(response.meta[:reason]).to include('qdrant')
+      expect(response.meta[:reason]).to include('vector_store')
+      expect(response.meta[:reason]).not_to include('qdrant')
       expect(response.meta[:reason]).to include('InMemory')
       expect(response.meta[:reason]).to include('nothing was swapped')
 
@@ -225,7 +226,8 @@ RSpec.describe 'Index MCP transactional store reload' do
       status = parse_response(call_tool('woods_status'))
       failure = status.dig('bootstrap', 'reload_failure')
       expect(failure).to include('phase' => 'reload', 'generation' => 1, 'stores' => %w[vector])
-      expect(failure['reason']).to include('qdrant')
+      expect(failure['reason']).to include('vector_store')
+      expect(failure['reason']).not_to include('qdrant')
 
       # The old retriever still answers queries.
       retrieval = call_tool('codebase_retrieve', query: 'AlphaUnit model')
@@ -276,7 +278,7 @@ RSpec.describe 'Index MCP transactional store reload' do
       server
       old_vector_store = retriever.vector_store
       allow(Woods::Storage::Snapshotter::Vector).to receive(:load_dump_dir)
-        .and_raise(RuntimeError, 'vectors.bin truncated')
+        .and_raise(IOError, 'vectors.bin truncated')
       call_tool('reload')
       expect(state.reload_failed?).to be(true)
 

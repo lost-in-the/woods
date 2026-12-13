@@ -186,7 +186,7 @@ RSpec.describe Woods::Unblocked::SyncManifest do
     # always a correct answer.
     before do
       File.write(path, '{}')
-      allow(Woods::AtomicFile).to receive(:read).and_raise(Errno::EACCES, path)
+      allow(Woods::IndexFile).to receive(:read).and_raise(Errno::EACCES, path)
     end
 
     it 'starts empty rather than raising' do

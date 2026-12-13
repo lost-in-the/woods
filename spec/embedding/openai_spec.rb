@@ -279,6 +279,7 @@ RSpec.describe Woods::Embedding::Provider::OpenAI do
       allow(retry_http).to receive(:keep_alive_timeout=)
       allow(retry_http).to receive(:start).and_return(retry_http)
       allow(retry_http).to receive(:started?).and_return(true)
+      allow(retry_http).to receive(:finish)
       allow(retry_http).to receive(:request).and_return(success_response)
 
       result = provider.embed('hello')
@@ -295,6 +296,7 @@ RSpec.describe Woods::Embedding::Provider::OpenAI do
       allow(retry_http).to receive(:keep_alive_timeout=)
       allow(retry_http).to receive(:start).and_return(retry_http)
       allow(retry_http).to receive(:started?).and_return(true)
+      allow(retry_http).to receive(:finish)
       allow(retry_http).to receive(:request).and_return(success_response)
 
       provider.embed('hello')
@@ -318,6 +320,7 @@ RSpec.describe Woods::Embedding::Provider::OpenAI do
       allow(retry_http).to receive(:keep_alive_timeout=)
       allow(retry_http).to receive(:start).and_return(retry_http)
       allow(retry_http).to receive(:started?).and_return(true)
+      allow(retry_http).to receive(:finish)
       allow(retry_http).to receive(:request).and_raise(Errno::ECONNRESET, 'second drop')
 
       expect { provider.embed('hello') }.to raise_error(
@@ -339,6 +342,7 @@ RSpec.describe Woods::Embedding::Provider::OpenAI do
       allow(retry_http).to receive(:keep_alive_timeout=)
       allow(retry_http).to receive(:start).and_return(retry_http)
       allow(retry_http).to receive(:started?).and_return(true)
+      allow(retry_http).to receive(:finish)
       allow(retry_http).to receive(:request).and_return(success_response)
 
       expect(provider.embed('hello')).to eq(single_embedding)
@@ -354,6 +358,7 @@ RSpec.describe Woods::Embedding::Provider::OpenAI do
       allow(retry_http).to receive(:keep_alive_timeout=)
       allow(retry_http).to receive(:start).and_return(retry_http)
       allow(retry_http).to receive(:started?).and_return(true)
+      allow(retry_http).to receive(:finish)
       allow(retry_http).to receive(:request).and_raise(Net::ReadTimeout)
 
       expect { provider.embed('hello') }.to raise_error(

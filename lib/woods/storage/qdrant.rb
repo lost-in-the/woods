@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'ipaddr'
+require 'cgi'
 require 'net/http'
 require 'json'
 require 'openssl'
@@ -8,6 +9,7 @@ require 'socket'
 require 'uri'
 require_relative '../diagnostic_redaction'
 require_relative 'vector_store'
+require_relative '../embedding/provider'
 require_relative '../util/host_guard'
 require_relative '../util/uuid5'
 
@@ -32,6 +34,9 @@ module Woods
       #
       class Qdrant # rubocop:disable Metrics/ClassLength
         include Interface
+        include Embedding::Provider::DiscardableClient
+
+        private :with_http_client, :discard_http_client
 
         class RequestError < Woods::Error
           attr_reader :http_status, :retry_after
@@ -156,10 +161,17 @@ module Woods
         #   by default to block the common SSRF footgun. Set to true when the
         #   operator intentionally runs Qdrant on `localhost:6333` or inside
         #   a private network.
-        def initialize(url:, collection:, api_key: nil, dimensions: nil, distance: 'Cosine', allow_private_hosts: false) # rubocop:disable Metrics/ParameterLists
+        # @param connection_wait_timeout [Numeric, nil] seconds a caller waits
+        #   for another caller's request on the shared connection (default 30)
+        COLLECTION_NAME_PATTERN = %r{\A(?!.*\.\.)[^\s/\\?#%\x00-\x1f\x7f]{1,255}\z}
+        private_constant :COLLECTION_NAME_PATTERN
+
+        def initialize(url:, collection:, api_key: nil, dimensions: nil, distance: 'Cosine', allow_private_hosts: false, # rubocop:disable Metrics/ParameterLists
+                       connection_wait_timeout: nil)
+          @connection_wait_timeout = validated_connection_wait_timeout(connection_wait_timeout)
           @uri = self.class.validate_url!(url, allow_private_hosts: allow_private_hosts)
           @url = url
-          @collection = collection
+          @collection = validate_collection!(collection)
           @api_key = api_key
           @dimensions = dimensions
           @distance = normalize_distance(distance)
@@ -250,8 +262,6 @@ module Woods
           return ip unless ip.to_string.start_with?('0000:0000:0000:0000:0000:ffff:')
 
           mapped_ipv4 = ip.to_i & 0xffff_ffff
-          return ip unless mapped_ipv4.positive?
-
           IPAddr.new(mapped_ipv4, Socket::AF_INET)
         end
 
@@ -265,7 +275,7 @@ module Woods
           dimensions = normalize_dimensions(dimensions)
           validate_configured_dimensions!(dimensions)
           @dimensions = dimensions
-          existing = request(:get, "/collections/#{@collection}")
+          existing = request(:get, "/collections/#{encoded_collection}")
           verify_collection_dimensions!(existing, dimensions)
           true
         rescue RequestError => e
@@ -304,7 +314,7 @@ module Woods
         def store(id, vector, metadata = {})
           validate_dimensions!(vector) if @dimensions
           body = { points: [build_point(id, vector, metadata)] }
-          request(:put, "/collections/#{@collection}/points#{WAIT_FOR_WRITE}", body)
+          request(:put, "/collections/#{encoded_collection}/points#{WAIT_FOR_WRITE}", body)
         end
 
         # Store multiple vectors in a single batch upsert request.
@@ -330,7 +340,7 @@ module Woods
           body = {
             points: entries.map { |entry| build_point(entry[:id], entry[:vector], entry[:metadata] || {}) }
           }
-          request(:put, "/collections/#{@collection}/points#{WAIT_FOR_WRITE}", body)
+          request(:put, "/collections/#{encoded_collection}/points#{WAIT_FOR_WRITE}", body)
         end
 
         # Native raw-ID eligibility is applied before ranking and the limit.
@@ -358,7 +368,7 @@ module Woods
           validate_dimensions!(query_vector) if @dimensions
           body = search_body(query_vector, limit, filters, ids)
 
-          response = request(:post, "/collections/#{@collection}/points/search", body)
+          response = request(:post, "/collections/#{encoded_collection}/points/search", body)
           results = response['result'] || []
 
           results.map do |hit|
@@ -387,7 +397,7 @@ module Woods
         #   collection does not exist or the shape is unrecognized (named
         #   vectors, for instance, which this adapter does not write)
         def stored_dimensions
-          extract_dimensions(request(:get, "/collections/#{@collection}"))
+          extract_dimensions(request(:get, "/collections/#{encoded_collection}"))
         rescue RequestError => e
           raise unless e.http_status == 404
 
@@ -437,18 +447,18 @@ module Woods
         # @see Interface#delete
         def delete(id)
           body = { points: [self.class.point_id(id)] }
-          request(:post, "/collections/#{@collection}/points/delete#{WAIT_FOR_WRITE}", body)
+          request(:post, "/collections/#{encoded_collection}/points/delete#{WAIT_FOR_WRITE}", body)
         end
 
         # @see Interface#delete_by_filter
         def delete_by_filter(filters)
           body = { filter: build_filter(filters) }
-          request(:post, "/collections/#{@collection}/points/delete#{WAIT_FOR_WRITE}", body)
+          request(:post, "/collections/#{encoded_collection}/points/delete#{WAIT_FOR_WRITE}", body)
         end
 
         # @see Interface#count
         def count
-          response = request(:post, "/collections/#{@collection}/points/count", { exact: true })
+          response = request(:post, "/collections/#{encoded_collection}/points/count", { exact: true })
           response['result']['count']
         end
 
@@ -499,7 +509,7 @@ module Woods
         def create_collection!(dimensions)
           request(
             :put,
-            "/collections/#{@collection}",
+            "/collections/#{encoded_collection}",
             vectors: { size: dimensions, distance: @distance }
           )
         end
@@ -521,7 +531,7 @@ module Woods
           body = { limit: SCROLL_PAGE_SIZE, with_payload: [IDENTIFIER_KEY], with_vector: false }
           body[:offset] = offset if offset
 
-          result = request(:post, "/collections/#{@collection}/points/scroll", body)['result'] || {}
+          result = request(:post, "/collections/#{encoded_collection}/points/scroll", body)['result'] || {}
           [result['points'] || [], result['next_page_offset']]
         end
 
@@ -616,7 +626,7 @@ module Woods
           req = build_request(method, path, body)
           attempt = 0
 
-          begin
+          with_http_client do
             attempt += 1
             response = http_client.request(req)
             parse_response(response, path)
@@ -649,12 +659,34 @@ module Woods
 
         def response_error(response)
           status = response.code.to_i
+          body = redact_secret(truncate_response_body(response.body))
           RequestError.new(
-            "Qdrant API error: #{status} #{truncate_response_body(response.body)}",
+            "Qdrant API error: #{status} #{body}",
             http_status: status,
             retry_after: response['Retry-After'],
             retryable: status == 408 || status == 429 || status >= 500
           )
+        end
+
+        def validate_collection!(collection)
+          name = collection.to_s
+          unless name.match?(COLLECTION_NAME_PATTERN)
+            raise Woods::ConfigurationError,
+                  'Qdrant collection name must be 1..255 non-control characters without whitespace, ' \
+                  '/, \\, ?, #, %, or ..'
+          end
+
+          name
+        end
+
+        def encoded_collection
+          CGI.escape(@collection).gsub('+', '%20')
+        end
+
+        def redact_secret(text)
+          scrubbed = text.to_s
+          scrubbed = scrubbed.gsub(@api_key, '[REDACTED]') if @api_key && !@api_key.empty?
+          defined?(Woods::DiagnosticRedaction) ? Woods::DiagnosticRedaction.redact(scrubbed) : scrubbed
         end
 
         def transport_error(error, ambiguous:)
@@ -680,37 +712,27 @@ module Woods
           %w[/search /count /scroll].any? { |suffix| path.split('?').first.end_with?(suffix) }
         end
 
+        def connection_busy_error(held_for)
+          RequestError.new("Qdrant store busy: another request has held its connection for #{held_for.round} s",
+                           retryable: true)
+        end
+
         # Return a reusable, started HTTP client for the Qdrant server.
         # Calling http.start opens a persistent TCP connection so
         # keep_alive_timeout actually takes effect across requests.
+        # Callers hold {#with_http_client}.
         #
         # @return [Net::HTTP]
         def http_client
-          return @http_client if @http_client&.started?
-
-          http = Net::HTTP.new(@uri.hostname, @uri.port)
-          http.use_ssl = @uri.scheme == 'https'
-          http.open_timeout = 10
-          http.read_timeout = 30
-          http.keep_alive_timeout = 30
-          http.start
-          @http_client = http
-        end
-
-        # Close a persistent connection before dropping the reference. Nil-ing
-        # {#http_client} alone abandons the open socket — the descriptor stays
-        # allocated until GC finalizes the object — so finish it first. Finish
-        # raises IOError on a session that was never started, and a connection
-        # that died mid-request can refuse to close cleanly; the rescue keeps
-        # the discard best-effort and only guarantees the reference is dropped.
-        #
-        # @return [void]
-        def discard_http_client
-          @http_client&.finish
-        rescue StandardError
-          nil
-        ensure
-          @http_client = nil
+          owned_http_client do
+            http = Net::HTTP.new(@uri.hostname, @uri.port)
+            http.use_ssl = @uri.scheme == 'https'
+            http.open_timeout = 10
+            http.read_timeout = 30
+            http.keep_alive_timeout = 30
+            http.start
+            http
+          end
         end
 
         # Build an HTTP request with headers and body.

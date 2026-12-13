@@ -2,6 +2,7 @@
 
 require 'time'
 require_relative '../diagnostic_redaction'
+require_relative '../index_file'
 
 module Woods
   module MCP
@@ -207,11 +208,11 @@ module Woods
       # @return [Hash]
       def to_h
         h = { status: @status }
-        h[:reason] = DiagnosticRedaction.describe(@reason) if @reason
+        h[:reason] = Woods::IndexFile.reported_failure(@reason) if @reason
         h[:hydrated_at] = @hydrated_at.iso8601 if @hydrated_at
         h[:degraded_since] = @degraded_since.iso8601 if @degraded_since
         if hydration_failed?
-          h[:hydration_failures] = @hydration_failures.transform_values { |e| DiagnosticRedaction.describe(e) }
+          h[:hydration_failures] = @hydration_failures.transform_values { |e| Woods::IndexFile.reported_failure(e) }
         end
         if @reload_failure
           h[:reload_failure] = @reload_failure.merge(reason: DiagnosticRedaction.redact(@reload_failure[:reason]))

@@ -348,19 +348,82 @@ RSpec.describe Woods::PayloadStore do
       expect(target.join('models/Post.json').read).to eq('original')
     end
 
-    it 'does not descend through directory symlinks or omit hidden entries' do
+    it 'does not omit hidden entries' do
       source = store.create(1)
       FileUtils.mkdir_p(source.join('models'))
       File.write(source.join('models/.hidden.json'), '{}')
-      File.symlink(source, source.join('models/loop'))
       target = store.create(2)
 
       store.clone(source, target)
 
       expect(target.join('models/.hidden.json').read).to eq('{}')
-      expect(target.join('models/loop')).to be_directory
-      expect(target.join('models/loop')).not_to be_symlink
-      expect(target.join('models/loop').children).to be_empty
+    end
+
+    # Seeding never copies or links through a symbolic link or a special
+    # file: a copy fallback (or a link(2) that follows links) would turn it
+    # into a regular file holding what it points at.
+    [false, true].each do |cross_device|
+      context(cross_device ? 'when hard links fall back to copies' : 'with hard links') do
+        before { allow(File).to receive(:link).and_raise(Errno::EXDEV) if cross_device }
+
+        let(:outside) { Pathname.new(tmpdir).join('outside.json').tap { |path| path.write('OUTSIDE') } }
+        let(:source) { store.create(1).tap { |dir| FileUtils.mkdir_p(dir.join('models')) } }
+        let(:target) { store.create(2) }
+
+        def expect_seed_refused(message)
+          expect { store.clone(source, target) }.to raise_error(Woods::IndexFile::Refused, message) { |error|
+            expect(error.message).not_to include(tmpdir)
+          }
+          expect(Dir.glob(target.join('**/*').to_s).map { |path| File.read(path) if File.file?(path) })
+            .not_to include('OUTSIDE')
+        end
+
+        it 'refuses a file symlink' do
+          File.symlink(outside, source.join('models/Post.json'))
+          expect_seed_refused('symlink below the index root: payloads/gen-1/models/Post.json')
+        end
+
+        it 'refuses a directory symlink instead of descending or skipping it' do
+          FileUtils.mkdir_p(Pathname.new(tmpdir).join('elsewhere'))
+          File.symlink(Pathname.new(tmpdir).join('elsewhere'), source.join('models/linked'))
+          expect_seed_refused('symlink below the index root: payloads/gen-1/models/linked')
+        end
+
+        it 'refuses a FIFO' do
+          File.mkfifo(source.join('models/Post.json'))
+          expect_seed_refused('not a regular file in the index: payloads/gen-1/models/Post.json')
+        end
+
+        it 'still seeds regular files' do
+          File.write(source.join('models/Post.json'), '{}')
+          store.clone(source, target)
+          expect(target.join('models/Post.json').read).to eq('{}')
+        end
+      end
+    end
+
+    describe 'its own root' do
+      let(:outside) { Dir.mktmpdir('woods-clone-outside').tap { |dir| File.write(File.join(dir, 'x.json'), 'OUT') } }
+
+      after { FileUtils.rm_rf(outside) }
+
+      it 'refuses a source link that resolves outside the output directory, and a source outside it' do
+        File.symlink(outside, store.root.tap(&:mkpath).join('gen-9'))
+        expect { store.clone(store.root.join('gen-9'), store.create(2)) }
+          .to raise_error(Woods::IndexFile::Refused, 'index path leaves the index root: payloads/gen-9')
+        expect { store.clone(outside, store.create(3)) }
+          .to raise_error(Woods::IndexFile::Refused, 'index path leaves the index root')
+        expect(Dir.children(store.create(4))).to eq([])
+      end
+
+      it 'clones through a source link that resolves inside the output directory' do
+        real = store.create(1)
+        File.write(real.join('x.json'), 'IN')
+        File.symlink(real, store.root.join('current'))
+        target = store.create(2)
+        store.clone(store.root.join('current'), target)
+        expect(target.join('x.json').read).to eq('IN')
+      end
     end
 
     it 'is a no-op when the source does not exist' do

@@ -17,6 +17,8 @@ module Woods
   # policy as {GemMapper} and {RubyAnalyzer}. Woods' own artifacts go through
   # {AtomicFile.read} instead.
   module SourceFile
+    DEFAULT_MAX_BYTES = 10 * 1024 * 1024
+
     module_function
 
     # @param path [String, Pathname] host source file
@@ -26,6 +28,45 @@ module Woods
       source = File.read(path.to_s, encoding: Encoding::UTF_8)
       source.valid_encoding? ? source : source.scrub
     end
+
+    # Read a host source file only when its real path stays inside +root+, it
+    # is a regular file (never blocking on a FIFO), and its size does not
+    # exceed +max_bytes+.
+    #
+    # @param path [String, Pathname] host source file
+    # @param root [String, Pathname] application root directory
+    # @param max_bytes [Integer] maximum byte size admitted
+    # @return [String] valid UTF-8 content
+    # @raise [IOError, SystemCallError] when the target escapes +root+, is not
+    #   a regular file, exceeds +max_bytes+, or cannot be opened
+    def read_contained(path, root:, max_bytes: DEFAULT_MAX_BYTES)
+      target_real = resolve_inside_root(path, root)
+      File.open(target_real, File::RDONLY | File::NONBLOCK) { |file| read_bounded_utf8(file, max_bytes) }
+    end
+
+    def resolve_inside_root(path, root)
+      root_real = File.realpath(root.to_s)
+      target_real = File.realpath(path.to_s)
+      prefix = root_real.end_with?(File::SEPARATOR) ? root_real : "#{root_real}#{File::SEPARATOR}"
+      raise IOError, 'source file resolves outside application root' unless target_real.start_with?(prefix)
+
+      target_real
+    end
+    private_class_method :resolve_inside_root
+
+    def read_bounded_utf8(file, max_bytes)
+      stat = file.stat
+      raise IOError, 'non-regular source file' unless stat.file?
+      raise IOError, 'source file exceeds size limit' if stat.size > max_bytes
+
+      bytes = file.binmode.read(max_bytes + 1)
+      return +'' if bytes.nil?
+      raise IOError, 'source file exceeds size limit' if bytes.bytesize > max_bytes
+
+      source = bytes.force_encoding(Encoding::UTF_8)
+      source.valid_encoding? ? source : source.scrub
+    end
+    private_class_method :read_bounded_utf8
 
     # @param path [String, Pathname] host source file
     # @return [Array<String>] valid UTF-8 lines, each with its line ending

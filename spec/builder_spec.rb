@@ -508,7 +508,7 @@ RSpec.describe Woods::Builder do
 
     it 'raises ArgumentError' do
       expect { described_class.new(config).build_retriever }
-        .to raise_error(ArgumentError, /Unknown vector_store: cassandra/)
+        .to raise_error(ArgumentError, /Unknown vector_store; expected/)
     end
   end
 
@@ -530,7 +530,7 @@ RSpec.describe Woods::Builder do
 
     it 'raises ArgumentError' do
       expect { described_class.new(config).build_retriever }
-        .to raise_error(ArgumentError, /Unknown metadata_store: postgres/)
+        .to raise_error(ArgumentError, /Unknown metadata_store; expected/)
     end
   end
 
@@ -553,7 +553,7 @@ RSpec.describe Woods::Builder do
 
     it 'raises ArgumentError' do
       expect { described_class.new(config).build_retriever }
-        .to raise_error(ArgumentError, /Unknown graph_store: neo4j/)
+        .to raise_error(ArgumentError, /Unknown graph_store; expected/)
     end
   end
 
@@ -577,7 +577,7 @@ RSpec.describe Woods::Builder do
 
     it 'raises ArgumentError' do
       expect { described_class.new(config).build_retriever }
-        .to raise_error(ArgumentError, /Unknown embedding_provider: cohere/)
+        .to raise_error(ArgumentError, /Unknown embedding_provider; expected/)
     end
 
     # #178 — the error must teach the fix: name every valid option,

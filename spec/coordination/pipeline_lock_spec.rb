@@ -881,12 +881,14 @@ RSpec.describe Woods::Coordination::PipelineLock do
     end
   end
 
+  # The index writer's lock directory is the index root, which may be a
+  # link (index_root: true); a lock directory of a lock's own may not.
   describe 'symlinked lock directory aliasing' do
     let(:real_dir) { Dir.mktmpdir('woods_lock_real') }
     let(:alias_parent) { Dir.mktmpdir('woods_lock_alias_parent') }
     let(:alias_dir) { File.join(alias_parent, 'alias') }
-    let(:real_lock) { described_class.new(lock_dir: real_dir, name: 'extraction') }
-    let(:alias_lock) { described_class.new(lock_dir: alias_dir, name: 'extraction') }
+    let(:real_lock) { described_class.new(lock_dir: real_dir, name: 'extraction', index_root: true) }
+    let(:alias_lock) { described_class.new(lock_dir: alias_dir, name: 'extraction', index_root: true) }
 
     before { FileUtils.ln_s(real_dir, alias_dir) }
 
@@ -938,13 +940,14 @@ RSpec.describe Woods::Coordination::PipelineLock do
       expect(real_lock.acquire).to be(true)
       lock_path = File.join(real_dir, 'extraction.lock')
       File.utime(Time.now - 7200, Time.now - 7200, lock_path)
-      stale_alias_lock = described_class.new(lock_dir: alias_dir, name: 'extraction', stale_timeout: 60)
+      stale_alias_lock = described_class.new(lock_dir: alias_dir, name: 'extraction', stale_timeout: 60,
+                                             index_root: true)
 
       expect(stale_alias_lock.acquire).to be(true)
       expect(File.exist?(lock_path)).to be(true)
 
       File.utime(Time.now - 7200, Time.now - 7200, lock_path)
-      stale_real_lock = described_class.new(lock_dir: real_dir, name: 'extraction', stale_timeout: 60)
+      stale_real_lock = described_class.new(lock_dir: real_dir, name: 'extraction', stale_timeout: 60, index_root: true)
 
       expect(stale_real_lock.acquire).to be(true)
     end
@@ -1114,7 +1117,6 @@ RSpec.describe Woods::Coordination::PipelineLock do
       end
     end
   end
-
   # A forked child inherits the lock instance, its held flag and its registry
   # entry, and the lock file still carries the instance's token. None of that
   # makes the child the holder: ownership stays with the process that
@@ -1200,6 +1202,42 @@ RSpec.describe Woods::Coordination::PipelineLock do
         exit!(0) if in_forked_child
       end
       expect(File.exist?(lock_path)).to be false
+    end
+  end
+
+  # A lock file of another JSON shape reads exactly as an unparseable one:
+  # neither answer is more permissive than the other.
+  describe 'a lock file of the wrong shape' do
+    let(:lock_path) { File.join(lock_dir, 'extraction.lock') }
+    let(:unparseable) { '{not-json' }
+
+    def readers(holder, path)
+      contender = described_class.new(lock_dir: File.dirname(path), name: 'extraction')
+      { ownership: holder.send(:lock_ownership), own_lock: holder.send(:own_lock?, path),
+        stale: contender.send(:stale?), contender_acquires: contender.acquire, holder: holder.holder,
+        status: Woods::RakeHelpers.woods_lock_wait_message(contender, 5) }
+    end
+
+    # What every reader of a held lock file answers for +content+.
+    def outcomes(content)
+      Dir.mktmpdir do |dir|
+        holder = described_class.new(lock_dir: dir, name: 'extraction')
+        path = File.join(dir, 'extraction.lock')
+        expect(holder.acquire).to be(true)
+        File.write(path, content)
+        result = readers(holder, path)
+        holder.release
+        result[:released_file] = File.exist?(path)
+        File.write(path, content)
+        File.utime(Time.now - 86_400, Time.now - 86_400, path)
+        result.merge(aged_contender_acquires: described_class.new(lock_dir: dir, name: 'extraction').acquire)
+      end
+    end
+
+    { 'a string' => '"x"', 'an array' => '["x"]', 'a number' => '7', 'null' => 'null' }.each do |shape, content|
+      it "answers for #{shape} as for unparseable JSON" do
+        expect(outcomes(content)).to eq(outcomes(unparseable))
+      end
     end
   end
 end

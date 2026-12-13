@@ -2,6 +2,7 @@
 
 require 'json'
 require 'time'
+require_relative '../index_file'
 
 module Woods
   module Temporal
@@ -22,6 +23,11 @@ module Woods
     #   diff[:deleted]  # => [{ identifier: "OldService", ... }]
     #
     class SnapshotStore # rubocop:disable Metrics/ClassLength
+      # The database file and the journal files SQLite keeps beside it, each
+      # opened by name and written to: a caller checks every one is a regular
+      # file or absent before opening ({IndexFile.regular_file?}).
+      DATABASE_FILES = %w[woods.sqlite3 woods.sqlite3-wal woods.sqlite3-shm woods.sqlite3-journal].freeze
+
       # @param connection [Object] Database connection supporting #execute and #get_first_row
       # @param validate_schema [Boolean] If true (default), probe both required
       #   tables at construction time and raise a descriptive error pointing at
@@ -484,7 +490,8 @@ module Woods
           rails_version: row['rails_version'],
           ruby_version: row['ruby_version'],
           total_units: row['total_units'],
-          unit_counts: row['unit_counts'] ? JSON.parse(row['unit_counts']) : {},
+          unit_counts:
+            row['unit_counts'] ? Woods::IndexFile.parse_json(row['unit_counts'], 'a snapshot row', expect: Hash) : {},
           gemfile_lock_sha: row['gemfile_lock_sha'],
           schema_sha: row['schema_sha'],
           units_added: row['units_added'],

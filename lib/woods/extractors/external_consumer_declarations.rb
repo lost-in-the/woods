@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'yaml'
+require_relative '../safe_yaml'
+require_relative '../source_file'
 
 module Woods
   module Extractors
@@ -25,7 +27,7 @@ module Woods
       #   `{ "name" => { reads: [...], writes: [...] } }`, names and tables sorted
       # @raise [ConfigurationError] if the value is malformed
       def normalize!(value, label:)
-        raise ConfigurationError, "#{label} must be a Hash, got #{value.inspect}" unless value.is_a?(Hash)
+        raise ConfigurationError, "#{label} must be a Hash, got #{value.class}" unless value.is_a?(Hash)
 
         entries = value.map do |name, declared|
           consumer = name_of(name, "#{label} consumer name")
@@ -78,10 +80,16 @@ module Woods
       # @return [Hash{String => Array<String>}]
       # @raise [ConfigurationError] if the content is not a valid declaration
       # @raise [Psych::Exception] if the file is not plain YAML
-      def load_file(path)
-        return {} unless File.file?(path)
+      def load_file(path, root: nil)
+        return {} unless File.exist?(path) || File.symlink?(path)
 
-        content = YAML.safe_load(File.read(path, encoding: Encoding::UTF_8))
+        source = if root
+                   SourceFile.read_contained(path, root: root, max_bytes: SafeYaml::MAX_BYTES)
+                 else
+                   SourceFile.read_contained(path, root: File.dirname(File.expand_path(path.to_s)),
+                                                   max_bytes: SafeYaml::MAX_BYTES)
+                 end
+        content = SafeYaml.load(source, permitted_classes: [], aliases: false)
         normalize!(content || {}, label: File.basename(path.to_s))
       end
 

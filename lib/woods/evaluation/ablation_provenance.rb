@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative '../index_file'
 require 'json'
 
 module Woods
@@ -25,9 +26,8 @@ module Woods
 
       def self.woods_generation_at(chdir)
         generation_file = File.join(chdir, 'tmp', 'woods', 'generation.json')
-        return nil unless File.exist?(generation_file)
-
-        JSON.parse(File.read(generation_file))['number']
+        text = IndexFile.read_file_if_present(generation_file)
+        text && IndexFile.parse_json(text, 'generation.json', expect: Hash)['number']
       rescue StandardError
         nil
       end

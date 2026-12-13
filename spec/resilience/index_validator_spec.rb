@@ -191,8 +191,13 @@ RSpec.describe Woods::Resilience::IndexValidator do
 
           expect { report = described_class.new(index_dir: tmp_dir).validate }.not_to raise_error
           expect(report.valid?).to be(false)
-          field = manifest.is_a?(Hash) ? 'manifest.json counts' : 'manifest.json'
-          expected = "#{field}: expected an object"
+          # A manifest that is not an object is refused when the published
+          # index is read, by the error class only.
+          expected = if manifest.is_a?(Hash)
+                       'manifest.json counts: expected an object'
+                     else
+                       'Cannot read published index: JSON::ParserError'
+                     end
           expect(report.errors).to include(expected)
         end
       end

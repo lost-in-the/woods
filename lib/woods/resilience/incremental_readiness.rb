@@ -4,6 +4,7 @@ require 'json'
 require 'pathname'
 require 'rubygems/version'
 require_relative '../atomic_file'
+require_relative '../index_file'
 require_relative '../build_identity'
 require_relative '../generation'
 require_relative '../schema_readability'
@@ -70,10 +71,12 @@ module Woods
 
         return WriterCheck.new(problem: "a legacy flat index under #{generation.root}") if directory == generation.root
 
-        manifest = JSON.parse(AtomicFile.read(manifest_path))
+        manifest = IndexFile.parse_json(IndexFile.read_file(manifest_path), 'manifest.json', expect: Hash)
         writer = manifest.fetch('woods_version', nil)
         supported = writer.nil? || Gem::Version.new(writer).segments.first >= MINIMUM_WRITER_MAJOR
-        return WriterCheck.new(problem: "an index written by Woods #{writer}") unless supported
+        unless supported
+          return WriterCheck.new(problem: "an index written by a Woods major version below #{MINIMUM_WRITER_MAJOR}")
+        end
 
         # Units an incremental run does not touch keep the schema the baseline
         # could not read; only a full extraction rereads every model.
@@ -135,9 +138,10 @@ module Woods
       # Mirrors the extractor's test for a unit that must be in the cache, read
       # from the serialized graph so no Rails boot is needed.
       def reference_nodes?(payload)
-        graph = JSON.parse(AtomicFile.read(payload.join('dependency_graph.json')))
+        text = IndexFile.read_file(payload.join('dependency_graph.json'))
+        graph = IndexFile.parse_json(text, 'dependency_graph.json', expect: Hash)
         graph.fetch('nodes', {}).any? { |identifier, node| reference_node?(identifier, node) }
-      rescue JSON::ParserError, SystemCallError
+      rescue JSON::ParserError, SystemCallError, IndexFile::Refused
         true
       end
 

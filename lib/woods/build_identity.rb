@@ -128,7 +128,9 @@ module Woods
     end
 
     def git(*args)
-      output, _errors, status = Open3.capture3(GIT_ENV, 'git', '-C', @root, *args)
+      require_relative 'git_command'
+      output, _errors, status = Open3.capture3(GitCommand::CHILD_ENV, 'git', *GitCommand::SAFE_CONFIG_ARGS, '-C',
+                                               @root, *args)
       status.success? ? output : nil
     rescue SystemCallError
       nil

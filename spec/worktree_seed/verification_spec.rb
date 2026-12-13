@@ -69,7 +69,9 @@ RSpec.describe Woods::WorktreeSeed::Verification do
   it 'refuses a seed written by another Woods version' do
     rewrite_manifest('woods_version' => '1.0.0')
 
-    expect { verify }.to raise_error(Woods::WorktreeSeed::Unverifiable, /written by Woods 1\.0\.0/)
+    expect { verify }.to raise_error(Woods::WorktreeSeed::Unverifiable, /major version below 2/) { |error|
+      expect(error.message).not_to include('1.0.0')
+    }
   end
 
   it 'refuses a seed whose full extraction could not read the database schema' do

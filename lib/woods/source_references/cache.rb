@@ -2,6 +2,7 @@
 
 require 'json'
 require_relative '../atomic_file'
+require_relative '../index_file'
 require_relative 'registry'
 require_relative 'selector'
 require_relative 'collector'
@@ -73,7 +74,7 @@ module Woods
           validate!(data)
           data
         rescue JSON::ParserError, EncodingError, SystemCallError, IOError => e
-          raise Invalid, "Cannot read source reference cache: #{e.class}"
+          raise Invalid, "Cannot read source reference cache: #{e.class}", cause: IndexFile.failure_cause(e)
         end
 
         # @param path [String, Pathname] destination within the new payload

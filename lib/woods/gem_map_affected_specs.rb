@@ -34,11 +34,15 @@ module Woods
     # @param base [String] branch the change will merge into
     # @return [Array<String>]
     def self.changed_paths(root, base: 'origin/main')
+      raise ArgumentError, "invalid git base ref: #{base.inspect}" unless GitCommand.safe_ref?(base)
+
       merge_base, _error, status = Open3.capture3(GitCommand::CHILD_ENV,
                                                   *GitCommand.argv(root, 'merge-base', base, 'HEAD'))
       # Without the base fetched, the uncommitted work is all that is known.
       since = status.success? ? merge_base.strip : 'HEAD'
-      committed, = Open3.capture2(GitCommand::CHILD_ENV, *GitCommand.argv(root, 'diff', '--name-only', '-z', since))
+      since = 'HEAD' unless GitCommand.safe_ref?(since)
+      committed, = Open3.capture2(GitCommand::CHILD_ENV,
+                                  *GitCommand.argv(root, 'diff', '--no-ext-diff', '--name-only', '-z', since, '--'))
       untracked, = Open3.capture2(GitCommand::CHILD_ENV,
                                   *GitCommand.argv(root, 'ls-files', '-z', '--others', '--exclude-standard'))
       (committed.split("\0") + untracked.split("\0")).reject(&:empty?).uniq.sort

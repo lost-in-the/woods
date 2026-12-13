@@ -5,6 +5,7 @@ require 'json'
 require 'fileutils'
 require 'tempfile'
 require 'woods/atomic_file'
+require 'woods/index_file'
 
 module Woods
   # Whole Value for the on-disk artifact layout under +output_dir+.
@@ -72,15 +73,25 @@ module Woods
     # Returns +nil+ if the pointer file does not exist, if the pointer content
     # is blank, or if the directory it names no longer exists (stale pointer).
     #
+    # The name must be one directory entry of +dumps/+ (what {#promote}
+    # writes). +dumps/+ and that entry may be symlinks only when they resolve
+    # inside the index root, the rule {#validate_dump_dir!} and
+    # {Generation#payload_dir} apply; the pointer file itself, and every file
+    # read below the dump directory, go through {IndexFile}.
+    #
     # @return [Pathname, nil]
+    # @raise [IndexFile::Refused] when the pointer or the directory it names
+    #   breaks those rules
     def latest_dump_path
-      return nil unless latest_pointer_path.exist? || latest_pointer_path.symlink?
+      dumps = IndexFile.contained_directory(@root, 'dumps')
+      text = dumps && IndexFile.read_if_present(dumps, 'latest')
+      return nil unless text
 
-      dirname = Woods::AtomicFile.read_contained(latest_pointer_path, root: @root).strip
+      dirname = text.strip
       return nil if dirname.empty?
+      raise IndexFile::Refused, :invalid unless dirname == File.basename(dirname) && !%w[. ..].include?(dirname)
 
-      dir = dumps_root.join(dirname)
-      dir.exist? ? dir : nil
+      IndexFile.contained_directory(@root, File.join('dumps', dirname))
     end
 
     # Path to a config snapshot embedded inside a dump directory.
@@ -111,18 +122,16 @@ module Woods
     # caller's responsibility (typically {Woods::ResolvedConfig.from_hash}).
     #
     # @return [Hash, nil]
+    # @raise [Woods::ConfigurationError] when the file does not parse, naming
+    #   the error class only (the parser's message can quote the file)
     def read_config
       dump_dir = latest_dump_path
-      if dump_dir
-        embedded = dump_config_path(dump_dir)
-        if embedded.exist? || embedded.symlink?
-          return JSON.parse(Woods::AtomicFile.read_contained(embedded, root: @root))
-        end
-      end
-
-      return nil unless config_path.exist? || config_path.symlink?
-
-      JSON.parse(Woods::AtomicFile.read_contained(config_path, root: @root))
+      embedded = dump_dir && IndexFile.read_if_present(dump_dir, 'woods.json')
+      text = embedded || IndexFile.read_if_present(@root, 'woods.json')
+      text && IndexFile.parse_json(text, 'woods.json', expect: Hash)
+    rescue JSON::ParserError => e
+      raise Woods::ConfigurationError, "woods.json does not parse as a JSON object (#{e.class}); run woods:embed again",
+            cause: nil
     end
 
     # Creates a new timestamped dump directory and returns its path.
@@ -137,8 +146,7 @@ module Woods
     # @raise [Errno::EEXIST] if the target directory already exists
     def new_dump_dir(now: Time.now.utc)
       dirname = now.strftime('%Y-%m-%dT%H-%M-%SZ')
-      dir = dumps_root.join(dirname)
-      FileUtils.mkdir_p(dumps_root)
+      dir = IndexFile.writable_directory(@root, 'dumps', contained: true).join(dirname)
       Dir.mkdir(dir.to_s)
       dir
     end
@@ -156,6 +164,7 @@ module Woods
     # @return [Pathname] the caller-supplied path as a Pathname
     # @raise [ArgumentError] if the path does not exist or resolves outside dumps_root
     def validate_dump_dir!(dump_dir, allow_root: false)
+      IndexFile.writable_directory(@root, 'dumps', contained: true, create: false)
       target = Pathname.new(dump_dir.to_s)
       root = dumps_root
       target_real = target.exist? ? target.realpath.to_s : ''
@@ -213,6 +222,18 @@ module Woods
 
     private
 
+    # Create +path+'s directory where missing, once every existing component
+    # below the artifact root is a real directory or a link resolving inside
+    # it ({IndexFile.writable_directory}), so no pointer or config is written
+    # through a link out of the index.
+    def writable_parent!(path)
+      parent = Pathname.new(File.expand_path(path.dirname.to_s))
+      root = Pathname.new(File.expand_path(@root.to_s))
+      return FileUtils.mkdir_p(parent.to_s) if parent == root
+
+      IndexFile.writable_directory(@root, parent.relative_path_from(root).to_s, contained: true)
+    end
+
     def serialize_config(resolved_config_hash)
       raw = if resolved_config_hash.respond_to?(:to_snapshot_json)
               resolved_config_hash.to_snapshot_json
@@ -223,7 +244,7 @@ module Woods
     end
 
     def atomic_write(path, content)
-      FileUtils.mkdir_p(path.dirname)
+      writable_parent!(path)
       tmp = Tempfile.new('.woods-', path.dirname.to_s)
       tmp.write(content)
       tmp.flush

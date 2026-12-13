@@ -95,10 +95,18 @@ module Woods
       end.hexdigest
     end
 
+    MAX_IGNORE_BYTES = 1_048_576
+    private_constant :MAX_IGNORE_BYTES
+
     def contents(path)
       return "\1absent" if path.nil?
 
-      File.binread(path)
+      File.open(path.to_s, File::RDONLY | File::NONBLOCK) do |file|
+        return "\1absent" unless file.stat.file?
+
+        data = file.binmode.read(MAX_IGNORE_BYTES + 1).to_s
+        data.bytesize > MAX_IGNORE_BYTES ? "\1absent" : data
+      end
     rescue SystemCallError, IOError
       "\1absent"
     end

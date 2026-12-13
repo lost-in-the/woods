@@ -68,7 +68,7 @@ RSpec.describe 'woods:seed through rake', :aggregate_failures, :booted_app do
     expect(out).to include('Seeded and brought up to date with 1 changed paths.')
     expect(out).not_to include('full extraction')
     expect(key(@work)).to eq(key(@main))
-    expect(Dir.glob("#{index(@work)}.seed-*")).to be_empty
+    expect(Dir.glob(File.join(index(@work), '.seed-*'))).to be_empty
     payload = Woods::Generation.new(output_dir: index(@work)).payload_dir
     expect(Dir.glob('**/*.json', base: payload.to_s).join("\n")).to include('SeedProbeService')
   end

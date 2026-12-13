@@ -343,7 +343,7 @@ RSpec.describe Woods::MCP::PublishedLexicalRetriever do
 
       expect { Woods::MCP::Bootstrapper.build_retriever(index_dir: index_dir) }
         .to raise_error(Woods::MCP::BootstrapError) do |error|
-          expect(error.message).to include('host=[REDACTED]')
+          expect(error.message).to include('RuntimeError')
           expect(cause_chain_text(error)).not_to include('fakesecretmarker')
         end
     end

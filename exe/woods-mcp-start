@@ -165,8 +165,11 @@ def manifest_present?(index_dir)
   return false unless File.file?(generation_path)
 
   require 'json'
-  require_relative '../lib/woods/atomic_file'
-  payload_name = JSON.parse(Woods::AtomicFile.read(generation_path))['payload']
+  require_relative '../lib/woods/index_file'
+  # Never through a symlink: generation.json must be a regular file.
+  marker = Woods::IndexFile.read_file(generation_path)
+
+  payload_name = Woods::IndexFile.parse_json(marker, 'generation.json', expect: Hash)['payload']
   return false unless payload_name.is_a?(String) && !payload_name.empty?
 
   root = File.realpath(index_dir)
@@ -174,7 +177,7 @@ def manifest_present?(index_dir)
   return false unless candidate.start_with?("#{root}#{File::SEPARATOR}")
 
   File.file?(File.join(candidate, 'manifest.json'))
-rescue JSON::ParserError, SystemCallError, TypeError, NoMethodError
+rescue JSON::ParserError, SystemCallError, TypeError, NoMethodError, IOError
   false
 end
 

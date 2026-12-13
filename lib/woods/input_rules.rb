@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative 'index_file'
 require 'json'
 require 'woods/reload_policy'
 require 'woods/path_dispatcher'
@@ -35,10 +36,10 @@ module Woods
       return [] if output_dir.nil? || output_dir.to_s.empty?
 
       generation = Generation.new(output_dir: output_dir.to_s)
-      manifest = generation.payload_dir.join('source_inputs.json')
-      return [] unless manifest.file?
+      text = IndexFile.read_file_if_present(generation.payload_dir.join('source_inputs.json'))
+      return [] unless text
 
-      roots = JSON.parse(AtomicFile.read(manifest))['extra_roots']
+      roots = IndexFile.parse_json(text, 'source_inputs.json', expect: Hash)['extra_roots']
       roots.is_a?(Array) ? roots.grep(String).reject(&:empty?).uniq : []
     rescue JSON::ParserError, SystemCallError, IOError, TypeError, EncodingError
       []

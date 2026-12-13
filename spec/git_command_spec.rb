@@ -11,20 +11,38 @@ RSpec.describe Woods::GitCommand do
   describe '.argv' do
     # Git before 2.15 rejects an unknown global option (`--no-optional-locks`)
     # and fails the whole command; it ignores an unknown environment variable.
-    it 'puts no global option ahead of -C that an older Git would reject' do
+    # Only universal `-c key=value` overrides (Git 1.7.2+) are added so an
+    # untrusted repo's `.git/config` cannot execute hooks/fsmonitors/pagers.
+    it 'disables untrusted repo config hooks via -c overrides ahead of the subcommand' do
       expect(described_class.argv('/app', 'status', '--porcelain', env: {}))
-        .to eq(%w[git -C /app status --porcelain])
+        .to eq(['git', *described_class::SAFE_CONFIG_ARGS, '-C', '/app', 'status', '--porcelain'])
     end
 
-    it 'adds only the selected git directory when WOODS_GIT_DIR is set' do
+    it 'adds the selected git directory alongside safe config overrides when WOODS_GIT_DIR is set' do
       expect(described_class.argv('/app', 'log', env: { 'WOODS_GIT_DIR' => '/git' }))
-        .to eq(%w[git --git-dir /git --work-tree /app -C /app log])
+        .to eq(['git', *described_class::SAFE_CONFIG_ARGS, '--git-dir', '/git', '--work-tree', '/app', '-C', '/app',
+                'log'])
+    end
+  end
+
+  describe '.safe_ref?' do
+    it 'accepts ordinary revisions and ranges and rejects option-shaped or whitespace/NUL inputs' do
+      expect(described_class.safe_ref?('HEAD~1')).to be(true)
+      expect(described_class.safe_ref?('origin/main...HEAD')).to be(true)
+      expect(described_class.safe_ref?('--output=/tmp/pwn')).to be(false)
+      expect(described_class.safe_ref?("-c\0foo")).to be(false)
+      expect(described_class.safe_ref?('main HEAD')).to be(false)
+      expect(described_class.safe_ref?('')).to be(false)
     end
   end
 
   describe 'CHILD_ENV' do
-    it 'turns off optional locks through the environment' do
-      expect(described_class::CHILD_ENV).to eq('GIT_OPTIONAL_LOCKS' => '0')
+    it 'turns off optional locks and external pagers/differs through the environment' do
+      expect(described_class::CHILD_ENV).to eq(
+        'GIT_OPTIONAL_LOCKS' => '0',
+        'GIT_PAGER' => 'cat',
+        'GIT_EXTERNAL_DIFF' => nil
+      )
     end
 
     # Every Woods git child process gets the environment, so a status or diff
@@ -95,6 +113,17 @@ RSpec.describe Woods::GitCommand do
       Open3.capture3({ 'GIT_OPTIONAL_LOCKS' => '1' }, *described_class.argv(@root, 'status', '--porcelain', env: {}))
 
       expect(index_digest).not_to eq(before)
+    end
+
+    it 'does not execute core.fsmonitor configured inside an untrusted repo .git/config' do
+      sentinel = File.join(@root, 'fsmonitor_executed')
+      git('config', 'core.fsmonitor', "touch #{sentinel}")
+
+      _out, _err, status = Open3.capture3(described_class::CHILD_ENV,
+                                          *described_class.argv(@root, 'status', '--porcelain', env: {}))
+
+      expect(status).to be_success
+      expect(File.exist?(sentinel)).to be(false)
     end
   end
 end

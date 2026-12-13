@@ -153,7 +153,7 @@ RSpec.describe 'Persisted JSON snapshot shapes' do
   end
 
   it 'does not conceal unrelated programming errors raised while reading' do
-    allow(Woods::AtomicFile).to receive(:read).and_raise(NoMethodError, 'programming defect')
+    allow(Woods::IndexFile).to receive(:read).and_raise(NoMethodError, 'programming defect')
     expect { store.find('aaa111') }.to raise_error(NoMethodError, 'programming defect')
   end
 end

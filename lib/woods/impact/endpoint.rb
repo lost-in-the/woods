@@ -27,13 +27,15 @@ module Woods
         # @param content [String] a `to` unit file's checked bytes
         # @return [Object] its frozen data, remembered for {#reuse}
         def remember(content)
-          @parsed[masked(content)] = JSON.parse(content, freeze: true)
+          @parsed[masked(content)] = Woods::IndexFile.parse_json(content, 'a unit file', freeze: true, expect: Hash)
         end
 
         # @param content [String] a `from` unit file's checked bytes
         # @return [Object] the data remembered for equivalent bytes, or its own frozen parse
         def reuse(content)
-          @parsed.fetch(masked(content)) { JSON.parse(content, freeze: true) }
+          @parsed.fetch(masked(content)) do
+            Woods::IndexFile.parse_json(content, 'a unit file', freeze: true, expect: Hash)
+          end
         end
 
         private

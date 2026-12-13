@@ -74,11 +74,16 @@ module Woods
           return output ? entry.merge('env' => { 'WOODS_OUTPUT' => output }) : entry
         end
 
+        unless service.to_s.match?(/\A[a-zA-Z0-9][a-zA-Z0-9._-]*\z/)
+          raise ArgumentError, "invalid Docker Compose service name: #{service.inspect}"
+        end
+
         map = ServedIdentity::CLIENT_ROOT_MAP_ENV
         settings = "-e #{map}=\"$#{map}\"#{" -e WOODS_OUTPUT=#{Shellwords.escape(output)}" if output}"
         { 'type' => 'stdio', 'command' => 'sh',
-          'args' => ['-c', "#{start}#{CLIENT_IDENTITY}exec docker compose exec -T #{settings} #{service} " \
-                           "#{LAUNCH} --client-root \"$PWD\" --client-identity \"$id\""] }
+          'args' => ['-c', "#{start}#{CLIENT_IDENTITY}exec docker compose exec -T #{settings} " \
+                           "#{Shellwords.escape(service.to_s)} #{LAUNCH} --client-root \"$PWD\" " \
+                           '--client-identity "$id"'] }
       end
 
       # Where `--checkout` must look for the index of an application at

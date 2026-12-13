@@ -496,7 +496,7 @@ RSpec.describe Woods::MCP::Bootstrapper do
                                                                  'graph_store' => 'in_memory' }
                                                  ))
         expect { described_class.build_retriever(index_dir: dir) }
-          .to raise_error(Woods::MCP::BootstrapError, /Unknown metadata_store: cassandra/)
+          .to raise_error(Woods::MCP::BootstrapError, /Unknown metadata_store; expected/)
       end
     end
 
@@ -847,7 +847,7 @@ RSpec.describe Woods::MCP::Bootstrapper do
         artifact.write_config(future_config)
 
         expect { described_class.build_retriever(index_dir: dir) }
-          .to raise_error(Woods::MCP::UnsupportedArtifact, /schema_version 999/)
+          .to raise_error(Woods::MCP::UnsupportedArtifact, /schema_version is not supported/)
       end
     end
 
@@ -975,7 +975,7 @@ RSpec.describe Woods::MCP::Bootstrapper do
         artifact.write_config(zero_version_config)
 
         expect { described_class.build_retriever(index_dir: dir) }
-          .to raise_error(Woods::MCP::UnsupportedArtifact, /schema_version 0/)
+          .to raise_error(Woods::MCP::UnsupportedArtifact, /schema_version is not supported/)
       end
     end
 
@@ -1255,7 +1255,7 @@ RSpec.describe Woods::MCP::Bootstrapper do
           write_artifact(dir, vector_entries: [['User', [1.0, 0.0, 0.0, 0.0], {}]],
                               metadata_entries: [['User', { 'type' => 'model' }]])
           retriever, = described_class.build_retriever(index_dir: dir)
-          instance_exec(&stub).and_raise(RuntimeError, 'failed: host=db-fakesecretmarker password=pw-fakesecretmarker')
+          instance_exec(&stub).and_raise(Woods::Error, 'failed: host=db-fakesecretmarker password=pw-fakesecretmarker')
 
           expect { described_class.reload_stores!(retriever, index_dir: dir) }
             .to raise_error(Woods::MCP::ReloadDegraded) do |error|

@@ -64,8 +64,11 @@ module Woods
         ['build_mismatch', build_message(fields)]
       end
 
+      # A writer version is named only when it has the shape of one: it is
+      # read from the index, so anything else is not repeated.
       def version_message(writer, reader)
-        "Index written by Woods #{writer}, this reader is #{reader}; run `woods:extract` or request a re-index."
+        named = writer.match?(/\A\d+\.\d+\.\d+(?:\.[a-z]+\d*)?\z/) ? "Woods #{writer}" : 'another Woods version'
+        "Index written by #{named}, this reader is #{reader}; run `woods:extract` or request a re-index."
       end
 
       def build_message(fields)

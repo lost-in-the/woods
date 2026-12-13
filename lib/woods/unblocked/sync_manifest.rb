@@ -6,6 +6,7 @@ require 'digest'
 require 'erb'
 
 require_relative '../atomic_file'
+require_relative '../index_file'
 
 module Woods
   module Unblocked
@@ -222,13 +223,14 @@ module Woods
       # preflight. AtomicFile supplies UTF-8 independently of the host locale.
       # @return [Hash{String=>Hash}] uri => { 'hash' =>, 'document_id' => }
       def load
-        return {} unless File.exist?(@path)
+        text = IndexFile.read_file_if_present(@path)
+        return {} unless text
 
-        parsed = JSON.parse(AtomicFile.read(@path))
+        parsed = JSON.parse(text)
         return discard('not a JSON object') unless parsed.is_a?(Hash)
-        return discard("schema version #{parsed['version'].inspect}, expected 1 or #{VERSION}") unless
+        return discard("schema version not one Woods reads, expected 1 or #{VERSION}") unless
           [1, VERSION].include?(parsed['version'])
-        return discard("written for collection #{parsed['collection_id'].inspect}, expected #{@collection_id}") unless
+        return discard("written for another collection, expected #{@collection_id}") unless
           parsed['collection_id'] == @collection_id
 
         @scopes = parsed.fetch('scopes', {})
@@ -241,8 +243,8 @@ module Woods
         documents
       rescue JSON::ParserError
         discard('unparseable JSON')
-      rescue EncodingError, SystemCallError => e
-        discard("unreadable file: #{e.class}: #{e.message}")
+      rescue EncodingError, SystemCallError, IndexFile::Refused => e
+        discard("unreadable file: #{IndexFile.failure_summary(e)}")
       end
 
       # @param reason [String] Why the persisted manifest is unusable

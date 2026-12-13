@@ -101,7 +101,7 @@ RSpec.describe Woods::Extraction::GitCapture do
 
       2.times { expect(capture.available?).to be(true) }
       expect(Open3).to have_received(:capture3)
-        .with(Woods::GitCommand::CHILD_ENV, 'git', '-C', root.to_s, 'rev-parse', 'HEAD').once
+        .with(Woods::GitCommand::CHILD_ENV, *Woods::GitCommand.argv(root, 'rev-parse', 'HEAD')).once
     end
 
     it 'answers no_repository quietly for a source archive' do
@@ -225,7 +225,8 @@ RSpec.describe Woods::Extraction::GitCapture do
       [%w[config --bool core.useReplaceRefs],
        ['for-each-ref', '--sort=refname', '--format=%(refname) %(objectname)'],
        %w[rev-parse --git-path info/grafts]].each do |args|
-        expect(Open3).to have_received(:capture3).with(Woods::GitCommand::CHILD_ENV, 'git', '-C', root.to_s, *args)
+        expect(Open3).to have_received(:capture3)
+          .with(Woods::GitCommand::CHILD_ENV, *Woods::GitCommand.argv(root, *args))
       end
     end
   end
