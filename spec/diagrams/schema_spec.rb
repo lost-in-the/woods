@@ -126,7 +126,7 @@ RSpec.describe Woods::Diagrams::Schema do
     end
   end
 
-  context 'with a polymorphic belongs_to association' do
+  context 'with polymorphic associations' do
     let(:poly_root) { Dir.mktmpdir('woods-diagrams-poly') }
     let(:poly_reader) do
       units = DiagramIndex::UNITS + [
@@ -139,7 +139,8 @@ RSpec.describe Woods::Diagrams::Schema do
             'table_name' => 'activities',
             'associations' => [
               { 'name' => 'subject', 'type' => 'belongs_to', 'target' => 'Subject', 'polymorphic' => true },
-              { 'name' => 'user', 'type' => 'belongs_to', 'target' => 'User' }
+              { 'name' => 'user', 'type' => 'belongs_to', 'target' => 'User' },
+              { 'name' => 'comments', 'type' => 'has_many', 'target' => 'Comment', 'polymorphic' => 'subject' }
             ]
           }
         }
@@ -150,12 +151,13 @@ RSpec.describe Woods::Diagrams::Schema do
 
     after { FileUtils.remove_entry(poly_root) }
 
-    it 'omits polymorphic belongs_to phantom tables while keeping concrete associations' do
+    it 'omits polymorphic belongs_to phantom tables while keeping concrete and polymorphic has_many associations' do
       text = Woods::Diagrams.build(poly_reader, kind: 'schema', identifier: 'Activity').text
       expect(text).to eq(<<~MERMAID.chomp)
         erDiagram
           "activities"
           "activities" }o--|| "users" : "user"
+          "activities" ||--o{ "comments" : "comments"
       MERMAID
       expect(text).not_to include('subjects')
     end

@@ -489,6 +489,7 @@ module Woods
         clusters = Woods::GraphAnalyzer.new(dependency_graph).domain_clusters(min_size: min_size, types: types)
         @cache_mutex.synchronize do
           return clusters unless @cache_epoch == epoch
+          return @domain_clusters_cache[key] if @domain_clusters_cache.key?(key)
 
           @domain_clusters_cache.shift while @domain_clusters_cache.size >= DOMAIN_CLUSTERS_CACHE_SIZE
           @domain_clusters_cache[key] = clusters
@@ -2100,22 +2101,8 @@ module Woods
       # concurrent readers do not serialize disk I/O; {@cache_epoch} ensures
       # an in-flight computation from before {#reload!} never repopulates the
       # post-reload cache.
-      def fetch_cached(key)
-        epoch = nil
-        @cache_mutex.synchronize do
-          return @memo_cache[key] if @memo_cache.key?(key)
-
-          epoch = @cache_epoch
-        end
-
-        value = yield
-
-        @cache_mutex.synchronize do
-          return value unless @cache_epoch == epoch
-
-          @memo_cache[key] = value unless @memo_cache.key?(key)
-          @memo_cache[key]
-        end
+      def fetch_cached(key, &block)
+        fetch_keyed_cache(:@memo_cache, key, &block)
       end
 
       # Memoize one generation-scoped bucket inside a keyed Hash cache under
@@ -2180,6 +2167,8 @@ module Woods
           yield stat.size if block_given?
           signature = unit_file_signature(stat)
           cached = @cache_mutex.synchronize do
+            next nil unless @cache_epoch == epoch
+
             if @unit_cache.key?(cache_key) && @unit_cache_signatures[cache_key] == signature
               # Move to end (most recently used) in O(1) using Ruby Hash insertion order
               value = @unit_cache.delete(cache_key)
