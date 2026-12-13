@@ -1947,20 +1947,43 @@ module Woods
         entries
       end
 
-      # The validated identifier set of one directory, built once per cached
-      # index. Returned rather than re-read from the ivar so a caller holds the
-      # set it validated even if {#reload!} replaces the memo meanwhile.
+      # The validated identifier set of one directory, bound to the exact
+      # entries snapshot it validates so a retained pre-reload snapshot can
+      # never satisfy lookups against newer entries. Only the currently cached
+      # +@index_cache[dir]+ snapshot is memoized (one entry per directory,
+      # cleared by {#reload!}), holding a strong reference to +entries+ so
+      # pointer-identity reuse is O(1) and safe from object_id reuse after GC.
       def index_identifier_set(dir, entries = published_unit_entries(dir))
-        fetch_keyed_cache(:@index_identifier_sets, dir) do
-          seen = Set.new
-          entries.each do |entry|
-            id = entry.is_a?(Hash) && entry['identifier']
-            unless id.is_a?(String) && !id.empty? && seen.add?(id)
-              raise IOError, "invalid or duplicate unit identifier in #{dir}/_index.json"
-            end
-          end
-          seen.freeze
+        epoch = nil
+        @cache_mutex.synchronize do
+          cached = @index_identifier_sets[dir]
+          return cached[1] if cached && cached[0].equal?(entries)
+
+          epoch = @cache_epoch
         end
+
+        seen = validate_index_identifiers(dir, entries)
+
+        @cache_mutex.synchronize do
+          return seen unless @cache_epoch == epoch
+
+          cached = @index_identifier_sets[dir]
+          return cached[1] if cached && cached[0].equal?(entries)
+
+          @index_identifier_sets[dir] = [entries, seen].freeze if @index_cache[dir].equal?(entries)
+          seen
+        end
+      end
+
+      def validate_index_identifiers(dir, entries)
+        seen = Set.new
+        entries.each do |entry|
+          id = entry.is_a?(Hash) && entry['identifier']
+          unless id.is_a?(String) && !id.empty? && seen.add?(id)
+            raise IOError, "invalid or duplicate unit identifier in #{dir}/_index.json"
+          end
+        end
+        seen.freeze
       end
 
       # One guarded typed read: the directory must not be a symlink, the
