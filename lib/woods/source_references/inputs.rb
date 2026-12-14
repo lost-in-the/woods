@@ -32,18 +32,20 @@ module Woods
       # @return [Hash] relative paths to identity and candidate evidence
       PARALLEL_PARSE_MIN_FILES = 100
 
-      def call(units:, baseline:, fresh:, extractor_keys:)
-        prepare_call_state(baseline)
+      def call(units:, baseline:, fresh:, extractor_keys:, verify_cached: false)
+        prepare_call_state(baseline, verify_cached: verify_cached)
         grouped = group_sources(units)
         files = {}
-        to_parse = collect_cached_and_pending(grouped, files, fresh, extractor_keys)
+        to_parse, to_verify = collect_cached_and_pending(grouped, files, fresh, extractor_keys)
+        verify_cached_paths(to_verify, files)
         parse_uncached_paths(to_parse, files)
         files
       end
 
-      def prepare_call_state(baseline)
+      def prepare_call_state(baseline, verify_cached: false)
         @bytes = 0
         @baseline = baseline
+        @verify_cached = verify_cached
         @trusted_baseline = @session.respond_to?(:trusted_reference_baseline?) &&
                             @session.trusted_reference_baseline?(baseline)
         @baseline_owners = Array(baseline&.fetch('owners')).to_h do |owner|
@@ -54,21 +56,49 @@ module Woods
 
       def collect_cached_and_pending(grouped, files, fresh, extractor_keys)
         baseline_files = @baseline ? @baseline.fetch('files') : {}
-        grouped.keys.sort.each_with_object([]) do |path, to_parse|
+        to_parse = []
+        to_verify = []
+        grouped.keys.sort.each do |path|
           identity = captured_identity(path)
           next unless identity
 
           grouped.fetch(path).each { |unit| verify_consumption(unit, path, fresh, extractor_keys) }
-          prior = baseline_files[path]
-          if prior && prior['identity'] == identity
+          classify_path(path, identity, baseline_files[path], files, to_parse, to_verify)
+        end
+        [to_parse, to_verify]
+      end
+      private :collect_cached_and_pending
+
+      def classify_path(path, identity, prior, files, to_parse, to_verify) # rubocop:disable Metrics/ParameterLists -- internal partition step
+        if prior && prior['identity'] == identity
+          if cached_entry_verified?(path)
             files[path] = prior
           else
             files[path] = nil
-            to_parse << path
+            to_verify << [path, prior]
           end
+        else
+          files[path] = nil
+          to_parse << path
         end
       end
-      private :collect_cached_and_pending
+      private :classify_path
+
+      def cached_entry_verified?(path)
+        return true unless @verify_cached
+
+        @session.respond_to?(:verified_unchanged_since_capture?) && @session.verified_unchanged_since_capture?(path)
+      end
+      private :cached_entry_verified?
+
+      def verify_cached_paths(to_verify, files)
+        to_verify.each do |path, prior|
+          _id, src = read_budgeted_source(path)
+          buffer_verified_source(path, src)
+          files[path] = prior
+        end
+      end
+      private :verify_cached_paths
 
       # @param path [String, nil] unit source path
       # @return [String, nil] application-relative path, or nil outside the root

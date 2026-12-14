@@ -53,7 +53,8 @@ module Woods
         verify_baseline! unless @full
 
         @inputs = Inputs.new(root: @root, session: @session, collector: @collector, verified_sources: @verified_sources)
-        @files = @inputs.call(units: @units, baseline: @baseline, fresh: method(:fresh?), extractor_keys: @keys)
+        @files = @inputs.call(units: @units, baseline: @baseline, fresh: method(:fresh?),
+                              extractor_keys: @keys, verify_cached: @full)
         sources = @files.transform_values { |entry| entry['analysis'] }
         @registry = Registry.new(units: @units, sources: sources, root: @root)
         @previous = Array(@baseline&.fetch('owners')).to_h { |owner| [[owner['type'], owner['identifier']], owner] }

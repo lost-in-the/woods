@@ -28,6 +28,11 @@ module Woods
       # them back as +known+ so an untouched file is not read twice.
       attr_reader :stamps
 
+      # Whether the last {#call} traversed any symlinked directory.
+      def directory_links?
+        !@directory_links.empty?
+      end
+
       # @param known [Hash{String => Array(Array, String)}] relative path →
       #   [stamp, identity] from an earlier scan in this process. A file whose
       #   device, inode, size, mtime and ctime all match keeps that identity

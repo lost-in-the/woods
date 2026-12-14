@@ -121,6 +121,21 @@ module Woods
         { root: @root, key: @key }
       end
 
+      # Whether +path+ was captured in this process (not via pre-boot handoff),
+      # had a settled timestamp outside the racy window with no symlinked
+      # directories, and still has the exact same inode/size/mtime/ctime on disk.
+      def verified_unchanged_since_capture?(path)
+        return false unless @capture_stamps && @capture_directory_links_empty && @capture_time_r
+
+        relative = relative_path(path)
+        return false unless relative
+
+        captured = @capture_stamps[relative]
+        return false unless captured && self.class.stamp_settled?(captured, @capture_time_r - RACY_STAMP_WINDOW_SECONDS)
+
+        current_regular_stamp(File.join(@root, relative)) == captured
+      end
+
       # @param path [String] root-relative or absolute application source path
       # @return [String, nil] captured private HMAC, never a public raw content hash
       def source_identity(path)
@@ -508,9 +523,24 @@ module Woods
       def scan(known: {}, **limits)
         scanner = Scanner.new(root: @root, output_dir: @output, key: @key, scopes: @rules, known: known, **limits)
         result = scanner.call
-        @capture_stamps ||= scanner.stamps
+        record_initial_capture_metadata(scanner) unless @capture_stamps
         self.class.record_process_stamps(@root, @key.identifier, scanner.stamps, result['files']) if result['complete']
         result
+      end
+
+      def record_initial_capture_metadata(scanner)
+        @capture_stamps = scanner.stamps
+        @capture_directory_links_empty = scanner.respond_to?(:directory_links?) && !scanner.directory_links?
+        @capture_time_r = Time.now.to_r
+      end
+
+      def current_regular_stamp(absolute)
+        st = File.lstat(absolute)
+        return nil unless st.file? && !st.symlink?
+
+        [st.dev, st.ino, st.size, st.mtime.to_r, st.ctime.to_r]
+      rescue SystemCallError
+        nil
       end
 
       # The capture's stamps paired with its identities, for the recheck. A

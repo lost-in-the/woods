@@ -819,18 +819,24 @@ module Woods
 
       profile_phase('reconciliation') do
         @reconcile_discovery_ran = false
-        @hybrid_discovery_keys.each { |key| touched.merge(replace_type_wholesale(key, affected_types)) }
+        hybrid_touched = Set.new
+        @hybrid_discovery_keys.each { |key| hybrid_touched.merge(replace_type_wholesale(key, affected_types)) }
+        touched.merge(hybrid_touched)
+        @all_paths_cut_off = false unless hybrid_touched.empty?
+        first_reconciled = reconcile_class_based_types(affected_types)
+        touched.merge(first_reconciled)
+        @all_paths_cut_off = false unless first_reconciled.empty?
         cutoff_skip_discovery = @all_paths_cut_off && @eager_load_complete &&
                                 change_set.existing_paths.size == change_set.absolute_paths.size
-        first_reconciled = cutoff_skip_discovery ? Set.new : reconcile_class_based_types(affected_types)
-        touched.merge(first_reconciled)
         mixin_touched = cutoff_skip_discovery ? Set.new : reconcile_model_mixins(affected_types)
         touched.merge(mixin_touched)
         whole_app_touched = rerun_whole_app_extractors(change_set, affected_types)
         touched.merge(whole_app_touched)
+        @all_paths_cut_off = false unless whole_app_touched.empty?
         touched.merge(reannotate_packages(change_set, affected_types))
         pruned = prune_vanished_units(change_set, affected_types)
         touched.merge(pruned)
+        @all_paths_cut_off = false unless pruned.empty?
 
         # Reconcile once more only when pruning, discovery-capable extraction,
         # or another reconciliation step could have moved the known class set.
@@ -3364,14 +3370,6 @@ module Woods
           nodes: snapshots.each_value.with_object({}) { |s, out| out.merge!(s[:graph_nodes]) },
           ids: snapshots.each_value.flat_map { |s| s[:before_owners].map(&:first) }.to_set
         }
-        # Zero declarations changed across every changed Ruby file: hybrid
-        # discovery families (jobs, serializers) need not re-extract wholesale
-        # unless a changed file itself owns one of their units.
-        cutoff_types = snapshots.each_value.flat_map { |s| s[:before_owners].map(&:last) }.to_set
-        @hybrid_discovery_keys.delete_if do |key|
-          HYBRID_DISCOVERY_EXTRACTORS.include?(key) &&
-            (EXTRACTOR_KEY_TO_TYPES.fetch(key, []) & cutoff_types.to_a).empty?
-        end
         return change_set.absolute_paths.flat_map { |p| @dependency_graph.identifiers_for_path(p) }.uniq
       end
 
@@ -5159,6 +5157,7 @@ module Woods
       table_triggered = keys.include?(:database_tables)
       if table_triggered && @all_paths_cut_off &&
          change_set.relative_paths.none? { |p| Extractors::DatabaseTableExtractor.schema_trigger_path?(p) }
+        @source_inputs&.adopt_new_paths(:database_tables)
         keys.delete(:database_tables)
         table_triggered = false
       end
