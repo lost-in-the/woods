@@ -116,13 +116,146 @@ RSpec.describe Woods::MCP::ZeroDependentMentions do
       end
     end
 
-    it 'does not run when types or via filters are active' do
+    it 'does not run when types, via, or families filters are active' do
       server = Woods::MCP::Server.build(index_dir: directory, response_format: :json, warmup: false)
       filtered_by_type = call_tool(server, 'dependents', identifier: 'Feature::Overhaul', types: ['model'])
       filtered_by_via = call_tool(server, 'dependents', identifier: 'Feature::Overhaul', via: 'code_reference')
+      filtered_by_families = call_tool(server, 'dependents', identifier: 'Feature::Overhaul', families: ['tests'])
 
       expect(filtered_by_type.dig('structuredContent', 'data')).not_to have_key('source_mentions')
       expect(filtered_by_via.dig('structuredContent', 'data')).not_to have_key('source_mentions')
+      expect(filtered_by_families.dig('structuredContent', 'data')).not_to have_key('source_mentions')
+    end
+
+    it 'does not attach source_mentions when families selection hides other-family dependents' do
+      register_graph_node('Feature::Overhaul', type: 'service', file_path: 'app/services/feature/overhaul.rb',
+                                               dependents: ['Checkout::Pricing'])
+      register_graph_node('Checkout::Pricing', type: 'service', file_path: 'app/services/checkout/pricing.rb',
+                                               dependencies: ['Feature::Overhaul'])
+
+      server = Woods::MCP::Server.build(index_dir: directory, response_format: :json, warmup: false)
+      payload = call_tool(server, 'dependents', identifier: 'Feature::Overhaul', families: ['tests'])
+                .dig('structuredContent', 'data')
+
+      expect(payload['nodes'].keys).to eq(['Feature::Overhaul'])
+      expect(payload.dig('dependent_counts', 'headline')).to eq(1)
+      expect(payload).not_to have_key('source_mentions')
+    end
+
+    it 'does not run when depth is 0 even if the walk returns only the root node' do
+      server = Woods::MCP::Server.build(index_dir: directory, response_format: :json, warmup: false)
+      payload = call_tool(server, 'dependents', identifier: 'Feature::Overhaul', depth: 0)
+                .dig('structuredContent', 'data')
+
+      expect(payload['nodes'].keys).to eq(['Feature::Overhaul'])
+      expect(payload).not_to have_key('source_mentions')
+    end
+
+    it 'does not attach source_mentions when depth is 0 hides recorded dependents' do
+      register_graph_node('Feature::Overhaul', type: 'service', file_path: 'app/services/feature/overhaul.rb',
+                                               dependents: ['Checkout::Pricing'])
+      register_graph_node('Checkout::Pricing', type: 'service', file_path: 'app/services/checkout/pricing.rb',
+                                               dependencies: ['Feature::Overhaul'])
+
+      server = Woods::MCP::Server.build(index_dir: directory, response_format: :json, warmup: false)
+      payload = call_tool(server, 'dependents', identifier: 'Feature::Overhaul', depth: 0)
+                .dig('structuredContent', 'data')
+
+      expect(payload['nodes'].keys).to eq(['Feature::Overhaul'])
+      expect(payload).not_to have_key('source_mentions')
+    end
+
+    it 'does not attach source_mentions when max_nodes: 1 truncates a unit with dependents' do
+      register_graph_node('Feature::Overhaul', type: 'service', file_path: 'app/services/feature/overhaul.rb',
+                                               dependents: ['Checkout::Pricing'])
+      register_graph_node('Checkout::Pricing', type: 'service', file_path: 'app/services/checkout/pricing.rb',
+                                               dependencies: ['Feature::Overhaul'])
+
+      server = Woods::MCP::Server.build(index_dir: directory, response_format: :json, warmup: false)
+      payload = call_tool(server, 'dependents', identifier: 'Feature::Overhaul', max_nodes: 1)
+                .dig('structuredContent', 'data')
+
+      expect(payload['nodes'].keys).to eq(['Feature::Overhaul'])
+      expect(payload['partial']).to be(true)
+      expect(payload['partial_reason']).to eq('node_budget')
+      expect(payload['total_is_exact']).to be(false)
+      expect(payload).not_to have_key('source_mentions')
+    end
+
+    it 'does not attach source_mentions when max_edges: 1 truncates a root-only walk' do
+      register_graph_node('Feature::Overhaul', type: 'service', file_path: 'app/services/feature/overhaul.rb',
+                                               dependents: ['Checkout::Pricing'])
+      register_graph_node('Checkout::Pricing', type: 'service', file_path: 'app/services/checkout/pricing.rb',
+                                               dependencies: ['Feature::Overhaul'])
+
+      server = Woods::MCP::Server.build(index_dir: directory, response_format: :json, warmup: false)
+      payload = call_tool(server, 'dependents', identifier: 'Feature::Overhaul', max_edges: 1, explain: true)
+                .dig('structuredContent', 'data')
+
+      expect(payload['nodes'].keys).to eq(['Feature::Overhaul'])
+      expect(payload['partial']).to be(true)
+      expect(payload['partial_reason']).to eq('edge_budget')
+      expect(payload['total_is_exact']).to be(false)
+      expect(payload).not_to have_key('source_mentions')
+    end
+
+    it 'preserves source_mentions for genuine zero dependents at depth 1' do
+      server = Woods::MCP::Server.build(index_dir: directory, response_format: :json, warmup: false)
+      payload = call_tool(server, 'dependents', identifier: 'Feature::Overhaul', depth: 1)
+                .dig('structuredContent', 'data')
+
+      expect(payload['nodes'].keys).to eq(['Feature::Overhaul'])
+      expect(payload['total_is_exact']).to be(true)
+      expect(payload['source_mentions']).to include('term' => 'overhaul', 'match_count' => 1)
+    end
+  end
+
+  context 'when a zero-dependent multi-word constant is referenced only by exact identifier' do
+    before do
+      write_unit('services', {
+                   'type' => 'service',
+                   'identifier' => 'Feature::SpecialOffer',
+                   'file_path' => 'app/services/feature/special_offer.rb',
+                   'source_code' => "module Feature\n  class SpecialOffer\n    " \
+                                    "def self.enabled?; true; end\n  end\nend\n"
+                 })
+      write_unit('services', {
+                   'type' => 'service',
+                   'identifier' => 'Checkout::Pricing',
+                   'file_path' => 'app/services/checkout/pricing.rb',
+                   'source_code' => "class Checkout::Pricing\n  def call\n    " \
+                                    "return discount if Feature::SpecialOffer.enabled?\n  end\nend\n"
+                 })
+      register_graph_node('Feature::SpecialOffer', type: 'service', file_path: 'app/services/feature/special_offer.rb')
+      register_graph_node('Checkout::Pricing', type: 'service', file_path: 'app/services/checkout/pricing.rb')
+    end
+
+    it 'guides callers to lookup sampled units or run a search query that locates the exact-only match' do
+      server = Woods::MCP::Server.build(index_dir: directory, response_format: :json, warmup: false)
+      payload = call_tool(server, 'dependents', identifier: 'Feature::SpecialOffer')
+                .dig('structuredContent', 'data')
+      mentions = payload['source_mentions']
+      notice = mentions['notice']
+
+      expect(mentions).to include(
+        'term' => 'special_offer',
+        'match_count' => 1,
+        'sample_units' => ['Checkout::Pricing']
+      )
+      expect(notice).to include('lookup', 'Checkout::Pricing')
+      expect(notice).not_to include('search(query: "special_offer", fields: ["source_code"])')
+
+      suggested_query = notice[/search\(query: "([^"]+)", fields: \["source_code"\]\)/, 1]
+      expect(suggested_query).not_to be_nil
+
+      search_payload = call_tool(server, 'search', query: suggested_query, fields: ['source_code'])
+                       .dig('structuredContent', 'data')
+      expect(search_payload['results'].map { |entry| entry['identifier'] }).to include('Checkout::Pricing')
+
+      lookup_payload = call_tool(server, 'lookup', identifier: mentions['sample_units'].first)
+                       .dig('structuredContent', 'data')
+      expect(lookup_payload['identifier']).to eq('Checkout::Pricing')
+      expect(lookup_payload['source_code']).to include('Feature::SpecialOffer.enabled?')
     end
   end
 
@@ -170,6 +303,14 @@ RSpec.describe Woods::MCP::ZeroDependentMentions do
       expect(reader).not_to receive(:search)
 
       walked = { found: true, nodes: { 'User' => { depth: 0 }, 'Post' => { depth: 1 } } }
+      expect(described_class.check(reader: reader, identifier: 'User', walked: walked)).to be_nil
+    end
+
+    it 'does not run when the root node itself records self-dependent adjacency' do
+      reader = Woods::MCP::IndexReader.new(directory, auto_refresh: false)
+      expect(reader).not_to receive(:search)
+
+      walked = { root: 'User', found: true, nodes: { 'User' => { depth: 0, deps: ['User'] } } }
       expect(described_class.check(reader: reader, identifier: 'User', walked: walked)).to be_nil
     end
   end
@@ -322,6 +463,98 @@ RSpec.describe Woods::MCP::ZeroDependentMentions do
           expect(described_class.send(:constant_leaf_snake, leaf)).to be_nil
         end
       end
+    end
+  end
+
+  describe 'legacy Ruby (< 3.2) regex safety compatibility' do
+    before do
+      stub_const('RUBY_VERSION', '3.1.4')
+    end
+
+    it 'matches predicate mentions through IndexReader#search without triggering legacy literal fallback' do
+      write_unit('services', {
+                   'type' => 'service',
+                   'identifier' => 'Feature::Overhaul',
+                   'file_path' => 'app/services/feature/overhaul.rb',
+                   'source_code' => "class Feature::Overhaul; end\n"
+                 })
+      write_unit('services', {
+                   'type' => 'service',
+                   'identifier' => 'Checkout::Pricing',
+                   'file_path' => 'app/services/checkout/pricing.rb',
+                   'source_code' => "class Checkout::Pricing\n  def call(account)\n    " \
+                                    "account.features.has_overhaul?\n  end\nend\n"
+                 })
+
+      reader = Woods::MCP::IndexReader.new(directory, auto_refresh: false)
+      walked = { root: 'Feature::Overhaul', found: true, nodes: { 'Feature::Overhaul' => { depth: 0, deps: [] } } }
+      summary = described_class.check(reader: reader, identifier: 'Feature::Overhaul', walked: walked)
+
+      expect(summary).to include(
+        term: 'overhaul',
+        match_count: 1,
+        sample_units: ['Checkout::Pricing']
+      )
+    end
+
+    it 'matches exact constant mentions and preserves word boundaries under the pre-3.2 guard' do
+      write_unit('services', {
+                   'type' => 'service',
+                   'identifier' => 'Feature::SpecialOffer',
+                   'file_path' => 'app/services/feature/special_offer.rb',
+                   'source_code' => "class Feature::SpecialOffer; end\n"
+                 })
+      write_unit('services', {
+                   'type' => 'service',
+                   'identifier' => 'Checkout::Pricing',
+                   'file_path' => 'app/services/checkout/pricing.rb',
+                   'source_code' => "class Checkout::Pricing\n  def call\n    " \
+                                    "Feature::SpecialOffer.enabled?\n  end\nend\n"
+                 })
+      write_unit('services', {
+                   'type' => 'service',
+                   'identifier' => 'Checkout::Unrelated',
+                   'file_path' => 'app/services/checkout/unrelated.rb',
+                   'source_code' => "class Checkout::Unrelated\n  def call\n    " \
+                                    "special_offered || myspecial_offer\n  end\nend\n"
+                 })
+
+      reader = Woods::MCP::IndexReader.new(directory, auto_refresh: false)
+      walked = { root: 'Feature::SpecialOffer', found: true,
+                 nodes: { 'Feature::SpecialOffer' => { depth: 0, deps: [] } } }
+      summary = described_class.check(reader: reader, identifier: 'Feature::SpecialOffer', walked: walked)
+
+      expect(summary).to include(
+        term: 'special_offer',
+        match_count: 1,
+        sample_units: ['Checkout::Pricing']
+      )
+    end
+
+    it 'respects the legacy regex length cap for long identifiers while preserving bounded snake matches' do
+      long_namespace_id = "#{'N' * 300}::Overhaul"
+      long_leaf_id = "Feature::#{'A' * 300}"
+      write_unit('services', {
+                   'type' => 'service',
+                   'identifier' => 'Checkout::Pricing',
+                   'file_path' => 'app/services/checkout/pricing.rb',
+                   'source_code' => "class Checkout::Pricing\n  def call(account)\n    " \
+                                    "account.features.has_overhaul?\n  end\nend\n"
+                 })
+
+      reader = Woods::MCP::IndexReader.new(directory, auto_refresh: false)
+      ns_walked = { root: long_namespace_id, found: true, nodes: { long_namespace_id => { depth: 0, deps: [] } } }
+      summary = described_class.check(reader: reader, identifier: long_namespace_id, walked: ns_walked)
+
+      expect(summary).to include(
+        term: 'overhaul',
+        match_count: 1,
+        sample_units: ['Checkout::Pricing']
+      )
+
+      leaf_walked = { root: long_leaf_id, found: true, nodes: { long_leaf_id => { depth: 0, deps: [] } } }
+      expect(reader).not_to receive(:search)
+      expect(described_class.check(reader: reader, identifier: long_leaf_id, walked: leaf_walked)).to be_nil
     end
   end
 

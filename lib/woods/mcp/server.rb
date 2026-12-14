@@ -1008,7 +1008,8 @@ module Woods
             # generation: the mapped-test check reads edges again, and must
             # not see a newer graph.
             result = reader.with_pinned_generation do
-              walked = reader.send(reader_method, identifier, depth: depth || 2, types: types, via: via,
+              effective_depth = depth || 2
+              walked = reader.send(reader_method, identifier, depth: effective_depth, types: types, via: via,
                                                               max_nodes: coerce_int.call(max_nodes) || 1000,
                                                               max_edges: coerce_int.call(max_edges) || 10_000,
                                                               explain: explain || false)
@@ -1030,7 +1031,8 @@ module Woods
                                                    paths: ->(row) { reader.published_paths(row) })
                 selection = DependentSelection.apply(walked, selector) if selector
                 mentions = ZeroDependentMentions.check(reader: reader, identifier: identifier, walked: walked,
-                                                       filtered: !types.nil? || !via.nil?)
+                                                       filtered: !types.nil? || !via.nil? || !selector.nil?,
+                                                       depth: effective_depth)
                 walked[:source_mentions] = mentions if mentions
               end
               walked

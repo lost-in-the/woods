@@ -38,47 +38,70 @@ module Woods
       # @param reader [IndexReader] Reader pinned to the active generation
       # @param identifier [String] Target unit identifier
       # @param walked [Hash] Traversal result from `traverse_dependents`
-      # @param filtered [Boolean] True when `types` or `via` filters were supplied
+      # @param filtered [Boolean] True when `types`, `via`, or `families` filters were supplied
+      # @param depth [Integer] Effective traversal depth; must be positive to expand dependents
       # @return [Hash, nil] Mention summary (`:term`, `:match_count`, `:truncated`,
       #   `:sample_units`, `:notice`), or nil when inapplicable or no mentions exist
-      def check(reader:, identifier:, walked:, filtered: false)
+      def check(reader:, identifier:, walked:, filtered: false, depth: 1)
         return nil if filtered
+        return nil unless depth.is_a?(Integer) && depth.positive?
         return nil unless zero_dependents?(walked)
         return nil unless identifier.is_a?(String) && !identifier.empty?
         return nil if identifier.bytesize > MAX_IDENTIFIER_BYTES
 
-        pattern, term = mention_query(identifier)
+        pattern, term, includes_exact = mention_query(identifier)
+        return nil unless pattern
+
         search_result = reader.search(pattern, fields: %w[source_code], limit: RESULT_LIMIT, max_scan: MAX_SCAN)
         matches = Array(search_result[:results]).reject { |entry| entry[:identifier] == identifier }
         return nil if matches.empty?
 
         truncated = search_result.dig(:completeness, :status) != 'complete'
         samples = matches.first(SAMPLE_LIMIT).map { |entry| entry[:identifier] }
-        build_summary(term: term, count: matches.size, truncated: truncated, samples: samples)
+        guidance = notice_guidance(identifier, pattern, term, includes_exact)
+        build_summary(term: term, count: matches.size, truncated: truncated, samples: samples, guidance: guidance)
       rescue StandardError
         nil
       end
 
       def zero_dependents?(walked)
         return false unless walked.is_a?(Hash) && walked[:found] != false
+        return false if walked[:partial] || walked[:partial_reason] || walked[:total_is_exact] == false
+        return false if walked[:selection]
 
         nodes = walked[:nodes]
-        nodes.is_a?(Hash) && nodes.size <= 1
+        return false unless nodes.is_a?(Hash) && nodes.size <= 1
+
+        root_entry = nodes[walked[:root]] || nodes.values.first
+        !(root_entry.is_a?(Hash) && Array(root_entry[:deps]).any?)
       end
       private_class_method :zero_dependents?
 
       def mention_query(identifier)
         leaf = identifier.split('::').last.to_s
         snake = constant_leaf_snake(leaf)
-        if snake
-          escaped_id = Regexp.escape(identifier)
-          escaped_snake = Regexp.escape(snake)
-          ["(?:\\b#{escaped_id}\\b|(?:\\b|_)#{escaped_snake}(?:\\b|_|\\?))", snake]
-        else
-          ["\\b#{Regexp.escape(identifier)}\\b", identifier]
-        end
+        escaped_id = Regexp.escape(identifier)
+        return select_safe_pattern([["\\b#{escaped_id}\\b", true]], identifier) unless snake
+
+        escaped_snake = Regexp.escape(snake)
+        combined = "(\\b#{escaped_id}\\b|(\\b|_)#{escaped_snake}(\\b|_))"
+        snake_only = "(\\b|_)#{escaped_snake}(\\b|_)"
+        select_safe_pattern([[combined, true], [snake_only, false]], snake)
       end
       private_class_method :mention_query
+
+      def select_safe_pattern(candidates, term)
+        selected = candidates.find { |candidate, _| legacy_regex_compatible?(candidate) }
+        selected ? [selected[0], term, selected[1]] : [nil, nil, false]
+      end
+      private_class_method :select_safe_pattern
+
+      def legacy_regex_compatible?(pattern)
+        return true if Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.2')
+
+        pattern.bytesize <= IndexReader::LEGACY_REGEX_MAX_LENGTH && !pattern.match?(IndexReader::LEGACY_UNSAFE_REGEX)
+      end
+      private_class_method :legacy_regex_compatible?
 
       def constant_leaf_snake(leaf)
         return nil unless leaf.match?(/\A[A-Z][A-Za-z0-9_]*\z/)
@@ -134,11 +157,13 @@ module Woods
       end
       private_class_method :digit_ascii?
 
-      def build_summary(term:, count:, truncated:, samples:)
+      def build_summary(term:, count:, truncated:, samples:, guidance:)
         count_label = truncated ? "#{count}+" : count.to_s
         noun = count == 1 && !truncated ? 'unit' : 'units'
-        notice = "No recorded graph dependents, but source text mentions '#{term}' in #{count_label} other " \
-                 "#{noun} (#{samples.join(', ')}); use search(query: \"#{term}\", fields: [\"source_code\"]) " \
+        mention_label, search_query = guidance
+        notice = "No recorded graph dependents, but source text mentions #{mention_label} in #{count_label} other " \
+                 "#{noun} (#{samples.join(', ')}); use lookup on sampled units or " \
+                 "search(query: \"#{search_query}\", fields: [\"source_code\"]) " \
                  'to inspect dynamic or convention-based callers.'
         {
           term: term,
@@ -149,6 +174,15 @@ module Woods
         }
       end
       private_class_method :build_summary
+
+      def notice_guidance(identifier, pattern, term, includes_exact)
+        if includes_exact && !identifier.downcase.include?(term.downcase)
+          ["'#{identifier}' or '#{term}'", pattern]
+        else
+          ["'#{term}'", term]
+        end
+      end
+      private_class_method :notice_guidance
     end
   end
 end
