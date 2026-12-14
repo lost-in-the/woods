@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Clarify `search` completeness lines as covering indexed units (`over indexed units`) and disclose `skipped_files_count` from `skipped_files.json` on complete zero-result searches so unindexed/skipped files are not misread as proof of absence.
+- Add a bounded source-text fallback hint (`source_mentions`) to unfiltered zero-dependent `dependents` responses when other indexed units mention the unit or its snake_case predicate leaf name (for example, `has_overhaul?` pointing at `Feature::Overhaul`), without altering graph edges or dependent counts.
+- Show the indexed Git ref (`branch@short_sha`) inline in `lookup` (full, member, and compact/outline evidence) and `trace_flow` text responses when recorded in `manifest.json`, keeping JSON payloads unchanged.
+
 ### Documentation
 
 - Clarify the `2.2.1` `UnitFileRead` changelog entry and reopen `main` at `2.2.2.alpha` after the `2.2.1`, `2.1.2`, and `1.6.6` security releases.

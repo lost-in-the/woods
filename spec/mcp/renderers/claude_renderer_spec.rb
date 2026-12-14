@@ -82,6 +82,12 @@ RSpec.describe Woods::MCP::Renderers::ClaudeRenderer do
       expect(out).to include('Post.create!')
       expect(out).to end_with('</trace_flow>')
     end
+
+    it 'forwards indexed_ref into the wrapped trace_flow markdown' do
+      flow = { entry_point: 'PostsController#create', steps: [] }
+      out = renderer.render(:trace_flow, flow, indexed_ref: 'main@12345678')
+      expect(out).to include('_Indexed ref: `main@12345678`_')
+    end
   end
 
   describe 'empty array / nil data edge cases' do

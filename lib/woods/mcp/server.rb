@@ -50,6 +50,7 @@ require_relative 'dependent_families'
 require_relative 'dependent_selection'
 require_relative 'version_aware_tool_dispatch'
 require_relative 'worktree_routing'
+require_relative 'zero_dependent_mentions'
 
 module Woods
   module MCP
@@ -579,6 +580,7 @@ module Woods
           coerce = method(:coerce_array)
           member_owners = method(:lookup_member_owners)
           coerce_int = method(:coerce_integer)
+          ref_label = method(:indexed_ref_label)
           server.define_tool(
             name: 'lookup',
             description: 'Look up a code unit by its exact identifier. Returns full source code, metadata, ' \
@@ -702,7 +704,9 @@ module Woods
                                       code: :stale_index, tool: 'lookup', argument: 'source_sha256')
               end
               if evidence != 'full'
-                selected = Retrieval::SourceEvidence.new(unit: unit, query: query, generation: reader.loaded_generation)
+                selected = Retrieval::SourceEvidence.new(unit: unit, query: query,
+                                                         generation: reader.loaded_generation,
+                                                         indexed_ref: ref_label.call(reader))
                                                     .render(mode: evidence, budget: budget || 2000,
                                                             counter: ->(text) { (text.length / 4.0).ceil })
                 # The text states each span, so the data beside it does not repeat them.
@@ -719,7 +723,7 @@ module Woods
                 allowed = (always_include + sections).to_set
                 filtered = filtered.slice(*allowed)
               end
-              text = renderer.render(:lookup, filtered)
+              text = renderer.render(:lookup, filtered, indexed_ref: ref_label.call(reader))
               page_limit = LookupPages.limit(coerce_int.call(max_chars))
               page_number = coerce_int.call(page) || 1
               # Short enough for one answer, and the first page was asked for.
@@ -829,7 +833,8 @@ module Woods
                                         code: :stale_index, tool: 'lookup', argument: 'source_sha256')
                 end
                 answer = LookupMember.without_source(answer) if include_source == false
-                next respond.call(renderer.render(:lookup_member, answer), meta: { member_of: member_of })
+                next respond.call(renderer.render(:lookup_member, answer, indexed_ref: ref_label.call(reader)),
+                                  meta: { member_of: member_of })
               end
 
               message = "Unit not found: #{identifier}#{" (type #{type})" if type}"
@@ -918,16 +923,24 @@ module Woods
             fields = coerce.call(fields)
             limit = coerce_int.call(limit)
             offset = coerce_int.call(offset)
-            search_result = reader.search(
-              query,
-              types: types,
-              fields: fields || %w[identifier],
-              limit: limit || 20,
-              offset: offset || 0,
-              exact_prefix: exact_prefix,
-              exact_suffix: exact_suffix,
-              packages: packages, source_paths: source_paths
-            )
+            search_result, skipped_files_count = reader.with_pinned_generation do
+              result = reader.search(
+                query,
+                types: types,
+                fields: fields || %w[identifier],
+                limit: limit || 20,
+                offset: offset || 0,
+                exact_prefix: exact_prefix,
+                exact_suffix: exact_suffix,
+                packages: packages, source_paths: source_paths
+              )
+              skipped = if result[:results].empty? && result.dig(:completeness, :status) == 'complete'
+                          reader.skipped_files_count
+                        else
+                          0
+                        end
+              [result, skipped]
+            end
             results = search_result[:results]
             payload = {
               query: query,
@@ -943,6 +956,7 @@ module Woods
             payload[:note] = search_result[:note] if search_result[:note]
             payload[:partial] = true if search_result[:partial]
             payload[:hint] = search_result[:hint] if search_result[:hint]
+            payload[:skipped_files_count] = skipped_files_count if skipped_files_count.positive?
             respond.call(renderer.render(:search, payload))
           rescue Retrieval::Scope::InvalidScopeError => e
             respond_err.call(e.message, code: :unsupported_argument, tool: 'search', argument: 'scope')
@@ -1015,6 +1029,9 @@ module Woods
                 DependentFamilies.annotate(walked, vias: ->(source, target) { reader.recorded_vias(source, target) },
                                                    paths: ->(row) { reader.published_paths(row) })
                 selection = DependentSelection.apply(walked, selector) if selector
+                mentions = ZeroDependentMentions.check(reader: reader, identifier: identifier, walked: walked,
+                                                       filtered: !types.nil? || !via.nil?)
+                walked[:source_mentions] = mentions if mentions
               end
               walked
             end
@@ -1728,6 +1745,7 @@ module Woods
           require_relative '../dependency_graph'
           coerce_int = method(:coerce_integer)
           load_precomputed = method(:load_precomputed_flow)
+          ref_label = method(:indexed_ref_label)
 
           server.define_tool(
             name: 'trace_flow',
@@ -1774,7 +1792,7 @@ module Woods
               assembler.assemble(entry_point, max_depth: max_depth)
             end
 
-            respond.call(renderer.render(:trace_flow, flow_doc.to_h))
+            respond.call(renderer.render(:trace_flow, flow_doc.to_h, indexed_ref: ref_label.call(reader)))
           rescue StandardError => e
             # Emit an MCP error so clients can detect the failure and
             # surface it, rather than wrapping the error payload in a
@@ -3476,6 +3494,22 @@ module Woods
           reader.manifest
         rescue StandardError
           nil
+        end
+
+        # Compact `branch@short_sha` label from the active manifest, or nil
+        # when git metadata is absent or `'unknown'`.
+        def indexed_ref_label(reader)
+          manifest = safe_manifest(reader)
+          return nil unless manifest.is_a?(Hash)
+
+          branch = presence(manifest['git_branch'])
+          branch = nil if branch == 'unknown'
+          sha = presence(manifest['git_sha'])
+          sha = nil if sha == 'unknown'
+          short_sha = sha ? sha[0, 8] : nil
+          return "#{branch}@#{short_sha}" if branch && short_sha
+
+          branch || short_sha
         end
 
         # Seconds since extraction. Returns nil if timestamp is missing or unparsable.
