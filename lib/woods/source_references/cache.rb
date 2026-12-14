@@ -82,12 +82,24 @@ module Woods
         # @return [void]
         # @raise [Invalid] unsupported or invalid cache; previous bytes survive
         def write(path, data)
+          write_with_durability(path, data, durable: true)
+        end
+
+        # Write the cache with an explicit durability flag (used by staged
+        # payload writers that issue a single `syncfs` barrier before publish).
+        #
+        # @param path [String, Pathname] destination within the new payload
+        # @param data [Hash] versioned candidate and pass-owned edge evidence
+        # @param durable [Boolean] whether to fsync this file immediately
+        # @return [void]
+        # @raise [Invalid] unsupported or invalid cache; previous bytes survive
+        def write_with_durability(path, data, durable:)
           validate!(data)
           bytes = JSON.generate(data)
           raise Invalid, 'Source reference cache exceeds size limit' if bytes.bytesize > MAX_BYTES
 
           regular_file?(path)
-          AtomicFile.write(path, bytes)
+          AtomicFile.write(path, bytes, durable: durable)
         rescue JSON::GeneratorError, EncodingError => e
           raise Invalid, "Cannot encode source reference cache: #{e.class}"
         end

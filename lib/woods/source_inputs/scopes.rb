@@ -35,24 +35,23 @@ module Woods
         @file_rules = PathDispatcher.file_rules
         @whole_rules = PathDispatcher.whole_app_rules
         @policy = ReloadPolicy.new
-        @rule_scopes = self.class.shared_rule_scopes(matching_key)
+        key = matching_key
+        @rule_scopes, @for_path_scopes = self.class.shared_caches(key)
       end
 
-      # The rule scopes matched so far in this process for one matching key:
-      # the rule set, the extra roots and every configuration value an
-      # extractor's matcher can read at call time ({#matching_key}). A
-      # resident process (the watch daemon, a long session) classifies the
-      # same tree on every run, and matching every rule against every path
-      # was a third of a run's source capture; a key that differs from the
-      # last one starts a new table.
+      # Process-shared rule and full `for_path` caches keyed by {#matching_key}.
       #
       # @param key [Array]
-      # @return [Hash{String => Array<String>}]
-      def self.shared_rule_scopes(key)
+      # @return [Array(Hash, Hash)] `[rule_scopes, for_path_scopes]`
+      def self.shared_caches(key)
         (@shared_rule_scopes_lock ||= Mutex.new).synchronize do
-          @shared_rule_scopes = [key, {}] unless @shared_rule_scopes&.first == key
-          @shared_rule_scopes.last
+          @shared_rule_scopes = [key, {}, {}] unless @shared_rule_scopes&.first == key
+          [@shared_rule_scopes[1], @shared_rule_scopes[2]]
         end
+      end
+
+      def self.shared_rule_scopes(key)
+        shared_caches(key).first
       end
 
       # Everything the dispatch rules' matching of a path depends on, so a
@@ -71,13 +70,15 @@ module Woods
       end
 
       def for_path(path)
-        scopes = []
-        action = @policy.classify(path)
-        scopes << 'boot' if boot_path?(path, action)
-        scopes << 'runtime' if runtime_path?(path, action)
-        scopes.concat(rule_scopes(path))
-        scopes << 'declared' if @extra_roots.any? { |dir| path.start_with?("#{dir}/") }
-        scopes.uniq.sort
+        @for_path_scopes[path] ||= begin
+          scopes = []
+          action = @policy.classify(path)
+          scopes << 'boot' if boot_path?(path, action)
+          scopes << 'runtime' if runtime_path?(path, action)
+          scopes.concat(rule_scopes(path))
+          scopes << 'declared' if @extra_roots.any? { |dir| path.start_with?("#{dir}/") }
+          scopes.uniq.sort.freeze
+        end
       end
 
       # The dispatch rules' scopes depend only on the path and the rule set,

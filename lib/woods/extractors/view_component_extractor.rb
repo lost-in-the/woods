@@ -42,7 +42,6 @@ module Woods
 
       def initialize
         @component_base = find_component_base
-        build_route_helper_map
       end
 
       # Extract all ViewComponent components

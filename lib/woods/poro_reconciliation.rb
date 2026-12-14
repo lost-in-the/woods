@@ -25,12 +25,25 @@ module Woods
     #
     # @return [void]
     def extract_owner_fallbacks
-      poros = @extractors[:poros]
+      poros = resolve_fallback_poro_extractor
       return unless poros.respond_to?(:fallback_files)
 
       present = result_units_by_path
       ar_names = fallback_ar_names
-      units = poros.fallback_files.flat_map do |path, keys|
+      units = collect_fallback_units(poros, present, ar_names)
+      finalize_fallback_units(units, poros)
+    end
+
+    def resolve_fallback_poro_extractor
+      poros = @extractors[:poros]
+      return poros if poros.respond_to?(:fallback_files)
+      return nil unless poros.is_a?(Extraction::ForkPool::WorkerConsumer)
+
+      extractor_for(:poros)
+    end
+
+    def collect_fallback_units(poros, present, ar_names)
+      poros.fallback_files.flat_map do |path, keys|
         owners = owner_identifiers(keys, path_spellings(path).flat_map { |spelling| present[spelling].to_a })
         if owners.empty?
           poros.extract_fallback_units(path, ar_names: ar_names)
@@ -40,7 +53,26 @@ module Woods
           []
         end
       end
+    end
+
+    def finalize_fallback_units(units, poros)
+      enrich_fallback_units(units)
+      propagate_fallback_failure(poros)
       (@results[:poros] ||= []).concat(units)
+    end
+
+    def enrich_fallback_units(units)
+      return unless @pre_enriched_units&.include?(:poros) && !units.empty?
+
+      root = Rails.root.to_s
+      units.each { |unit| Extraction::ForkPool::ChildRunner.enrich_unit(unit, root: root) }
+    end
+
+    def propagate_fallback_failure(poros)
+      consumer = @extractors[:poros]
+      return unless consumer.is_a?(Extraction::ForkPool::WorkerConsumer) && SourceInputs::ConsumerErrors.failed?(poros)
+
+      SourceInputs::ConsumerErrors.mark_failed(consumer)
     end
 
     # Incremental extraction: bring every candidate's fallback units in line

@@ -55,7 +55,8 @@ module Woods
       end
 
       def source_reference_projector
-        Projector.new(source_reader: ->(path) { @source_inputs.read_source(path).fetch('source') })
+        sources = {}
+        Projector.new(source_reader: ->(path) { sources[path] ||= @source_inputs.read_source(path).fetch('source') })
       end
 
       def internal_reference_edges(edges)
@@ -65,17 +66,39 @@ module Woods
       end
 
       def reference_record(unit)
-        metadata = unit.metadata.select { |key, _value| REFERENCE_METADATA_KEYS.include?(key.to_s) }
+        metadata = {}
+        unit.metadata.each do |key, value|
+          skey = key.to_s
+          metadata[skey] = stringify_reference_value(value) if REFERENCE_METADATA_KEYS.include?(skey)
+        end
         { 'type' => unit.type.to_s, 'identifier' => unit.identifier, 'file_path' => unit.file_path,
-          'source_code' => unit.source_code, 'metadata' => JSON.parse(JSON.generate(metadata)),
-          'dependencies' => JSON.parse(JSON.generate(unit.dependencies)) }
+          'source_code' => unit.source_code, 'metadata' => metadata,
+          'dependencies' => stringify_reference_value(unit.dependencies) }
+      end
+
+      def stringify_reference_value(value)
+        case value
+        when Hash
+          value.each_with_object({}) { |(k, v), out| out[k.to_s] = stringify_reference_value(v) }
+        when Array
+          value.map { |item| stringify_reference_value(item) }
+        when Symbol
+          value.to_s
+        else
+          value
+        end
       end
 
       # Called before any incremental consumer mutates the seeded generation.
       def prepare_source_reference_baseline
+        @source_reference_baseline_loaded = false
         discarding_seed_on_refusal do
           @source_reference_baseline = Cache.read(payload_dir.join(Cache::FILE_NAME))
-          empty_source_reference_baseline! unless @source_reference_baseline
+          if @source_reference_baseline
+            @source_reference_baseline_loaded = true
+          else
+            empty_source_reference_baseline!
+          end
         rescue Cache::Invalid
           empty_source_reference_baseline!
         end
@@ -145,7 +168,7 @@ module Woods
           rewrite_source_reference_edges(record, edges, affected_types)
           touched.add(identity.last)
         end
-        write_source_reference_cache(result)
+        write_source_reference_cache_if_changed(result)
         touched
       end
 
@@ -175,19 +198,56 @@ module Woods
 
       def update_reference_record(record, identity, edges, result, projector)
         data = record.fetch(:data)
-        metadata = (data['metadata'] ||= {})
-        references = projector.call(data, result.references.fetch(identity))
+        references = project_incremental_references(record, data, result.references.fetch(identity), result, projector)
         hint = result.dispatch[identity]
-        return if data.fetch('dependencies', []) == edges && metadata['references'] == references &&
-                  metadata['dynamic_dispatch'] == hint
+        return if reference_record_unchanged?(data, edges, references, hint)
 
-        metadata['references'] = references
-        if hint
-          metadata['dynamic_dispatch'] = hint
-        else
-          metadata.delete('dynamic_dispatch')
-        end
+        data = hydrate_cached_caller_record(record)
+        apply_projected_references(data, references, hint)
         true
+      end
+
+      def reference_record_unchanged?(data, edges, references, hint)
+        metadata = data['metadata'] || {}
+        data.fetch('dependencies', []) == edges &&
+          metadata['references'] == references &&
+          metadata['dynamic_dispatch'] == hint
+      end
+
+      def hydrate_cached_caller_record(record)
+        return record.fetch(:data) unless record[:cached]
+
+        relative = record.fetch(:relative)
+        data = Woods::IndexFile.parse_json(IndexFile.read(payload_dir, relative), relative, expect: Hash)
+        record[:data] = data
+        record[:cached] = false
+        data
+      end
+
+      def apply_projected_references(data, references, hint)
+        metadata = (data['metadata'] ||= {})
+        metadata['references'] = references
+        hint ? metadata['dynamic_dispatch'] = hint : metadata.delete('dynamic_dispatch')
+      end
+
+      def project_incremental_references(record, data, raw, result, projector)
+        return [] if raw.empty?
+
+        cache_key = projection_cache_key(record, data, raw, result)
+        return projector.call(data, raw) unless cache_key
+
+        proj_cache = (@source_ref_projection_cache ||= {})
+        proj_cache.clear if proj_cache.size > 20_000
+        proj_cache[cache_key] ||= projector.call(data, raw)
+      end
+
+      def projection_cache_key(record, data, raw, result)
+        inode_key = record[:inode_key]
+        return nil unless inode_key
+        return nil if @source_reference_refreshed&.include?([data['type'], data['identifier']])
+
+        file_ids = SourceContributors.paths(data).map { |p| result.cache.dig('files', p, 'identity') }
+        file_ids.none?(&:nil?) ? [inode_key, file_ids, raw] : nil
       end
 
       # A retained unit ({Extractor#retain_unit}) is fresh to the pass, which
@@ -203,34 +263,103 @@ module Woods
       end
 
       def source_reference_payload_records
-        owned = Array(@source_reference_baseline&.fetch('owners')).to_set do |owner|
-          [owner['type'], owner['identifier']]
-        end
+        owned = baseline_owner_identities
         policy = source_reference_policy
+        verified_dirs = {}
+        prepare_caller_cache
         source_reference_identities.to_h do |type, identifier|
-          read_caller = policy.caller?(type) &&
-                        (source_reference_node?(type, identifier) || owned.include?([type.to_s, identifier]))
-          record = if read_caller
-                     source_reference_caller_record(type, identifier)
-                   else
-                     node = @dependency_graph.node(identifier, type: type)
-                     { data: { 'type' => type.to_s, 'identifier' => identifier,
-                               'file_path' => node[:file_path], 'dependencies' => [] } }
-                   end
+          record = build_source_reference_record(type, identifier, policy: policy, owned: owned,
+                                                                   verified_dirs: verified_dirs)
           [[type.to_s, identifier], record]
         end
       end
 
-      def source_reference_caller_record(type, identifier)
+      def baseline_owner_identities
+        Array(@source_reference_baseline&.fetch('owners')).to_set do |owner|
+          [owner['type'], owner['identifier']]
+        end
+      end
+
+      def prepare_caller_cache
+        @source_ref_caller_cache ||= {}
+        @source_ref_caller_cache.clear if @source_ref_caller_cache.size > 20_000
+      end
+
+      def build_source_reference_record(type, identifier, policy:, owned:, verified_dirs:)
+        read_caller = policy.caller?(type) &&
+                      (source_reference_node?(type, identifier) || owned.include?([type.to_s, identifier]))
+        return source_reference_caller_record(type, identifier, verified_dirs: verified_dirs) if read_caller
+
+        node = @dependency_graph.node(identifier, type: type)
+        { data: { 'type' => type.to_s, 'identifier' => identifier,
+                  'file_path' => node[:file_path], 'dependencies' => [] } }
+      end
+
+      def source_reference_caller_record(type, identifier, verified_dirs: nil)
         key = self.class::TYPE_TO_EXTRACTOR_KEY.fetch(type)
-        relative = File.join(key.to_s, collision_safe_filename(identifier))
+        type_name = key.to_s
+        filename = collision_safe_filename(identifier)
+        relative = "#{type_name}/#{filename}"
         path = payload_dir.join(relative)
-        data = Woods::IndexFile.parse_json(IndexFile.read(payload_dir, relative), relative, expect: Hash)
+        data, inode_key = read_cached_caller_unit(type_name, filename, relative, verified_dirs)
         unless data.is_a?(Hash) && data['type'] == type.to_s && data['identifier'] == identifier
           raise Woods::ExtractionError, "Source-reference unit identity mismatch for #{type}:#{identifier}"
         end
 
-        { data: data, path: path, extractor_key: key }
+        { data: data, path: path, relative: relative, extractor_key: key, cached: true, inode_key: inode_key }
+      end
+
+      def read_cached_caller_unit(type_name, filename, relative, verified_dirs)
+        verified_dir = resolve_verified_type_dir(type_name, verified_dirs)
+        raise IndexFile::Refused.new(:missing, relative) unless verified_dir
+
+        cache = (@source_ref_caller_cache ||= {})
+        IndexFile.open_in_directory(verified_dir, filename, relative: relative) do |io|
+          read_or_fetch_caller_unit(io, relative, cache)
+        end
+      end
+
+      def resolve_verified_type_dir(type_name, verified_dirs)
+        return IndexFile.directory(payload_dir, type_name) unless verified_dirs
+        return verified_dirs[type_name] if verified_dirs.key?(type_name)
+
+        verified_dirs[type_name] = IndexFile.directory(payload_dir, type_name)
+      end
+
+      def read_or_fetch_caller_unit(io, relative, cache)
+        st = io.stat
+        inode_key = [st.dev, st.ino, st.size, st.mtime.to_r]
+        cached = cache[inode_key]
+        return [cached, inode_key] if cached
+
+        bytes = io.binmode.read.force_encoding(Encoding::UTF_8)
+        parsed = Woods::IndexFile.parse_json(bytes, relative, expect: Hash)
+        [cache[inode_key] = slim_caller_unit_data(parsed), inode_key]
+      end
+
+      # Retain only the fields {Pass}, {Declarations}, {Projector}, and
+      # {#update_reference_record} read. When a unit actually changes,
+      # {#update_reference_record} reloads its full JSON from disk so every
+      # unrelated field is preserved verbatim.
+      def slim_caller_unit_data(parsed)
+        meta = parsed['metadata']
+        slim_meta = if meta.is_a?(Hash)
+                      out = {}
+                      REFERENCE_METADATA_KEYS.each { |k| out[k] = meta[k] if meta.key?(k) }
+                      out['references'] = meta['references'] if meta.key?('references')
+                      out['dynamic_dispatch'] = meta['dynamic_dispatch'] if meta.key?('dynamic_dispatch')
+                      out
+                    else
+                      {}
+                    end
+        {
+          'type' => parsed['type'],
+          'identifier' => parsed['identifier'],
+          'file_path' => parsed['file_path'],
+          'source_code' => parsed['source_code'],
+          'dependencies' => parsed['dependencies'],
+          'metadata' => slim_meta
+        }
       end
 
       def reference_pass(units, full:)
@@ -257,6 +386,7 @@ module Woods
         mark_dependents_dirty(identifier)
         data['dependencies'] = edges
         AtomicFile.write(record.fetch(:path), json_serialize(data), durable: payload_writes_durable?)
+        (@source_ref_rewritten_ids ||= Set.new).add(identifier)
         affected_types.add(record.fetch(:extractor_key))
       end
 
@@ -270,8 +400,18 @@ module Woods
       end
 
       def write_source_reference_cache(result)
-        Cache.write(payload_dir.join(Cache::FILE_NAME), result.cache)
+        Cache.write_with_durability(payload_dir.join(Cache::FILE_NAME), result.cache, durable: payload_writes_durable?)
         @source_reference_paths = result.paths.to_set
+      end
+
+      def write_source_reference_cache_if_changed(result)
+        cache_path = payload_dir.join(Cache::FILE_NAME)
+        if @source_reference_baseline_loaded && result.cache == @source_reference_baseline && cache_path.file?
+          @source_reference_paths = result.paths.to_set
+          return
+        end
+
+        write_source_reference_cache(result)
       end
 
       # The final source scan is already required by provenance publication.

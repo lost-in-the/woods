@@ -226,20 +226,27 @@ module Woods
 
       to = target.to_s
       FileUtils.mkdir_p(to)
-      pending = [[from, to, false]]
-      until pending.empty?
-        source_dir, target_dir, json_free = pending.pop
-        Dir.each_child(source_dir) do |name|
-          entry = File.join(source_dir, name)
-          # Only JSON *files* are left out: a directory whose name ends in
-          # .json is still walked, so its other content survives.
-          next if json_free && name.end_with?('.json') && !File.lstat(entry).directory?
+      excluded = without_json.empty? ? nil : without_json.to_set
+      pending = [[from, to, false, true]]
+      clone_directory(pending.pop, pending: pending, excluded: excluded) until pending.empty?
+    end
 
-          destination = File.join(target_dir, name)
-          replicate(entry, destination, pending, json_free: source_dir == from && without_json.include?(name))
+    def clone_directory(frame, pending:, excluded:)
+      source_dir, target_dir, json_free, at_root = frame
+      Dir.each_child(source_dir) do |name|
+        entry = "#{source_dir}/#{name}"
+        destination = "#{target_dir}/#{name}"
+        if json_free && name.end_with?('.json')
+          next unless File.lstat(entry).directory?
+
+          FileUtils.mkdir_p(destination)
+          pending << [entry, destination, false, false]
+        else
+          replicate(entry, destination, pending, json_free: at_root && excluded&.include?(name) == true)
         end
       end
     end
+    private :clone_directory
 
     # Remove superseded payload directories, newest-first.
     #
@@ -436,7 +443,7 @@ module Woods
       stat = File.lstat(entry)
       if stat.directory?
         FileUtils.mkdir_p(destination)
-        pending << [entry, destination, json_free]
+        pending << [entry, destination, json_free, false]
       else
         link_or_copy(entry, destination, stat: stat)
       end

@@ -28,6 +28,38 @@ module Woods
       CAPTURE_CAPS = { 'scan_time_budget' => [:max_seconds, 'second'], 'scan_file_budget' => [:max_files, 'file'],
                        'scan_byte_budget' => [:max_bytes, 'byte'] }.freeze
 
+      class << self
+        # Process-local verified `(dev, ino, size, mtime, ctime) => hmac` cache
+        # keyed by `(root, key_id)`. Reusing these stamps across runs in the
+        # same process (watch daemon, consecutive incremental calls) avoids
+        # re-opening and re-hashing untouched files while producing identical
+        # raw-byte HMAC-SHA256 identities.
+        def process_known_stamps(root, key_id)
+          (@process_stamps_lock ||= Mutex.new).synchronize do
+            (@process_stamps ||= {})[[root, key_id]] || {}
+          end
+        end
+
+        def record_process_stamps(root, key_id, stamps, files)
+          return if stamps.nil? || files.nil? || stamps.empty?
+
+          paired = pair_stamps_with_identities(stamps, files)
+          store_process_stamps([root, key_id], paired)
+        end
+
+        def pair_stamps_with_identities(stamps, files)
+          stamps.each_with_object({}) { |(path, st), out| out[path] = [st, files[path]] if files[path] }
+        end
+
+        def store_process_stamps(cache_key, paired)
+          (@process_stamps_lock ||= Mutex.new).synchronize do
+            cache = (@process_stamps ||= {})
+            cache.clear if cache.size >= 8 && !cache.key?(cache_key)
+            cache[cache_key] = paired
+          end
+        end
+      end
+
       def initialize(root:, output_dir:, baseline_path:, operation:)
         @root = SourcePathEncoding.expand(root)
         @output = SourcePathEncoding.expand(output_dir)
@@ -37,16 +69,7 @@ module Woods
         @capture_unavailable = Handoff.unavailable_evidence
         @baseline = read_baseline(baseline_path)
         @rules = Scopes.new(extra_roots: declared_roots)
-        @key = PrivateKey.new(output_dir: @output, create: true)
-        handoff = Handoff.read(root: @root, output_dir: @output, operation: @operation, rules: @rules.fingerprint,
-                               key_id: @key.identifier)
-        @snapshot = handoff || scan(max_seconds: Scanner::CAPTURE_SECONDS)
-        @verified_boot = !handoff.nil?
-        @identities = initial_identities
-      rescue PrivateKey::Unavailable => e
-        @snapshot = unavailable_snapshot(e.message)
-        @identities = {}
-        @verified_boot = false
+        capture_initial_snapshot
       end
 
       # Read original captured bytes, without certifying runtime consumption.
@@ -422,15 +445,33 @@ module Woods
 
           relative_path(path)
         end.uniq
-        missing = paths - @snapshot.fetch('files').keys
+        files = @snapshot.fetch('files')
+        missing = paths.reject { |path| files.key?(path) }
         missing.first(30).each do |path|
           record_error('reason' => 'loaded_source_outside_coverage', 'path' => path)
         end
       end
 
+      def capture_initial_snapshot
+        @key = PrivateKey.new(output_dir: @output, create: true)
+        handoff = Handoff.read(root: @root, output_dir: @output, operation: @operation, rules: @rules.fingerprint,
+                               key_id: @key.identifier)
+        @snapshot = handoff || scan(max_seconds: Scanner::CAPTURE_SECONDS,
+                                    known: self.class.process_known_stamps(@root, @key.identifier))
+        @verified_boot = !handoff.nil?
+        @identities = initial_identities
+      rescue PrivateKey::Unavailable => e
+        @snapshot = unavailable_snapshot(e.message)
+        @identities = {}
+        @verified_boot = false
+      end
+
       def scan(known: {}, **limits)
         scanner = Scanner.new(root: @root, output_dir: @output, key: @key, scopes: @rules, known: known, **limits)
-        scanner.call.tap { @capture_stamps ||= scanner.stamps }
+        result = scanner.call
+        @capture_stamps ||= scanner.stamps
+        self.class.record_process_stamps(@root, @key.identifier, scanner.stamps, result['files']) if result['complete']
+        result
       end
 
       # The capture's stamps paired with its identities, for the recheck. A

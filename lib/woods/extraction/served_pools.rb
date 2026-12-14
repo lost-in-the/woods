@@ -84,6 +84,21 @@ module Woods
         @lock.synchronize { @pools.key?(pool) }
       end
 
+      # Record a pool as having served a query (used to merge forked-worker
+      # pool observations back into the parent run).
+      #
+      # @param pool [Object] a connection pool
+      # @return [void]
+      def mark_pool(pool)
+        @lock.synchronize { @pools[pool] = true } if pool
+      end
+
+      # @yieldparam pool [Object] each pool observed during the run
+      # @return [Array<Object>] mapped pool keys (nils omitted)
+      def pool_keys(&block)
+        @lock.synchronize { @pools.keys.filter_map(&block) }
+      end
+
       private
 
       # The payload's connection when it carries one; otherwise (Rails 6.0)

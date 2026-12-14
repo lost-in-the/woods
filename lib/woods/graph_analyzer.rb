@@ -32,6 +32,9 @@ module Woods
     # so it would otherwise be flagged as dead code it is not.
     EXCLUDED_ORPHAN_TYPES = %i[rails_source gem_source package].freeze
 
+    # Entry-point unit types that feed into a domain cluster.
+    ENTRY_POINT_TYPES = %w[controller graphql_resolver graphql_mutation graphql_query].to_set.freeze
+
     # How many rounds {#assign_orphaned_units} runs before it stops pulling
     # unnamespaced units into clusters through other unnamespaced units. The
     # loop already stops early on the first round that assigns nothing; this
@@ -143,11 +146,12 @@ module Woods
     def dead_ends
       @dead_ends ||= begin
         nodes = graph_nodes
+        fast = @graph.respond_to?(:dependencies?)
         nodes.each_with_object([]) do |(identifier, _meta), result|
           next if @graph.schema_unit?(identifier)
 
-          dependencies = @graph.dependencies_of(identifier)
-          result << identifier if dependencies.empty?
+          has_deps = fast ? @graph.dependencies?(identifier) : !@graph.dependencies_of(identifier).empty?
+          result << identifier unless has_deps
         end.sort
       end
     end
@@ -862,6 +866,10 @@ module Woods
     # merging one would hand its models to whichever namespace references them most.
     def merge_small_clusters(clusters, min_size, nodes)
       unmergeable = clusters.select { |_, cluster| cluster[:seeded] }.keys.to_set
+      member_to_cluster = {}
+      clusters.each do |name, cluster|
+        cluster[:members].each { |id| member_to_cluster[id] = name }
+      end
 
       loop do
         small = clusters.select { |n, c| c[:members].size < min_size && !unmergeable.include?(n) }
@@ -871,7 +879,7 @@ module Woods
         name, cluster = small.min_by { |cluster_name, c| [c[:members].size, cluster_name] }
 
         # Find which other cluster this one connects to most
-        target = find_merge_target(cluster, clusters, name, nodes)
+        target = find_merge_target(cluster, member_to_cluster, name, nodes)
 
         unless target
           unmergeable << name
@@ -879,22 +887,22 @@ module Woods
         end
 
         clusters[target][:members].concat(cluster[:members])
-        cluster[:members].each { |id| clusters[target][:member_set].add(id) }
+        cluster[:members].each do |id|
+          clusters[target][:member_set].add(id)
+          member_to_cluster[id] = target
+        end
         clusters.delete(name)
       end
     end
 
     # Find the best cluster to merge into (most cross-cluster edges).
-    def find_merge_target(cluster, all_clusters, exclude_name, nodes)
+    def find_merge_target(cluster, member_to_cluster, exclude_name, nodes)
       connections = Hash.new(0)
 
       cluster[:members].each do |id|
         domain_neighbors(id, nodes).each do |connected|
-          all_clusters.each do |name, other|
-            next if name == exclude_name
-
-            connections[name] += 1 if other[:member_set].include?(connected)
-          end
+          owner = member_to_cluster[connected]
+          connections[owner] += 1 if owner && owner != exclude_name
         end
       end
 
@@ -922,41 +930,37 @@ module Woods
         hub_id = members.max_by { |id| [pagerank_scores[id] || 0, id] }
         cluster[:hub] = hub_id
 
-        # Entry points: controllers and GraphQL resolvers in the cluster's dependents
-        entry_types = %w[controller graphql_resolver graphql_mutation graphql_query]
+        # Entry points & boundary edges in a single pass over dependents per member
         entry_points = Set.new
-        members.each do |id|
-          @graph.dependents_of(id).each do |dep|
-            meta = nodes[dep]
-            entry_points.add(dep) if meta && entry_types.include?(meta[:type].to_s)
-          end
-        end
-        cluster[:entry_points] = entry_points.to_a.sort
-
-        # Boundary edges: connections that cross cluster boundaries
         boundary = []
+        seen_boundary = {}
         members.each do |id|
           @graph.dependencies_of(id).each do |dep|
-            next if member_set.include?(dep)
+            next if member_set.include?(dep) || !nodes.key?(dep)
 
-            dep_meta = nodes[dep]
-            next unless dep_meta
+            pair = [id, dep]
+            next if seen_boundary[pair]
 
+            seen_boundary[pair] = true
             boundary << { from: id, to: dep, via: 'dependency' }
           end
 
           @graph.dependents_of(id).each do |dep|
+            meta = nodes[dep]
+            next unless meta
+
+            entry_points.add(dep) if ENTRY_POINT_TYPES.include?(meta[:type].to_s)
             next if member_set.include?(dep)
 
-            dep_meta = nodes[dep]
-            next unless dep_meta
+            pair = [dep, id]
+            next if seen_boundary[pair]
 
+            seen_boundary[pair] = true
             boundary << { from: dep, to: id, via: 'dependent' }
           end
         end
-        # Deduplicate and limit boundary edges
-        cluster[:boundary_edges] = boundary.uniq { |e| [e[:from], e[:to]] }
-                                           .sort_by { |e| [e[:from].to_s, e[:to].to_s] }.first(20)
+        cluster[:entry_points] = entry_points.to_a.sort
+        cluster[:boundary_edges] = boundary.sort_by { |e| [e[:from].to_s, e[:to].to_s] }.first(20)
 
         # Type breakdown
         type_counts = members.each_with_object(Hash.new(0)) do |id, counts|
@@ -980,7 +984,11 @@ module Woods
     #
     # @return [Hash] Full graph data
     def graph_data
-      @graph_data ||= @graph.to_h(detached: false)
+      @graph_data ||= if @graph.respond_to?(:analysis_snapshot)
+                        @graph.analysis_snapshot
+                      else
+                        @graph.to_h(detached: false)
+                      end
     end
 
     # Access graph nodes from cached graph data.

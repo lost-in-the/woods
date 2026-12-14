@@ -30,9 +30,7 @@ module Woods
 
       covered = dependency_graph.registered_paths.compact.to_set { |path| relativize(path.to_s) }
       result = {}
-      ruby_candidates.each do |relative|
-        next if covered.include?(relative)
-
+      ruby_candidates(covered).each do |relative|
         declared_namespace_only_modules(File.join(@root, relative)).each do |mod_name|
           result[mod_name] ||= relative if namespaces.include?(mod_name)
         end
@@ -70,13 +68,19 @@ module Woods
       (1..parts.size).each { |depth| namespaces.add(parts.first(depth).join('::')) }
     end
 
-    def ruby_candidates
+    def ruby_candidates(covered = nil)
       globs = [Extractors::PoroExtractor::MODELS_GLOB, *Woods.configuration&.unclaimed_ruby_paths]
       globs.flat_map { |glob| Dir.glob(glob, File::FNM_EXTGLOB, base: @root) }.uniq.sort.select do |relative|
-        relative.end_with?('.rb') &&
-          PathDispatcher::UNSWEPT_PREFIXES.none? { |prefix| relative.start_with?(prefix) } &&
-          contained_source_file?(File.join(@root, relative))
+        eligible_candidate?(relative, covered)
       end
+    end
+
+    def eligible_candidate?(relative, covered)
+      return false unless relative.end_with?('.rb')
+      return false if covered&.include?(relative)
+      return false unless PathDispatcher::UNSWEPT_PREFIXES.none? { |prefix| relative.start_with?(prefix) }
+
+      contained_source_file?(File.join(@root, relative))
     end
 
     def contained_source_file?(abs_path)

@@ -183,7 +183,11 @@ module Woods
       # outside app/lib). External entries may be enumerated, but visit refuses
       # any consumed file outside the root before opening its contents.
       def descend(path, relative, pending, ancestors, symlink:)
-        real = SourcePathEncoding.utf8!(File.realpath(path))
+        real = if symlink
+                 SourcePathEncoding.utf8!(File.realpath(path))
+               else
+                 "#{ancestors.last}/#{File.basename(path)}"
+               end
         return if inside_output_dir?(real)
 
         if ancestors.include?(real)
@@ -253,7 +257,7 @@ module Woods
         return error('external_source_path', relative) unless real.start_with?("#{@resolved_root}/")
 
         current = stamp(target)
-        identity = known_identity(relative, current) || read_identity(path, real, current)
+        identity = known_identity(relative, current) || read_identity(path, real, current, symlink: stat.symlink?)
         record(relative, identity, current, consumers) if identity
       rescue SystemCallError, IOError
         error('source_file_unreadable', relative)
@@ -295,26 +299,36 @@ module Woods
         identity
       end
 
-      def read_identity(path, resolved, expected) # rubocop:disable Metrics/CyclomaticComplexity -- stable descriptor and original resolution checks
+      def read_identity(path, resolved, expected, symlink: false)
         flags = File::RDONLY | File::NONBLOCK
         flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
         File.open(resolved, flags) do |file|
-          before = stamp(file.stat)
-          unless before == expected && resolved_path(path) == resolved
-            error('source_changed_during_read', path.delete_prefix("#{@root}/"))
-            return nil
-          end
-          unless file.stat.file?
-            error('nonregular_source', path.delete_prefix("#{@root}/"))
-            return nil
-          end
+          opened_stat = file.stat
+          before = stamp(opened_stat)
+          return nil unless opened_source_valid?(path, resolved, opened_stat, before == expected, symlink: symlink)
+
           identity = hash_stream(file)
-          unless before == stamp(file.stat) && before == stamp(File.stat(resolved)) && resolved_path(path) == resolved
-            error('source_changed_during_read', path.delete_prefix("#{@root}/"))
-            return nil
-          end
-          identity
+          return identity if post_read_stable?(path, resolved, file, before)
+
+          error('source_changed_during_read', path.delete_prefix("#{@root}/"))
+          nil
         end
+      end
+
+      def opened_source_valid?(path, resolved, opened_stat, stamp_ok, symlink:)
+        pre_ok = (!symlink && @directory_links.empty?) || resolved_path(path) == resolved
+        unless stamp_ok && pre_ok
+          error('source_changed_during_read', path.delete_prefix("#{@root}/"))
+          return false
+        end
+        return true if opened_stat.file?
+
+        error('nonregular_source', path.delete_prefix("#{@root}/"))
+        false
+      end
+
+      def post_read_stable?(path, resolved, file, before)
+        before == stamp(file.stat) && before == stamp(File.stat(resolved)) && resolved_path(path) == resolved
       end
 
       def resolved_path(path)

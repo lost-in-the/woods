@@ -81,7 +81,7 @@ module Woods
       # @param limit [Integer, nil] most methods recorded; nil for no cap
       # @return [ExtractedUnit] +unit+
       def self.apply(unit, source, class_name: unit.identifier, column_names: [], skip: [], limit: default_limit)
-        return unit unless source.is_a?(String) && class_name
+        return unit unless source.is_a?(String) && class_name && source.match?(/\bdef\b/)
 
         new(source, class_name: class_name.to_s, column_names: column_names || []).apply(unit, skip: skip, limit: limit)
         unit
