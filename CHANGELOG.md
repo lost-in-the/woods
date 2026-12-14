@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve `unless` guard polarity and explicit early `return` operations in `trace_flow` / `FlowDocument` output so modifier guards like `return true if @shipping.create_shipments` and `return expr unless cond` show both the branch direction and early exit.
+
 ### Documentation
 
 - Clarify the `2.2.1` `UnitFileRead` changelog entry and reopen `main` at `2.2.2.alpha` after the `2.2.1`, `2.1.2`, and `1.6.6` security releases.

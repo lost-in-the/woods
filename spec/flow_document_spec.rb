@@ -212,5 +212,41 @@ RSpec.describe Woods::FlowDocument do
       expect(md).to include('User.activate')
       expect(md).to include('User.deactivate')
     end
+
+    it 'renders unless conditionals with primary false-branch and explicit return rows' do
+      steps_with_unless = [{
+        unit: 'Cart::Builder#build',
+        type: 'service',
+        operations: [
+          {
+            type: :conditional,
+            kind: 'if',
+            condition: '@shipping.create_shipments',
+            line: 3,
+            then_ops: [{ type: :return, value: 'true', line: 3 }],
+            else_ops: []
+          },
+          {
+            type: :conditional,
+            kind: 'unless',
+            condition: 'cart.using_shipping_methods?',
+            line: 4,
+            then_ops: [{ type: :call, target: 'Pricer', method: 'call', line: 6 }],
+            else_ops: [
+              { type: :call, target: 'cart.shipments', method: 'destroy_all', line: 4 },
+              { type: :return, value: 'cart.shipments.destroy_all', line: 4 }
+            ]
+          }
+        ]
+      }]
+      doc = described_class.new(entry_point: 'Cart::Builder#build', steps: steps_with_unless)
+      md = doc.to_markdown
+      expect(md).to include('| 1 | if @shipping.create_shipments | | 3 |')
+      expect(md).to include('| 1a.1 | return | true | 3 |')
+      expect(md).to include('| 2 | unless cart.using_shipping_methods? | | 4 |')
+      expect(md).to include('| 2a.1 | call | cart.shipments.destroy_all | 4 |')
+      expect(md).to include('| 2a.2 | return | cart.shipments.destroy_all | 4 |')
+      expect(md).to include('| 2b.1 | call | Pricer.call | 6 |')
+    end
   end
 end

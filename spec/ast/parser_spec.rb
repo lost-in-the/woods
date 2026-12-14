@@ -347,8 +347,20 @@ RSpec.describe Woods::Ast::Parser do
         root = parser.parse('charge unless admin?')
         if_node = root.find_first(:if)
 
+        expect(if_node.method_name).to eq('unless')
         expect(if_node.children[1]).to be_nil
         expect(if_node.children[2].find_first(:send).method_name).to eq('charge')
+      end
+
+      it 'preserves return expression source across both parser adapters' do
+        [true, false].each do |prism|
+          allow(parser).to receive(:prism_available?).and_return(prism)
+          ret = parser.parse("def call\n  return true if @shipping.create_shipments\nend\n").find_first(:return)
+          unless_node = parser.parse("def call\n  return cart.destroy_all unless cart.active?\nend\n").find_first(:if)
+
+          expect(ret.source).to eq('true')
+          expect(unless_node.method_name).to eq('unless')
+        end
       end
     end
 

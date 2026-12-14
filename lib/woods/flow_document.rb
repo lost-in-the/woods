@@ -155,8 +155,12 @@ module Woods
           lines << "| #{num} | #{kind} #{condition} | | #{line} |"
           then_ops = op[:then_ops] || []
           else_ops = op[:else_ops] || []
-          format_operations(then_ops, lines, file: file, prefix: "#{num}a.")
-          format_operations(else_ops, lines, file: file, prefix: "#{num}b.")
+          primary, secondary = kind == 'unless' ? [else_ops, then_ops] : [then_ops, else_ops]
+          format_operations(primary, lines, file: file, prefix: "#{num}a.")
+          format_operations(secondary, lines, file: file, prefix: "#{num}b.")
+        when 'return'
+          line = location(op, file)
+          lines << "| #{num} | return | #{op[:value]} | #{line} |"
         when 'response'
           status = op[:status_code]
           method = op[:render_method]
