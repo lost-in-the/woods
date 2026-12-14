@@ -20,6 +20,11 @@ module Woods
       SAMPLE_LIMIT = 3
       MIN_LEAF_LENGTH = 4
 
+      # Maximum identifier byte size eligible for this optional zero-dependent
+      # source-mention hint. Oversized identifiers skip the hint without
+      # affecting graph lookup.
+      MAX_IDENTIFIER_BYTES = 1024
+
       # Generic leaf names whose snake_case form would match noise across most
       # Ruby files; for these, only exact identifier mentions are checked.
       STOPWORDS = %w[
@@ -40,6 +45,7 @@ module Woods
         return nil if filtered
         return nil unless zero_dependents?(walked)
         return nil unless identifier.is_a?(String) && !identifier.empty?
+        return nil if identifier.bytesize > MAX_IDENTIFIER_BYTES
 
         pattern, term = mention_query(identifier)
         search_result = reader.search(pattern, fields: %w[source_code], limit: RESULT_LIMIT, max_scan: MAX_SCAN)
@@ -77,14 +83,56 @@ module Woods
       def constant_leaf_snake(leaf)
         return nil unless leaf.match?(/\A[A-Z][A-Za-z0-9_]*\z/)
 
-        snake = leaf.gsub(/([A-Z]+)([A-Z][a-z])/, '\1_\2')
-                    .gsub(/([a-z\d])([A-Z])/, '\1_\2')
-                    .downcase
+        snake = camel_to_snake_ascii(leaf)
         return nil if snake.length < MIN_LEAF_LENGTH || STOPWORDS.include?(snake)
 
         snake
       end
       private_class_method :constant_leaf_snake
+
+      # Linear single-pass ASCII neighbor-based CamelCase/acronym to snake_case
+      # conversion preserving boundaries for acronyms, lowercase letters, digits,
+      # and existing underscores.
+      def camel_to_snake_ascii(leaf)
+        size = leaf.bytesize
+        out = String.new(encoding: Encoding::UTF_8, capacity: size + 8)
+        index = 0
+        while index < size
+          byte = leaf.getbyte(index)
+          if uppercase_ascii?(byte)
+            out << '_' if index.positive? && snake_boundary?(leaf, index, size)
+            out << (byte + 32)
+          else
+            out << byte
+          end
+          index += 1
+        end
+        out
+      end
+      private_class_method :camel_to_snake_ascii
+
+      def snake_boundary?(leaf, index, size)
+        prev_byte = leaf.getbyte(index - 1)
+        return true if lowercase_ascii?(prev_byte) || digit_ascii?(prev_byte)
+
+        uppercase_ascii?(prev_byte) && index + 1 < size && lowercase_ascii?(leaf.getbyte(index + 1))
+      end
+      private_class_method :snake_boundary?
+
+      def uppercase_ascii?(byte)
+        byte.between?(65, 90)
+      end
+      private_class_method :uppercase_ascii?
+
+      def lowercase_ascii?(byte)
+        byte.between?(97, 122)
+      end
+      private_class_method :lowercase_ascii?
+
+      def digit_ascii?(byte)
+        byte.between?(48, 57)
+      end
+      private_class_method :digit_ascii?
 
       def build_summary(term:, count:, truncated:, samples:)
         count_label = truncated ? "#{count}+" : count.to_s

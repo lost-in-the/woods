@@ -174,6 +174,157 @@ RSpec.describe Woods::MCP::ZeroDependentMentions do
     end
   end
 
+  context 'when the identifier exceeds MAX_IDENTIFIER_BYTES' do
+    let(:oversized_id) { "Feature::#{'A' * (1025 - 'Feature::'.bytesize - 'Tail'.bytesize)}Tail" }
+
+    before do
+      write_unit('services', {
+                   'type' => 'service',
+                   'identifier' => 'Checkout::Pricing',
+                   'file_path' => 'app/services/checkout/pricing.rb',
+                   'source_code' => "class Checkout::Pricing\n  REF = #{oversized_id}\nend\n"
+                 })
+      register_graph_node(oversized_id, type: 'service', file_path: 'app/services/feature/oversized.rb')
+      register_graph_node('Checkout::Pricing', type: 'service', file_path: 'app/services/checkout/pricing.rb')
+    end
+
+    it 'omits source_mentions in MCP dependents without affecting graph lookup' do
+      expect(oversized_id.bytesize).to eq(1025)
+
+      server = Woods::MCP::Server.build(index_dir: directory, response_format: :json, warmup: false)
+      result = call_tool(server, 'dependents', identifier: oversized_id)
+      payload = result.dig('structuredContent', 'data')
+
+      expect(result['isError']).to be(false)
+      expect(payload['nodes'].keys).to eq([oversized_id])
+      expect(payload.dig('dependent_counts', 'headline')).to eq(0)
+      expect(payload).not_to have_key('source_mentions')
+    end
+  end
+
+  describe 'identifier byte-size boundary' do
+    let(:at_limit_id) { "#{'N' * (1024 - '::Overhaul'.bytesize)}::Overhaul" }
+    let(:over_limit_id) { "#{'N' * (1025 - '::Overhaul'.bytesize)}::Overhaul" }
+    let(:namespace_dominated_id) { "#{'Ns::' * 253}NNN::Overhaul" }
+
+    before do
+      write_unit('services', {
+                   'type' => 'service',
+                   'identifier' => 'Checkout::Pricing',
+                   'file_path' => 'app/services/checkout/pricing.rb',
+                   'source_code' => "class Checkout::Pricing\n  def call(account)\n    " \
+                                    "account.features.has_overhaul?\n  end\nend\n"
+                 })
+    end
+
+    it 'documents MAX_IDENTIFIER_BYTES as 1024' do
+      expect(described_class::MAX_IDENTIFIER_BYTES).to eq(1024)
+    end
+
+    it 'runs source mention lookup at exactly 1024 bytes' do
+      expect(at_limit_id.bytesize).to eq(1024)
+
+      reader = Woods::MCP::IndexReader.new(directory, auto_refresh: false)
+      walked = { found: true, nodes: { at_limit_id => { depth: 0 } } }
+      summary = described_class.check(reader: reader, identifier: at_limit_id, walked: walked)
+
+      expect(summary).to include(
+        term: 'overhaul',
+        match_count: 1,
+        sample_units: ['Checkout::Pricing']
+      )
+    end
+
+    it 'returns nil at 1025 bytes before splitting, conversion, pattern construction, or search' do
+      expect(over_limit_id.bytesize).to eq(1025)
+
+      reader = Woods::MCP::IndexReader.new(directory, auto_refresh: false)
+      expect(described_class).not_to receive(:mention_query)
+      expect(reader).not_to receive(:search)
+
+      walked = { found: true, nodes: { over_limit_id => { depth: 0 } } }
+      expect(described_class.check(reader: reader, identifier: over_limit_id, walked: walked)).to be_nil
+    end
+
+    it 'returns nil for a namespace-dominated oversized identifier with a short leaf' do
+      expect(namespace_dominated_id.bytesize).to eq(1025)
+
+      reader = Woods::MCP::IndexReader.new(directory, auto_refresh: false)
+      expect(described_class).not_to receive(:mention_query)
+      expect(reader).not_to receive(:search)
+
+      walked = { found: true, nodes: { namespace_dominated_id => { depth: 0 } } }
+      expect(described_class.check(reader: reader, identifier: namespace_dominated_id, walked: walked)).to be_nil
+    end
+  end
+
+  describe 'acronym snake-case conversion' do
+    context 'through IndexReader fallback search' do
+      before do
+        write_unit('services', {
+                     'type' => 'service',
+                     'identifier' => 'Checkout::Pricing',
+                     'file_path' => 'app/services/checkout/pricing.rb',
+                     'source_code' => "class Checkout::Pricing\n  def call\n    " \
+                                      "use_http_server && refresh_o_auth2_token && call_api2_client\n  end\nend\n"
+                   })
+      end
+
+      {
+        'Feature::HTTPServer' => 'http_server',
+        'Feature::OAuth2Token' => 'o_auth2_token',
+        'Feature::API2Client' => 'api2_client'
+      }.each do |identifier, expected_term|
+        it "matches #{identifier} via #{expected_term}" do
+          reader = Woods::MCP::IndexReader.new(directory, auto_refresh: false)
+          walked = { found: true, nodes: { identifier => { depth: 0 } } }
+          summary = described_class.check(reader: reader, identifier: identifier, walked: walked)
+
+          expect(summary).to include(
+            term: expected_term,
+            match_count: 1,
+            sample_units: ['Checkout::Pricing']
+          )
+        end
+      end
+    end
+
+    context 'direct leaf conversion cases' do
+      {
+        'Overhaul' => 'overhaul',
+        'FeatureFlag' => 'feature_flag',
+        'HTTPServer' => 'http_server',
+        'XMLHttpRequest' => 'xml_http_request',
+        'ABCDef' => 'abc_def',
+        'ABcDef' => 'a_bc_def',
+        'HTTP' => 'http',
+        'API2Client' => 'api2_client',
+        'OAuth2Token' => 'o_auth2_token',
+        'V2APIHandler' => 'v2_api_handler',
+        'HTTP2' => 'http2',
+        'A1B2C3' => 'a1_b2_c3',
+        'Foo9Bar' => 'foo9_bar',
+        'XML_HTTPRequest' => 'xml_http_request',
+        'FOO_Bar' => 'foo_bar',
+        'Foo__Bar' => 'foo__bar',
+        'AB_CD' => 'ab_cd',
+        'A' * 512 => 'a' * 512
+      }.each do |leaf, expected|
+        label = leaf.length > 32 ? "#{leaf.length}-char uppercase leaf" : leaf
+        target = expected.length > 32 ? 'lowercase' : expected
+        it "converts #{label} to #{target}" do
+          expect(described_class.send(:constant_leaf_snake, leaf)).to eq(expected)
+        end
+      end
+
+      %w[overhaul Api Foo A_B User Base Feature::Overhaul Foo-Bar].each do |leaf|
+        it "returns nil for ineligible leaf #{leaf}" do
+          expect(described_class.send(:constant_leaf_snake, leaf)).to be_nil
+        end
+      end
+    end
+  end
+
   describe 'indexed ref disclosure in lookup and trace_flow' do
     def write_manifest(branch:, sha:)
       manifest_path = File.join(directory, 'manifest.json')
