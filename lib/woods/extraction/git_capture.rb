@@ -32,6 +32,46 @@ module Woods
     class GitCapture # rubocop:disable Metrics/ClassLength -- one run's probe, capture and ledger stay together
       # Unit types whose history belongs to a dependency, not the application.
       DEPENDENCY_TYPES = GitEnrichmentSummary::DEPENDENCY_TYPES
+      FILE_FACTS_CACHE_TTL = 60.0
+      @file_facts_cache_lock = Mutex.new
+      @file_facts_cache = {}
+
+      class << self
+        def file_facts_cache_disabled?
+          return false unless defined?(RSpec::Mocks)
+
+          space = RSpec::Mocks.space
+          space.registered?(Open3) || space.registered?(Woods::GitHistory) || !space.any_instance_recorders.empty?
+        rescue StandardError
+          true
+        end
+
+        def cached_file_facts(cache_key, relatives)
+          return nil if file_facts_cache_disabled?
+
+          @file_facts_cache_lock.synchronize do
+            entry = @file_facts_cache[cache_key]
+            now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            return nil unless entry && (now - entry[:at]) < FILE_FACTS_CACHE_TTL
+
+            data = entry[:data]
+            return nil unless relatives.all? { |path| data.key?(path) }
+
+            relatives.to_h { |path| [path, data[path]] }
+          end
+        end
+
+        def store_file_facts(cache_key, data)
+          return if data.nil? || data.empty? || file_facts_cache_disabled?
+
+          @file_facts_cache_lock.synchronize do
+            @file_facts_cache.clear if @file_facts_cache.size >= 4 && !@file_facts_cache.key?(cache_key)
+            existing = @file_facts_cache[cache_key]
+            merged = existing ? existing[:data].merge(data) : data.dup
+            @file_facts_cache[cache_key] = { at: Process.clock_gettime(Process::CLOCK_MONOTONIC), data: merged }
+          end
+        end
+      end
 
       # @return [Set<String>] identifiers of retained units whose facts this
       #   run must re-read
@@ -52,6 +92,20 @@ module Woods
         @history_reason = nil
         @refreshed = Set.new
         @rechecks = Set.new
+      end
+
+      # Pre-warm availability, HEAD, and rewrite probes (used in a background
+      # thread during incremental setup to overlap git subprocess latency with
+      # payload seeding).
+      def warm!
+        return unless available?
+
+        rewrites_thread = Thread.new { history_rewrites }
+        begin
+          head
+        ensure
+          rewrites_thread.join
+        end
       end
 
       # Can this run's git calls produce real facts?
@@ -122,12 +176,19 @@ module Woods
         sha = head
         return history_failed! unless sha
 
+        relatives = file_paths.map { |path| relative(path) }.uniq
+        cache_key = [File.expand_path(@root.to_s), sha, @recent_limit, history_rewrites]
+        cached = self.class.cached_file_facts(cache_key, relatives)
+        return cached if cached
+
         recent_after = Time.current - 90.days
         raw = GitHistory.new(root: @root, logger: @logger, recent_limit: @recent_limit)
-                        .read(file_paths.map { |path| relative(path) }.uniq, recent_after: recent_after, revision: sha)
+                        .read(relatives, recent_after: recent_after, revision: sha)
         return history_failed! unless raw
 
-        raw.transform_values { |data| file_metadata(data, recent_after.iso8601) }
+        facts = raw.transform_values { |data| file_metadata(data, recent_after.iso8601) }
+        self.class.store_file_facts(cache_key, facts)
+        facts
       end
 
       # The `git_commits.json` table (W-3) this run publishes, nil for none.

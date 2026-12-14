@@ -9,6 +9,7 @@ require 'woods/source_inputs/handoff'
 require 'woods/source_inputs/consumer_errors'
 require 'woods/source_inputs/stable_reader'
 require 'woods/index_file'
+require 'woods/extraction/inode_cache'
 
 module Woods
   module SourceInputs
@@ -28,15 +29,22 @@ module Woods
       CAPTURE_CAPS = { 'scan_time_budget' => [:max_seconds, 'second'], 'scan_file_budget' => [:max_files, 'file'],
                        'scan_byte_budget' => [:max_bytes, 'byte'] }.freeze
 
+      RACY_STAMP_WINDOW_SECONDS = 1
+      @process_stamps = {}
+      @process_stamps_lock = Mutex.new
+      @baseline_cache = Woods::Extraction::InodeCache.new(max_entries: 8)
+
       class << self
         # Process-local verified `(dev, ino, size, mtime, ctime) => hmac` cache
         # keyed by `(root, key_id)`. Reusing these stamps across runs in the
         # same process (watch daemon, consecutive incremental calls) avoids
         # re-opening and re-hashing untouched files while producing identical
-        # raw-byte HMAC-SHA256 identities.
+        # raw-byte HMAC-SHA256 identities. Files modified within the last second
+        # are excluded (Git's racy-index rule) so same-tick/same-size edits on
+        # coarse-timestamp filesystems can never collide.
         def process_known_stamps(root, key_id)
-          (@process_stamps_lock ||= Mutex.new).synchronize do
-            (@process_stamps ||= {})[[root, key_id]] || {}
+          @process_stamps_lock.synchronize do
+            @process_stamps[[root, key_id]] || {}
           end
         end
 
@@ -47,15 +55,33 @@ module Woods
           store_process_stamps([root, key_id], paired)
         end
 
-        def pair_stamps_with_identities(stamps, files)
-          stamps.each_with_object({}) { |(path, st), out| out[path] = [st, files[path]] if files[path] }
+        def pair_stamps_with_identities(stamps, files, now: Time.now.to_r)
+          cutoff = now - RACY_STAMP_WINDOW_SECONDS
+          stamps.each_with_object({}) do |(path, st), out|
+            identity = files[path]
+            next unless identity && stamp_settled?(st, cutoff)
+
+            out[path] = [st, identity]
+          end
+        end
+
+        def stamp_settled?(stamp, cutoff)
+          stamp.is_a?(Array) && stamp.size >= 5 && stamp[3] < cutoff && stamp[4] < cutoff
+        end
+
+        attr_reader :baseline_cache
+
+        def record_written_baseline(path, manifest)
+          stat = File.lstat(path)
+          @baseline_cache.store(stat, manifest, freeze: false) if stat.file?
+        rescue SystemCallError
+          nil
         end
 
         def store_process_stamps(cache_key, paired)
-          (@process_stamps_lock ||= Mutex.new).synchronize do
-            cache = (@process_stamps ||= {})
-            cache.clear if cache.size >= 8 && !cache.key?(cache_key)
-            cache[cache_key] = paired
+          @process_stamps_lock.synchronize do
+            @process_stamps.clear if @process_stamps.size >= 8 && !@process_stamps.key?(cache_key)
+            @process_stamps[cache_key] = paired
           end
         end
       end
@@ -84,7 +110,15 @@ module Woods
         identity = source_identity(path)
         raise StableReader::Error, 'uncaptured_source_path' unless identity
 
-        StableReader.new(root: @root, key: @key).read(path, identity: identity, **limits)
+        (@stable_reader ||= StableReader.new(root: @root, key: @key)).read(path, identity: identity, **limits)
+      end
+
+      # Internal config for forked workers performing identical StableReader
+      # verification against this session's captured HMACs.
+      def fork_reader_config
+        return nil unless @key
+
+        { root: @root, key: @key }
       end
 
       # @param path [String] root-relative or absolute application source path
@@ -267,9 +301,14 @@ module Woods
         return nil if path.nil? || !File.file?(path)
 
         IndexFile.open_file(path, File::RDONLY) do |file|
-          raise Manifest::Invalid, 'source_manifest_too_large' if file.stat.size > Manifest::MAX_BYTES
+          st = file.stat
+          raise Manifest::Invalid, 'source_manifest_too_large' if st.size > Manifest::MAX_BYTES
 
-          Manifest.parse(file.read(Manifest::MAX_BYTES + 1))
+          cached = self.class.baseline_cache.fetch(st)
+          return cached if cached
+
+          manifest = Manifest.parse(file.read(Manifest::MAX_BYTES + 1))
+          self.class.baseline_cache.store(st, manifest, freeze: false)
         end
       rescue Manifest::Invalid, SystemCallError, IOError
         record_error('reason' => 'invalid_source_baseline') unless @operation == 'full'

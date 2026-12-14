@@ -7,6 +7,7 @@ require 'pathname'
 require 'set'
 require_relative 'atomic_file'
 require_relative 'index_file'
+require_relative 'extraction/inode_cache'
 require_relative 'git_log'
 require_relative 'git_line_stats'
 
@@ -92,20 +93,42 @@ module Woods
       table.is_a?(Hash) && KEY_FIELDS.all? { |field| table[field] == key[field] }
     end
 
+    def self.inode_cache
+      @inode_cache ||= Woods::Extraction::InodeCache.new(max_entries: 8)
+    end
+
     # @param payload_dir [Pathname, String] generation payload directory
     # @param table [Hash] result of {#build}
     # @param durable [Boolean] fsync the file before returning
     # @return [void]
     def self.write(payload_dir, table, durable:)
-      AtomicFile.write(Pathname(payload_dir).join(FILENAME), JSON.generate(table), durable: durable)
+      dest = Pathname(payload_dir).join(FILENAME)
+      AtomicFile.write(dest, JSON.generate(table), durable: durable)
+      begin
+        stat = File.lstat(dest)
+        inode_cache.store(stat, table, freeze: false) if stat.file?
+      rescue SystemCallError
+        nil
+      end
     end
 
     # @param payload_dir [Pathname, String] generation payload directory
     # @return [Hash, nil] the published table, or nil when the generation has none
     # @raise [JSON::ParserError] when the file does not parse
     def self.read(payload_dir)
-      text = IndexFile.read_file_if_present(Pathname(payload_dir).join(FILENAME))
-      text && Woods::IndexFile.parse_json(text, FILENAME, expect: Hash)
+      path = Pathname(payload_dir).join(FILENAME)
+      return nil unless File.exist?(path) || File.symlink?(path)
+
+      IndexFile.open_file(path, File::RDONLY) do |file|
+        st = file.stat
+        cached = inode_cache.fetch(st)
+        return cached if cached
+
+        parsed = Woods::IndexFile.parse_json(file.binmode.read.force_encoding(Encoding::UTF_8), FILENAME, expect: Hash)
+        inode_cache.store(st, parsed, freeze: true)
+      end
+    rescue Errno::ENOENT
+      nil
     end
 
     # Remove the generation's table, if it has one.
@@ -266,8 +289,9 @@ module Woods
       def attach(rows)
         files = index(rows)
         prefix = @log.repository_prefix
+        only_paths = files.each_key.to_set { |_sha, rel| prefix + rel.b }
         stats = GitLineStats.new(root: @log.root, hunks_per_file: HUNKS_PER_FILE)
-        stats.each_file(rows.map { |row| row['sha'] }) do |sha, file|
+        stats.each_file(rows.map { |row| row['sha'] }, only_paths: only_paths) do |sha, file|
           next unless file.path.start_with?(prefix)
 
           entry = files[[sha, file.path.byteslice(prefix.bytesize..).force_encoding(Encoding::UTF_8)]]

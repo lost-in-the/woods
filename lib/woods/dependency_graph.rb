@@ -1299,6 +1299,13 @@ module Woods
     # Reverse buckets are derived from every typed forward registration, rather
     # than the bare-name in-memory filter index, which cannot preserve variants
     # or distinguish association attributes. Legacy nil relationships stay nil.
+    SIMPLE_REVERSE_RECORD_KEYS = %i[source source_type type via].freeze
+    # Bytes >= '#' (35) up to '~' (126), excluding '\\' (92): strictly greater
+    # than '"' (34) and never JSON-escaped, so tuple order is provably identical
+    # to JSON.generate byte order.
+    SIMPLE_JSON_TOKEN = /\A[#-\[\]-~]+\z/
+    private_constant :SIMPLE_REVERSE_RECORD_KEYS, :SIMPLE_JSON_TOKEN
+
     def published_reverse_via
       buckets = {}
       @edges.each do |source, by_type|
@@ -1311,11 +1318,28 @@ module Woods
         end
       end
       buckets.each_value do |records|
-        records.sort_by! { |record| JSON.generate(record) } if records.size > 1
+        next unless records.size > 1
+
+        if fast_sortable_reverse_bucket?(records)
+          records.sort_by! { |r| [r[:source], r[:source_type].to_s, r[:type].to_s, r[:via].to_s] }
+        else
+          records.sort_by! { |record| JSON.generate(record) }
+        end
       end
       key_sorted(buckets)
     end
     private :published_reverse_via
+
+    def fast_sortable_reverse_bucket?(records)
+      records.all? do |r|
+        r.size == 4 && r.keys == SIMPLE_REVERSE_RECORD_KEYS &&
+          SIMPLE_JSON_TOKEN.match?(r[:source].to_s) &&
+          SIMPLE_JSON_TOKEN.match?(r[:source_type].to_s) &&
+          SIMPLE_JSON_TOKEN.match?(r[:type].to_s) &&
+          SIMPLE_JSON_TOKEN.match?(r[:via].to_s)
+      end
+    end
+    private :fast_sortable_reverse_bucket?
 
     # A copy that is the caller's alone: every container and every unfrozen
     # string in it is duplicated, so neither the live graph nor the memo can

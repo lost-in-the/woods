@@ -121,6 +121,10 @@ module Woods
     def open(root, relative, &block)
       clean = relative_path(relative)
       open_regular_file(checked_path(root, clean), clean, &block)
+    rescue Errno::ENOENT, Errno::ENOTDIR
+      raise Refused.new(:missing, clean), cause: nil
+    rescue SystemCallError => e
+      raise Refused.new(:unreadable, named_part(clean, e), e.class.name), cause: nil
     end
 
     # Open a direct child of an already-verified directory (from {.directory})

@@ -167,29 +167,33 @@ module Woods
     def hubs(limit: 20)
       nodes = graph_nodes
 
-      identifiers_with_dependents = nodes.filter_map do |identifier, meta|
+      candidates = nodes.filter_map do |identifier, meta|
         next if @graph.schema_unit?(identifier)
 
         dependents = @graph.dependents_of(identifier)
-        {
-          identifier: identifier,
-          type: meta[:type],
-          dependent_count: dependents.size,
-          # Sorted for the same reason the outer list tie-breaks on identifier:
-          # `dependents_of` returns graph-registration order, so an incremental
-          # run that appended a dependent would publish a different hub entry
-          # for an identical graph.
-          dependents: dependents.sort
-        }
+        [identifier, meta[:type], dependents]
       end
       # Tie-break on identifier. Without it, which of the (often many) nodes
       # sharing a dependent count land inside the top-N depends on graph
       # insertion order, so two extractions of the same tree could publish
       # different hub lists (#164) — incremental runs append new nodes at the
       # end where a full extraction interleaves them by extractor.
-      identifiers_with_dependents
-        .sort_by { |h| [-h[:dependent_count], h[:identifier].to_s] }
+      # Select top-N before sorting each winner's dependents array.
+      candidates
+        .sort_by { |identifier, _type, dependents| [-dependents.size, identifier.to_s] }
         .first(limit)
+        .map do |identifier, type, dependents|
+          {
+            identifier: identifier,
+            type: type,
+            dependent_count: dependents.size,
+            # Sorted for the same reason the outer list tie-breaks on identifier:
+            # `dependents_of` returns graph-registration order, so an incremental
+            # run that appended a dependent would publish a different hub entry
+            # for an identical graph.
+            dependents: dependents.sort
+          }
+        end
     end
 
     # Detect circular dependency chains in the graph.

@@ -8,7 +8,7 @@ module Woods
   # file's hunks are `[start, length]` pairs in the commit's own coordinates,
   # old against the first parent and new in the commit, as git's hunk
   # headers give them. Binary files have no counts.
-  class GitLineStats
+  class GitLineStats # rubocop:disable Metrics/ClassLength -- fast byte-dispatch patch parser with path filtering
     # One file of one commit.
     FileStats = Struct.new(:path, :additions, :deletions, :hunks, :more, keyword_init: true)
 
@@ -25,14 +25,15 @@ module Woods
     end
 
     # @param shas [Array<String>]
+    # @param only_paths [Set<String>, nil] optional binary repo-relative path filter
     # @yieldparam sha [String]
     # @yieldparam stats [FileStats] path as repository-relative bytes
     # @return [void]
     # @raise [GitLog::ReadError] on an incomplete or malformed walk
-    def each_file(shas, &block)
+    def each_file(shas, only_paths: nil, &block)
       return if shas.empty?
 
-      @log.patch_stream(shas) { |io| parse(io, &block) }
+      @log.patch_stream(shas, only_paths: only_paths) { |io| parse(io, only_paths: only_paths, &block) }
     end
 
     # Undo git's C-style quoting of a path (`"a\tb"`, `"\303\251.rb"`).
@@ -50,29 +51,74 @@ module Woods
 
     private
 
-    def parse(io, &block)
-      state = { sha: nil, file: nil, body: false }
+    def parse(io, only_paths: nil, &block)
+      state = { sha: nil, file: nil, body: false, skip: false }
       while (line = io.gets)
-        line = line.chomp
-        if line.start_with?("\0") then start_commit(state, line, &block)
-        elsif line.start_with?(DIFF) then start_file(state, line, &block)
-        else record(state, line)
-        end
+        byte = line.getbyte(0)
+        next if state[:body] && handled_body_byte?(state, byte, line)
+
+        dispatch_structural_line(state, byte, line, only_paths: only_paths, &block)
       end
       flush(state, &block)
+    end
+
+    def handled_body_byte?(state, byte, line)
+      case byte
+      when 43 # '+'
+        state[:file].additions += 1 unless state[:skip]
+        true
+      when 45 # '-'
+        state[:file].deletions += 1 unless state[:skip]
+        true
+      when 64 # '@'
+        handled_hunk_line?(state, line)
+      else
+        false
+      end
+    end
+
+    def handled_hunk_line?(state, line)
+      return true if state[:skip]
+
+      match = HUNK.match(line)
+      return false unless match
+
+      add_hunk(state[:file], match)
+      true
+    end
+
+    def dispatch_structural_line(state, byte, line, only_paths:, &block)
+      if byte.zero?
+        start_commit(state, line.chomp, &block)
+      elsif byte == 100 && line.start_with?(DIFF)
+        start_file(state, line.chomp, only_paths: only_paths, &block)
+      elsif !state[:skip]
+        record(state, line.chomp)
+      end
     end
 
     def start_commit(state, line, &block)
       flush(state, &block)
       state[:sha] = line.delete_prefix("\0")
+      state[:body] = false
+      state[:skip] = false
       raise GitLog::ReadError, 'malformed patch commit header' unless state[:sha].match?(GitLog::SHA)
     end
 
-    def start_file(state, line, &block)
+    def start_file(state, line, only_paths: nil, &block)
       flush(state, &block)
-      state[:file] = FileStats.new(path: header_path(line.byteslice(DIFF.bytesize..)), additions: 0, deletions: 0,
-                                   hunks: [], more: false)
+      rest = line.byteslice(DIFF.bytesize..)
+      path = header_path(rest)
+      if only_paths && !rest.start_with?('"') && !only_paths.include?(path)
+        state[:file] = nil
+        state[:body] = true
+        state[:skip] = true
+        return
+      end
+
+      state[:file] = FileStats.new(path: path, additions: 0, deletions: 0, hunks: [], more: false)
       state[:body] = false
+      state[:skip] = false
     end
 
     def flush(state)
@@ -84,14 +130,15 @@ module Woods
       file = state[:file]
       return unless file
 
-      if (match = HUNK.match(line))
+      byte = line.getbyte(0)
+      if byte == 64 && (match = HUNK.match(line))
         state[:body] = true
         add_hunk(file, match)
       elsif !state[:body]
         header(file, line)
-      elsif line.start_with?('+')
+      elsif byte == 43
         file.additions += 1
-      elsif line.start_with?('-')
+      elsif byte == 45
         file.deletions += 1
       end
     end

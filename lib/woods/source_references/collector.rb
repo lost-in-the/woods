@@ -28,6 +28,10 @@ module Woods
                    end
       end
 
+      def fork_parallelizable?
+        true
+      end
+
       # Parse original source and return JSON-compatible candidate evidence.
       # Parse failures return no partial records. Unsupported ownership has an
       # explicit skip reason; declaration ranges are inclusive source lines.

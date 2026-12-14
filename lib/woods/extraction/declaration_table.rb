@@ -155,7 +155,8 @@ module Woods
 
         def record_constant(node)
           target = node.respond_to?(:target) ? node.target.slice : node.name.to_s
-          @entries << ['const', @nesting.dup, target]
+          value = node.respond_to?(:value) && node.value ? normalized_slice(node.value) : nil
+          @entries << ['const', @nesting.dup, target, value]
         end
 
         def scan_def_body_for_declarations(node)

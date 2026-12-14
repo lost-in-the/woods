@@ -33,7 +33,7 @@ module Woods
       # @param policy [CallerPolicy] caller types and the targets each may reference
       # rubocop:disable Metrics/ParameterLists -- explicit per-run collaborators and provenance state
       def initialize(root:, session:, units:, extractor_keys:, baseline: nil, refreshed: [], full: false,
-                     collector: Collector.new, policy: CallerPolicy.new)
+                     collector: Collector.new, policy: CallerPolicy.new, verified_sources: nil)
         @root = File.expand_path(root.to_s)
         @session = session
         @units = units
@@ -43,6 +43,7 @@ module Woods
         @full = full
         @collector = collector
         @policy = policy
+        @verified_sources = verified_sources
       end
 
       # rubocop:enable Metrics/ParameterLists
@@ -51,7 +52,7 @@ module Woods
       def call
         verify_baseline! unless @full
 
-        @inputs = Inputs.new(root: @root, session: @session, collector: @collector)
+        @inputs = Inputs.new(root: @root, session: @session, collector: @collector, verified_sources: @verified_sources)
         @files = @inputs.call(units: @units, baseline: @baseline, fresh: method(:fresh?), extractor_keys: @keys)
         sources = @files.transform_values { |entry| entry['analysis'] }
         @registry = Registry.new(units: @units, sources: sources, root: @root)
@@ -59,7 +60,53 @@ module Woods
         build_result
       end
 
+      # Surgical cutoff pass when zero declarations or owners changed across the
+      # index and every untouched file's HMAC and consumption match the baseline.
+      # Re-parses only the changed units' files and re-resolves only those units
+      # against the complete typed Registry.
+      #
+      # @param changed_units [Array<Hash>] fresh/retained unit hashes to re-resolve
+      # @return [Result]
+      def call_cutoff(changed_units:)
+        verify_baseline!
+
+        @inputs = Inputs.new(root: @root, session: @session, collector: @collector, verified_sources: @verified_sources)
+        changed_files = @inputs.call(units: changed_units, baseline: @baseline, fresh: method(:fresh?),
+                                     extractor_keys: @keys)
+        @files = @baseline.fetch('files').merge(changed_files)
+        sources = @files.transform_values { |entry| entry['analysis'] }
+        @registry = Registry.new(units: @units, sources: sources, root: @root)
+        @previous = Array(@baseline.fetch('owners')).to_h { |owner| [[owner['type'], owner['identifier']], owner] }
+        build_cutoff_result(changed_units)
+      end
+
       private
+
+      def build_cutoff_result(changed_units)
+        dependencies = {}
+        references = {}
+        @dispatch = {}
+        updated_owners = resolve_cutoff_units(changed_units, dependencies, references)
+        owners = merge_cutoff_owners(updated_owners)
+        cache = { 'version' => Cache::VERSION, 'callers' => @policy.to_h, 'files' => @files, 'owners' => owners }
+        Result.new(dependencies: dependencies, references: references, dispatch: @dispatch,
+                   cache: cache, paths: @files.keys)
+      end
+
+      def resolve_cutoff_units(changed_units, dependencies, references)
+        changed_units.each_with_object({}) do |unit, updated|
+          key = [unit['type'], unit['identifier']]
+          path = @inputs.relative(unit['file_path'])
+          additions = []
+          dependencies[key], additions, references[key] = resolved_caller(unit, key) if @policy.caller?(unit['type'])
+          record = owner_record(unit, path, additions)
+          updated[key] = record if record
+        end
+      end
+
+      def merge_cutoff_owners(updated_owners)
+        @baseline.fetch('owners').map { |owner| updated_owners.fetch([owner['type'], owner['identifier']], owner) }
+      end
 
       # Edges the previous policy added stay in retained units, so a changed
       # policy cannot be applied to them piecemeal.

@@ -114,10 +114,18 @@ module Woods
           false
         end
 
-        def disconnect!
-          return unless defined?(ActiveRecord::Base)
+        def active_record_7_1?
+          ::ActiveRecord.respond_to?(:version) && ::ActiveRecord.version >= Gem::Version.new('7.1')
+        end
 
-          ActiveRecord::Base.connection_handler.clear_all_connections!
+        def disconnect!
+          return unless defined?(ActiveRecord::Base) && ActiveRecord::Base.respond_to?(:connection_handler)
+
+          all_pools.each do |pool|
+            pool.disconnect! if pool.respond_to?(:disconnect!)
+          rescue StandardError
+            next
+          end
         rescue StandardError
           nil
         end
@@ -129,13 +137,19 @@ module Woods
           if handler.respond_to?(:all_connection_pools)
             handler.all_connection_pools
           elsif handler.respond_to?(:connection_pool_list)
-            meth = handler.method(:connection_pool_list)
-            Array(meth.arity.zero? ? handler.connection_pool_list : handler.connection_pool_list(:all))
+            pool_list_from(handler)
           else
             []
           end
         rescue StandardError
           []
+        end
+
+        def pool_list_from(handler)
+          meth = handler.method(:connection_pool_list)
+          return Array(handler.connection_pool_list) if meth.arity.zero? || !active_record_7_1?
+
+          Array(handler.connection_pool_list(:all))
         end
 
         def live_map
@@ -148,14 +162,26 @@ module Woods
         def key_for(pool)
           return nil unless pool
 
-          if pool.respond_to?(:db_config) && pool.db_config
-            cfg = pool.db_config
-            [cfg.name.to_s, cfg.env_name.to_s, cfg.database.to_s]
-          else
-            pool.object_id.to_s
-          end
+          cfg = pool.respond_to?(:db_config) ? pool.db_config : nil
+          return pool.object_id.to_s unless cfg
+
+          db_config_key(pool, cfg)
         rescue StandardError
           nil
+        end
+
+        def db_config_key(pool, cfg)
+          hash = cfg.respond_to?(:configuration_hash) ? cfg.configuration_hash : nil
+          hash = {} unless hash.is_a?(Hash)
+          [
+            cfg.name.to_s, cfg.env_name.to_s, cfg.database.to_s,
+            pool_attr(pool, :role), pool_attr(pool, :shard), pool_attr(cfg, :adapter),
+            hash[:host].to_s, hash[:port].to_s, hash[:schema_search_path].to_s
+          ]
+        end
+
+        def pool_attr(obj, attr)
+          obj.respond_to?(attr) ? obj.public_send(attr).to_s : ''
         end
       end
 
@@ -189,8 +215,8 @@ module Woods
               write_entry_frame(writer, entry, shard[:type])
             end
             plan[:families].each do |type, klass|
-              entry = run_family(type, klass, concern_classification: concern_classification,
-                                              root: root, enrich: enrich)
+              entry = run_family(type, klass, context: { concern_classification: concern_classification,
+                                                         root: root, enrich: enrich, table_catalog: rebound_catalog })
               write_entry_frame(writer, entry, type)
             end
             served_keys = served.pool_keys { |pool| PoolSupport.key_for(pool) }
@@ -279,19 +305,28 @@ module Woods
           end
         end
 
-        def run_family(type, extractor_class, concern_classification:, root:, enrich:)
+        def run_family(type, extractor_class, context:)
           started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          extractor = extractor_class.new
-          if concern_classification && extractor.respond_to?(:concern_classification=)
-            extractor.concern_classification = concern_classification
-          end
+          extractor = build_family_extractor(type, extractor_class, context)
           units = extractor.extract_all
-          units.each { |unit| enrich_unit(unit, root: root) } if enrich
+          units.each { |unit| enrich_unit(unit, root: context[:root]) } if context[:enrich]
           elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
 
-          build_entry(type, extractor, units, elapsed, enriched: enrich)
+          build_entry(type, extractor, units, elapsed, enriched: context[:enrich])
         rescue StandardError => e
           { status: :error, type: type, error_class: e.class.name, message: e.message }
+        end
+
+        def build_family_extractor(type, extractor_class, context)
+          catalog = context[:table_catalog]
+          extractor = if catalog && type == :external_consumers
+                        extractor_class.new(table_catalog: catalog)
+                      else
+                        extractor_class.new
+                      end
+          cc = context[:concern_classification]
+          extractor.concern_classification = cc if cc && extractor.respond_to?(:concern_classification=)
+          extractor
         end
 
         # Run all graph-independent per-unit enrichments in parallel inside the
@@ -407,27 +442,87 @@ module Woods
           pool_map = PoolSupport.live_map
 
           PoolSupport.disconnect!
+          compact_before_fork
           payloads = spawn_and_collect(plans, concern_classification: concern_classification,
                                               root: root, enrich: enrich)
           merge_payloads(payloads, pool_map, shared_catalog_consumer)
         end
 
+        def compact_before_fork
+          return unless ENV.fetch('WOODS_FORK_COMPACT', nil) == '1'
+          return if defined?(RSpec::Mocks)
+
+          GC.start(full_mark: true, immediate_sweep: true)
+          GC.compact if GC.respond_to?(:compact)
+        rescue StandardError
+          nil
+        end
+        private :compact_before_fork
+
+        # Whether threaded unit JSON writing is safe when forking is unavailable
+        # (e.g. multi-threaded hosts such as Puma or `woods:watch`).
+        def threaded_write_eligible?(total_units)
+          return false if total_units < WRITE_MIN_UNITS
+          return false if PoolSupport.mocked_object?(Woods::AtomicFile)
+
+          true
+        end
+
         # Write unit JSON files and per-type `_index.json` files across forked workers.
         #
-        # @param type_jobs [Array<Hash>] `{ type_dir:, units:, index_entries: }`
+        # @param type_jobs [Array<Hash>] `{ type_dir:, units: }` (optional `:index_entries`)
         # @param durable [Boolean]
         # @param pretty [Boolean]
         # @param filename_fn [#call]
         # @return [void]
         def write_results_parallel(type_jobs, durable:, pretty:, filename_fn:)
+          handle = start_write_results_parallel(type_jobs, durable: durable, pretty: pretty, filename_fn: filename_fn)
+          finish_write_results_parallel(handle)
+        end
+
+        # Spawn forked write workers and return a handle to be joined via
+        # {.finish_write_results_parallel} so CPU-bound parent work (graph
+        # analysis, graph serialization, commit table) overlaps unit JSON writes.
+        def start_write_results_parallel(type_jobs, durable:, pretty:, filename_fn:)
           flat_units, index_jobs = flatten_write_jobs(type_jobs, filename_fn)
           workers = [worker_count(flat_units.size), 6].min
           unit_buckets = bucket_items(flat_units, workers)
           index_buckets = bucket_items(index_jobs, workers)
 
           PoolSupport.disconnect!
-          errors = spawn_write_workers(workers, unit_buckets, index_buckets, durable: durable, pretty: pretty)
-          raise Woods::ExtractionError, "Parallel write failed: #{errors.first}" unless errors.empty?
+          workers.times.filter_map do |w|
+            units = unit_buckets[w]
+            indexes = index_buckets[w]
+            next if units.empty? && indexes.empty?
+
+            fork_write_worker(units, indexes, durable: durable, pretty: pretty)
+          end
+        end
+
+        def finish_write_results_parallel(children, raise_on_error: true)
+          return if children.nil? || children.empty?
+
+          errors = collect_write_worker_errors(children)
+          raise Woods::ExtractionError, "Parallel write failed: #{errors.first}" if raise_on_error && !errors.empty?
+        end
+
+        # Bounded threaded fallback for multi-threaded hosts where `fork` is unsafe.
+        def write_results_threaded(type_jobs, durable:, pretty:, filename_fn:)
+          flat_units, index_jobs = flatten_write_jobs(type_jobs, filename_fn)
+          workers = [4, flat_units.size].min
+          unit_buckets = bucket_items(flat_units, workers)
+          index_buckets = bucket_items(index_jobs, workers)
+          errors = Array.new(workers)
+          threads = workers.times.map do |w|
+            Thread.new do
+              write_unit_and_index_bucket(unit_buckets[w], index_buckets[w], durable: durable, pretty: pretty)
+            rescue StandardError => e
+              errors[w] = "#{e.class}: #{e.message}"
+            end
+          end
+          threads.each(&:join)
+          first = errors.compact.first
+          raise Woods::ExtractionError, "Parallel write failed: #{first}" if first
         end
 
         def flatten_write_jobs(type_jobs, filename_fn)
@@ -436,7 +531,7 @@ module Woods
           type_jobs.each do |job|
             dir = job[:type_dir]
             job[:units].each { |unit| flat_units << [dir, filename_fn.call(unit.identifier), unit] }
-            index_jobs << [dir, job[:index_entries]]
+            index_jobs << [dir, job[:index_entries], job[:units]]
           end
           [flat_units, index_jobs]
         end
@@ -791,17 +886,35 @@ module Woods
         end
 
         def run_write_worker(units, indexes, writer, durable:, pretty:)
+          write_unit_and_index_bucket(units, indexes, durable: durable, pretty: pretty)
+          writer.write('OK')
+        rescue StandardError => e
+          writer.write("ERR:#{e.class}: #{e.message}")
+        end
+
+        def write_unit_and_index_bucket(units, indexes, durable:, pretty:)
           units.each do |dir, filename, unit|
             body = pretty ? JSON.pretty_generate(unit.to_h) : JSON.generate(unit.to_h)
             AtomicFile.write(dir.join(filename), body, durable: durable, replace: false)
           end
-          indexes.each do |dir, entries|
+          indexes.each do |dir, precomputed, type_units|
+            entries = precomputed || build_type_index_entries(type_units)
             body = pretty ? JSON.pretty_generate(entries) : JSON.generate(entries)
             AtomicFile.write(dir.join('_index.json'), body, durable: durable, replace: false)
           end
-          writer.write('OK')
-        rescue StandardError => e
-          writer.write("ERR:#{e.class}: #{e.message}")
+        end
+
+        def build_type_index_entries(units)
+          units.sort_by(&:identifier).map do |u|
+            {
+              identifier: u.identifier,
+              type: u.type.to_s,
+              file_path: u.file_path,
+              namespace: u.namespace,
+              estimated_tokens: u.estimated_tokens,
+              chunk_count: u.chunks.size
+            }
+          end
         end
 
         def collect_write_worker_errors(children)
