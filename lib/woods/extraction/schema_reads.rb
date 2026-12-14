@@ -26,33 +26,57 @@ module Woods
       # One read's result, and the lock that lets concurrent workers that
       # miss the same read wait for one query instead of each running it.
       Entry = Struct.new(:lock, :value, :done)
+      # Per-run store bound to a thread (and shared explicitly with worker
+      # threads spawned by that same run).
+      Context = Struct.new(:store, :lock, :cleared)
+      THREAD_KEY = :woods_schema_reads_context
+      private_constant :Context, :THREAD_KEY
 
       class << self
+        # Active run context for the current thread, or nil outside {.with}.
+        #
+        # @return [Context, nil]
+        def current
+          Thread.current[THREAD_KEY]
+        end
+
+        # Bind a worker thread to its parent run's {Context} for the duration
+        # of the block.
+        #
+        # @param context [Context, nil]
+        # @yieldreturn the block's value
+        def with_context(context)
+          return yield unless context
+
+          previous = Thread.current[THREAD_KEY]
+          Thread.current[THREAD_KEY] = context
+          yield
+        ensure
+          Thread.current[THREAD_KEY] = previous
+        end
+
         # Reinitialize the run-scoped cache inside a forked worker process so
         # newly created post-fork ActiveRecord connection pools are tracked by
         # their own identity and cleared cleanly.
         #
         # @return [void]
         def reset_for_fork!
-          return unless @store
+          return unless current
 
-          @store = {}.compare_by_identity
-          @lock = Mutex.new
-          @cleared = RuntimeCaches.clear
+          Thread.current[THREAD_KEY] = Context.new({}.compare_by_identity, Mutex.new, RuntimeCaches.clear)
         end
 
         # @yieldreturn the block's value
         def with
-          return yield if @store
+          return yield if current
 
-          @store = {}.compare_by_identity
-          @lock = Mutex.new
+          context = Context.new({}.compare_by_identity, Mutex.new, nil)
+          Thread.current[THREAD_KEY] = context
           begin
-            @cleared = RuntimeCaches.clear
+            context.cleared = RuntimeCaches.clear
             yield
           ensure
-            @store = nil
-            @cleared = nil
+            Thread.current[THREAD_KEY] = nil
           end
         end
 
@@ -78,11 +102,11 @@ module Woods
         # @param table [String]
         # @return [Object] what +connection.public_send(kind, table)+ returns
         def read(connection, kind, table)
-          store = @store
-          return connection.public_send(kind, table) unless store
+          context = current
+          return connection.public_send(kind, table) unless context
 
-          entry = @lock.synchronize do
-            (store[database_key(connection)] ||= {})[[kind, table.to_s]] ||= Entry.new(Mutex.new)
+          entry = context.lock.synchronize do
+            (context.store[database_key(connection)] ||= {})[[kind, table.to_s]] ||= Entry.new(Mutex.new)
           end
           entry.lock.synchronize do
             entry.value = connection.public_send(kind, table) unless entry.done
@@ -94,11 +118,11 @@ module Woods
         private
 
         def emptied_this_run?(connection)
-          cleared = @cleared
-          return false unless @store && cleared && connection.respond_to?(:schema_cache)
+          context = current
+          return false unless context&.cleared && connection.respond_to?(:schema_cache)
 
           pool = RuntimeCaches.pool_of(connection)
-          !pool.nil? && cleared.key?(pool)
+          !pool.nil? && context.cleared.key?(pool)
         end
 
         # The pool, compared by identity: two pools never share an answer,

@@ -57,7 +57,7 @@ module Woods
 
       # ActiveRecord pool inspection and disconnect helpers shared between parent
       # and forked worker processes.
-      module PoolSupport
+      module PoolSupport # rubocop:disable Metrics/ModuleLength -- cohesive ActiveRecord pool inspection and key helpers
         module_function
 
         def safe_for_fork?
@@ -66,9 +66,14 @@ module Woods
           pools = all_pools
           return true if pools.empty?
 
-          pools.all? { |pool| pool_fork_safe?(pool) }
+          pools.all? { |pool| pool_fork_safe?(pool) } && unique_pool_keys?(pools)
         rescue StandardError
           false
+        end
+
+        def unique_pool_keys?(pools)
+          keys = pools.map { |pool| key_for(pool) }
+          keys.none?(&:nil?) && keys.uniq.size == pools.size
         end
 
         def pool_fork_safe?(pool)
@@ -174,10 +179,21 @@ module Woods
           hash = cfg.respond_to?(:configuration_hash) ? cfg.configuration_hash : nil
           hash = {} unless hash.is_a?(Hash)
           [
+            pool_owner(pool),
             cfg.name.to_s, cfg.env_name.to_s, cfg.database.to_s,
             pool_attr(pool, :role), pool_attr(pool, :shard), pool_attr(cfg, :adapter),
             hash[:host].to_s, hash[:port].to_s, hash[:schema_search_path].to_s
           ]
+        end
+
+        def pool_owner(pool)
+          if pool.respond_to?(:pool_config) && pool.pool_config.respond_to?(:connection_specification_name)
+            return pool.pool_config.connection_specification_name.to_s
+          end
+          return pool.connection_class.name.to_s if pool.respond_to?(:connection_class) && pool.connection_class
+          return pool.spec_name.to_s if pool.respond_to?(:spec_name)
+
+          ''
         end
 
         def pool_attr(obj, attr)
@@ -414,7 +430,7 @@ module Woods
         # @param item_count [Integer]
         # @return [Boolean]
         def fork_safe_for_cpu?(item_count)
-          base_fork_eligible? && worker_count(item_count) >= 2
+          base_fork_eligible? && PoolSupport.safe_for_fork? && worker_count(item_count) >= 2
         end
 
         # Whether parallel forked unit JSON writing is safe and worthwhile.
@@ -423,7 +439,7 @@ module Woods
         # @return [Boolean]
         def write_eligible?(total_units)
           return false if total_units < WRITE_MIN_UNITS
-          return false unless base_fork_eligible?
+          return false unless base_fork_eligible? && PoolSupport.safe_for_fork?
           return false if PoolSupport.mocked_object?(Woods::AtomicFile)
 
           worker_count(total_units) >= 2
@@ -490,14 +506,24 @@ module Woods
           index_buckets = bucket_items(index_jobs, workers)
 
           PoolSupport.disconnect!
-          workers.times.filter_map do |w|
+          spawn_write_children(workers, unit_buckets, index_buckets, durable: durable, pretty: pretty)
+        end
+
+        def spawn_write_children(workers, unit_buckets, index_buckets, durable:, pretty:)
+          children = []
+          workers.times do |w|
             units = unit_buckets[w]
             indexes = index_buckets[w]
             next if units.empty? && indexes.empty?
 
-            fork_write_worker(units, indexes, durable: durable, pretty: pretty)
+            children << fork_write_worker(units, indexes, durable: durable, pretty: pretty)
           end
+          children
+        rescue Exception # rubocop:disable Lint/RescueException -- clean up already-started workers on any launch failure
+          cleanup_started_children(children)
+          raise
         end
+        private :spawn_write_children
 
         def finish_write_results_parallel(children, raise_on_error: true)
           return if children.nil? || children.empty?
@@ -513,14 +539,18 @@ module Woods
           unit_buckets = bucket_items(flat_units, workers)
           index_buckets = bucket_items(index_jobs, workers)
           errors = Array.new(workers)
-          threads = workers.times.map do |w|
-            Thread.new do
-              write_unit_and_index_bucket(unit_buckets[w], index_buckets[w], durable: durable, pretty: pretty)
-            rescue StandardError => e
-              errors[w] = "#{e.class}: #{e.message}"
+          threads = []
+          begin
+            workers.times do |w|
+              threads << Thread.new do
+                write_unit_and_index_bucket(unit_buckets[w], index_buckets[w], durable: durable, pretty: pretty)
+              rescue StandardError => e
+                errors[w] = "#{e.class}: #{e.message}"
+              end
             end
+          ensure
+            threads.each(&:join)
           end
-          threads.each(&:join)
           first = errors.compact.first
           raise Woods::ExtractionError, "Parallel write failed: #{first}" if first
         end
@@ -698,25 +728,62 @@ module Woods
         end
 
         def spawn_and_collect(plans, concern_classification:, root:, enrich:)
-          children = plans.map do |plan|
-            reader, writer = IO.pipe
+          children = spawn_extraction_children(plans, concern_classification: concern_classification,
+                                                      root: root, enrich: enrich)
+          begin
+            # Read every pipe concurrently so a child writing a large payload
+            # cannot block on a full OS pipe buffer while the parent waits on another.
+            threads = children.map { |_pid, reader| Thread.new { read_pipe(reader) } }
+            threads.map(&:value)
+          ensure
+            children.each do |pid, reader|
+              reader.close unless reader.closed?
+              reap_pid(pid)
+            end
+          end
+        end
+
+        def spawn_extraction_children(plans, concern_classification:, root:, enrich:)
+          children = []
+          plans.each do |plan| # rubocop:disable Style/MapIntoArray -- accumulate so rescue cleans up started children
+            children << fork_extraction_worker(plan, concern_classification: concern_classification,
+                                                     root: root, enrich: enrich)
+          end
+          children
+        rescue Exception # rubocop:disable Lint/RescueException -- clean up already-started children on launch failure
+          cleanup_started_children(children)
+          raise
+        end
+
+        def fork_extraction_worker(plan, concern_classification:, root:, enrich:)
+          reader, writer = IO.pipe
+          begin
             pid = Process.fork do
               reader.close
               ChildRunner.execute(plan, writer, concern_classification: concern_classification,
                                                 root: root, enrich: enrich)
             end
-            writer.close
-            [pid, reader]
+          rescue Exception # rubocop:disable Lint/RescueException -- close pipe endpoints if fork fails
+            reader.close unless reader.closed?
+            writer.close unless writer.closed?
+            raise
           end
+          writer.close
+          [pid, reader]
+        end
 
-          # Read every pipe concurrently so a child writing a large payload
-          # cannot block on a full OS pipe buffer while the parent waits on another.
-          threads = children.map do |_pid, reader|
-            Thread.new { read_pipe(reader) }
+        def cleanup_started_children(children)
+          children.each do |pid, reader|
+            reader.close unless reader.closed?
+            terminate_pid(pid)
           end
-          payloads = threads.map(&:value)
-          children.each { |(pid, _reader)| reap_pid(pid) }
-          payloads
+          children.map(&:first).each { |pid| reap_pid(pid) }
+        end
+
+        def terminate_pid(pid)
+          Process.kill('TERM', pid)
+        rescue Errno::ESRCH, Errno::EPERM
+          nil
         end
 
         def reap_pid(pid)
@@ -874,12 +941,18 @@ module Woods
 
         def fork_write_worker(units, indexes, durable:, pretty:)
           reader, writer = IO.pipe
-          pid = Process.fork do
-            reader.close
-            run_write_worker(units, indexes, writer, durable: durable, pretty: pretty)
-          ensure
+          begin
+            pid = Process.fork do
+              reader.close
+              run_write_worker(units, indexes, writer, durable: durable, pretty: pretty)
+            ensure
+              writer.close unless writer.closed?
+              exit!(0)
+            end
+          rescue Exception # rubocop:disable Lint/RescueException -- close pipe endpoints if fork fails
+            reader.close unless reader.closed?
             writer.close unless writer.closed?
-            exit!(0)
+            raise
           end
           writer.close
           [pid, reader]

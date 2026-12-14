@@ -83,7 +83,8 @@ module Woods
 
       def source_reference_projector
         sources = @verified_source_buffer || {}
-        Projector.new(source_reader: ->(path) { sources[path] ||= @source_inputs.read_source(path).fetch('source') })
+        reader = ->(path) { sources.fetch(path) { @source_inputs.read_source(path).fetch('source') } }
+        Projector.new(source_reader: reader)
       end
 
       def internal_reference_edges(edges)
@@ -274,10 +275,19 @@ module Woods
 
       def untouched_reference_inputs_valid?(changed_records, baseline_owners)
         changed_paths = relative_changed_record_paths(changed_records)
+        return false if shared_file_owner_missing?(changed_records, changed_paths, baseline_owners)
         return false unless untouched_file_identities_match?(changed_paths)
         return true if trusted_source_reference_baseline?
 
         untouched_owners_consumed?(changed_records, baseline_owners)
+      end
+
+      def shared_file_owner_missing?(changed_records, changed_paths, baseline_owners)
+        baseline_owners.any? do |key, owner|
+          next false if changed_records.key?(key)
+
+          (owner['file_paths'] || [owner['file_path']]).any? { |path| changed_paths.include?(path) }
+        end
       end
 
       def relative_changed_record_paths(changed_records)
@@ -570,7 +580,7 @@ module Woods
 
       def write_source_reference_cache(result)
         Cache.write_with_durability(payload_dir.join(Cache::FILE_NAME), result.cache,
-                                    durable: payload_writes_durable?, validate: false, cache_frozen: true)
+                                    durable: payload_writes_durable?)
         @source_reference_paths = result.paths.to_set
       end
 

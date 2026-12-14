@@ -210,6 +210,7 @@ module Woods
       def parallel_read_and_analyze(paths, reader_config)
         workers = [Woods::Extraction::ForkPool.worker_count(paths.size), 6].min
         return nil if workers < 2
+        return nil unless estimated_bytes_within_budget?(paths)
 
         items = paths.map { |path| [path, @session.source_identity(path)] }
         buckets = distribute_sources(items, workers)
@@ -219,13 +220,31 @@ module Woods
         merge_reader_worker_results(results)
       end
 
-      def spawn_reader_workers(buckets, reader_config, buffer_limit:)
-        buckets.map do |bucket|
-          reader, writer = IO.pipe
-          pid = fork_reader_worker(bucket, reader_config, buffer_limit, reader, writer)
-          writer.close
-          [pid, reader]
+      def estimated_bytes_within_budget?(paths)
+        total = @bytes
+        paths.each do |path|
+          total += File.size(File.join(@root, path))
+          return false if total > MAX_SOURCE_BYTES
         end
+        true
+      rescue SystemCallError
+        false
+      end
+
+      def spawn_reader_workers(buckets, reader_config, buffer_limit:)
+        children = []
+        buckets.each do |bucket|
+          reader, writer = IO.pipe
+          pid = safe_fork_worker(reader, writer) do
+            fork_reader_worker(bucket, reader_config, buffer_limit, reader, writer)
+          end
+          writer.close
+          children << [pid, reader]
+        end
+        children
+      rescue Exception # rubocop:disable Lint/RescueException -- clean up started workers on fork failure
+        cleanup_source_workers(children)
+        raise
       end
 
       def fork_reader_worker(bucket, reader_config, buffer_limit, reader, writer)
@@ -328,12 +347,39 @@ module Woods
       end
 
       def spawn_source_workers(buckets)
-        buckets.map do |bucket|
+        children = []
+        buckets.each do |bucket|
           reader, writer = IO.pipe
-          pid = fork_source_worker(bucket, reader, writer)
+          pid = safe_fork_worker(reader, writer) { fork_source_worker(bucket, reader, writer) }
           writer.close
-          [pid, reader]
+          children << [pid, reader]
         end
+        children
+      rescue Exception # rubocop:disable Lint/RescueException -- clean up started workers on fork failure
+        cleanup_source_workers(children)
+        raise
+      end
+
+      def safe_fork_worker(reader, writer)
+        yield
+      rescue Exception # rubocop:disable Lint/RescueException -- close pipe endpoints if fork raises
+        reader.close unless reader.closed?
+        writer.close unless writer.closed?
+        raise
+      end
+
+      def cleanup_source_workers(children)
+        children.each do |pid, reader|
+          reader.close unless reader.closed?
+          terminate_worker(pid)
+        end
+        children.map(&:first).each { |pid| reap_worker(pid) }
+      end
+
+      def terminate_worker(pid)
+        Process.kill('TERM', pid)
+      rescue Errno::ESRCH, Errno::EPERM
+        nil
       end
 
       def fork_source_worker(bucket, reader, writer)
@@ -356,9 +402,12 @@ module Woods
 
       def collect_source_workers(children)
         threads = children.map { |(_pid, reader)| Thread.new { read_worker_stream(reader) } }
-        results = threads.map(&:value)
-        children.each { |(pid, _reader)| reap_worker(pid) }
-        results
+        threads.map(&:value)
+      ensure
+        children.each do |(pid, reader)|
+          reader.close unless reader.closed?
+          reap_worker(pid)
+        end
       end
 
       def read_worker_stream(reader)
@@ -366,6 +415,8 @@ module Woods
         raw = reader.read
         reader.close unless reader.closed?
         raw && !raw.empty? ? Marshal.load(raw) : nil # rubocop:disable Security/MarshalLoad -- private pipe from forked child
+      rescue ArgumentError, TypeError, IOError
+        nil
       end
 
       def reap_worker(pid)

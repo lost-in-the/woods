@@ -71,10 +71,14 @@ module Woods
         # @param path [String, Pathname] cache in one generation payload
         # @return [Hash, nil] validated evidence, or nil only when absent
         # @raise [Invalid] unreadable, unsupported or invalid cache
-        def read(path)
-          return unless regular_file?(path)
+        def read(path, bytes: nil)
+          raw = bytes
+          if raw.nil?
+            return unless regular_file?(path)
 
-          data = JSON.parse(read_bytes(path), object_class: UniqueObject, allow_duplicate_key: false)
+            raw = read_bytes(path)
+          end
+          data = JSON.parse(raw, object_class: UniqueObject, allow_duplicate_key: false)
           data = data.data if data.is_a?(UniqueObject)
           validate!(data)
           data
@@ -92,15 +96,14 @@ module Woods
         def read_frozen(path)
           return unless regular_file?(path)
 
-          st = open_for_read(path) do |file|
+          open_for_read(path) do |file|
             opened = verify_open_stat!(file)
             cached = inode_cache.fetch(opened)
             return cached if cached
 
-            opened
+            data = read(path, bytes: read_open_bytes(file))
+            inode_cache.store(opened, data, freeze: true)
           end
-          data = read(path)
-          data && inode_cache.store(st, data, freeze: true)
         rescue JSON::ParserError, EncodingError, SystemCallError, IOError => e
           raise Invalid, "Cannot read source reference cache: #{e.class}", cause: IndexFile.failure_cause(e)
         end
@@ -139,25 +142,16 @@ module Woods
         # @param cache_frozen [Boolean] deep-freeze and cache written inode for read_frozen
         # @return [void]
         # @raise [Invalid] unsupported or invalid cache; previous bytes survive
-        def write_with_durability(path, data, durable:, validate: true, cache_frozen: false)
+        def write_with_durability(path, data, durable:, validate: true)
           validate!(data) if validate
           bytes = JSON.generate(data)
           raise Invalid, 'Source reference cache exceeds size limit' if bytes.bytesize > MAX_BYTES
 
           regular_file?(path)
           AtomicFile.write(path, bytes, durable: durable)
-          cache_written_inode(path, data) if cache_frozen
         rescue JSON::GeneratorError, EncodingError => e
           raise Invalid, "Cannot encode source reference cache: #{e.class}"
         end
-
-        def cache_written_inode(path, data)
-          stat = File.lstat(path)
-          inode_cache.store(stat, data, freeze: true) if stat.file?
-        rescue SystemCallError
-          nil
-        end
-        private :cache_written_inode
 
         private
 
@@ -173,12 +167,16 @@ module Woods
         def read_bytes(path)
           open_for_read(path) do |file|
             verify_open_stat!(file)
-            bytes = (file.read(MAX_BYTES + 1) || '').force_encoding(Encoding::UTF_8)
-            raise Invalid, 'Source reference cache exceeds size limit' if bytes.bytesize > MAX_BYTES
-            raise Invalid, 'Source reference cache is not UTF-8' unless bytes.valid_encoding?
-
-            bytes
+            read_open_bytes(file)
           end
+        end
+
+        def read_open_bytes(file)
+          bytes = (file.read(MAX_BYTES + 1) || '').force_encoding(Encoding::UTF_8)
+          raise Invalid, 'Source reference cache exceeds size limit' if bytes.bytesize > MAX_BYTES
+          raise Invalid, 'Source reference cache is not UTF-8' unless bytes.valid_encoding?
+
+          bytes
         end
 
         def validate!(data)

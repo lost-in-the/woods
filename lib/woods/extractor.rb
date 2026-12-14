@@ -376,6 +376,14 @@ module Woods
                  method: :extract_from_runtime_type, reconcile_removals: false }
     }.freeze
 
+    # Runtime-introspected unit types whose extracted metadata can reflect
+    # class-body calls into another file's method bodies (e.g. `validates` or
+    # `before_action` options). Early cutoff always re-evaluates these
+    # dependents instead of skipping them.
+    RUNTIME_CUTOFF_RETAINED_TYPES = CLASS_BASED_DISCOVERY.values
+                                                         .flat_map { |spec| spec[:types] || [spec[:type]] }
+                                                         .to_set.freeze
+
     # Extractors requiring a complete source set: they scan the whole app (or
     # introspect the whole runtime) in one pass, so an incremental run
     # replaces their output wholesale rather than per unit. Before #164
@@ -810,9 +818,14 @@ module Woods
 
         remaining_ids = evaluate_early_cutoff(change_set, cutoff_snapshots, affected_ids, acc)
 
+        extra_touched = Set.new
         (remaining_ids - acc.to_a).each do |unit_id|
-          acc.add(unit_id) if re_extract_unit(unit_id, affected_types: affected_types)
+          next unless re_extract_unit(unit_id, affected_types: affected_types)
+
+          acc.add(unit_id)
+          extra_touched.add(unit_id)
         end
+        @all_paths_cut_off = false unless extra_touched.empty?
 
         acc
       end
@@ -1146,6 +1159,7 @@ module Woods
       graph_path = payload_dir.join('dependency_graph.json')
       ensure_incremental_baseline!(graph_path)
       @previous_graph_sha = nil
+      @baseline_graph_stamp = nil
       profile_phase('previous graph load') do
         load_or_reuse_previous_graph(graph_path)
       end
@@ -1246,7 +1260,10 @@ module Woods
         namespace_files_changed?(previous_namespace_files)
 
       if touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed && !namespace_files_changed
-        record_cached_graph_stamp if !backfilled && @incremental_written&.empty? && @dependents_dirty&.empty?
+        if !backfilled && @incremental_written&.empty? && @dependents_dirty&.empty? &&
+           @baseline_graph_stamp && @baseline_graph_stamp == published_graph_stamp
+          record_cached_graph_stamp(stamp: @baseline_graph_stamp)
+        end
         Rails.logger.info '[Woods] Incremental run changed nothing — leaving manifest timestamp untouched'
         return
       end
@@ -2300,25 +2317,28 @@ module Woods
       pairs.each { |pair| queue << pair }
       queue.close
       workers = concurrent_extraction_workers(queue.size)
+      schema_context = Extraction::SchemaReads.current
       drain = lambda do
-        while (pair = queue.pop)
-          type, extractor_class = pair
-          begin
-            Rails.logger.info "[Woods] [Thread] Extracting #{type}..."
-            start_time = Time.current
+        Extraction::SchemaReads.with_context(schema_context) do
+          while (pair = queue.pop)
+            type, extractor_class = pair
+            begin
+              Rails.logger.info "[Woods] [Thread] Extracting #{type}..."
+              start_time = Time.current
 
-            extractor = share_source_collector(extractor_class.new)
-            results_mutex.synchronize { @extractors[type] = extractor }
+              extractor = share_source_collector(extractor_class.new)
+              results_mutex.synchronize { @extractors[type] = extractor }
 
-            units = with_worker_connection { timing_collector.time(type) { extractor.extract_all } }
+              units = with_worker_connection { timing_collector.time(type) { extractor.extract_all } }
 
-            elapsed = Time.current - start_time
-            Rails.logger.info "[Woods] [Thread] Extracted #{units.size} #{type} in #{elapsed.round(2)}s"
+              elapsed = Time.current - start_time
+              Rails.logger.info "[Woods] [Thread] Extracted #{units.size} #{type} in #{elapsed.round(2)}s"
 
-            results_mutex.synchronize { @results[type] = units }
-          rescue StandardError => e
-            Rails.logger.error "[Woods] [Thread] #{type} failed: #{IndexFile.failure_detail(e)}"
-            results_mutex.synchronize { failures << [type, e] }
+              results_mutex.synchronize { @results[type] = units }
+            rescue StandardError => e
+              Rails.logger.error "[Woods] [Thread] #{type} failed: #{IndexFile.failure_detail(e)}"
+              results_mutex.synchronize { failures << [type, e] }
+            end
           end
         end
       end
@@ -3231,7 +3251,16 @@ module Woods
       name = graph_path.basename.to_s
       return unless IndexFile.regular_file?(root, name)
 
-      if stamp && @dependency_graph && stamp == published_graph_stamp
+      seeded_stat = begin
+        IndexFile.open(root, name, &:stat)
+      rescue IndexFile::Refused, SystemCallError
+        nil
+      end
+      current_stamp = published_graph_stamp
+      if seeded_stat && current_stamp && current_stamp[4] == seeded_stat.dev && current_stamp[5] == seeded_stat.ino
+        @baseline_graph_stamp = current_stamp
+      end
+      if stamp && @dependency_graph && @baseline_graph_stamp && stamp == @baseline_graph_stamp
         @dependency_graph.absolutize_paths!
         @previous_graph_sha = prev_sha
         Rails.logger.info '[Woods] Reusing in-memory dependency graph from previous generation'
@@ -3239,6 +3268,7 @@ module Woods
       end
 
       @cached_graph_analysis = nil
+      @graph_analysis = nil
       graph_text = IndexFile.read_if_present(root, name)
       return unless graph_text
 
@@ -3247,10 +3277,10 @@ module Woods
       @dependency_graph = DependencyGraph.from_h(graph)
     end
 
-    def record_cached_graph_stamp(marker = nil)
-      @cached_graph_stamp = published_graph_stamp(marker)
+    def record_cached_graph_stamp(marker = nil, stamp: nil)
+      @cached_graph_stamp = stamp || published_graph_stamp(marker)
       @cached_graph_sha = @graph_sha || @previous_graph_sha
-      @cached_graph_analysis = @graph_analysis if @graph_analysis
+      @cached_graph_analysis = @graph_analysis
     end
 
     def published_graph_stamp(marker = nil)
@@ -3363,6 +3393,7 @@ module Woods
       return affected_ids if cut_off_paths.empty?
 
       non_cutoff = change_set.absolute_paths.reject { |p| cut_off_paths.include?(p) }
+      runtime_dependents = runtime_introspected_dependents(affected_ids)
       if non_cutoff.empty?
         @all_paths_cut_off = true
         @cutoff_before_graph = {
@@ -3370,7 +3401,8 @@ module Woods
           nodes: snapshots.each_value.with_object({}) { |s, out| out.merge!(s[:graph_nodes]) },
           ids: snapshots.each_value.flat_map { |s| s[:before_owners].map(&:first) }.to_set
         }
-        return change_set.absolute_paths.flat_map { |p| @dependency_graph.identifiers_for_path(p) }.uniq
+        direct = change_set.absolute_paths.flat_map { |p| @dependency_graph.identifiers_for_path(p) }
+        return (direct | runtime_dependents).uniq
       end
 
       non_cutoff_change_set = ChangeSet.new(paths: non_cutoff, root: Rails.root)
@@ -3378,7 +3410,13 @@ module Woods
       remaining = @dependency_graph.affected_by(non_cutoff, **blast_radius_bounds)
       remaining |= render_retarget_ids(non_cutoff_change_set, scope: non_cutoff_scope)
       remaining |= reference_retarget_ids(non_cutoff_scope)
-      remaining
+      remaining | runtime_dependents
+    end
+
+    def runtime_introspected_dependents(affected_ids)
+      affected_ids.select do |unit_id|
+        @dependency_graph.node_types(unit_id).any? { |type| RUNTIME_CUTOFF_RETAINED_TYPES.include?(type) }
+      end
     end
 
     # The one constructor for the analyzer both extraction paths use.
@@ -3754,8 +3792,9 @@ module Woods
       profile_phase('reference projection') { project_source_references_full }
       Rails.logger.info '[Woods] Writing output...'
       async_write_handle = start_async_write_results
-      commit_state = start_async_commit_table
+      commit_state = nil
       begin
+        commit_state = start_async_commit_table
         Rails.logger.info '[Woods] Analyzing dependency graph...'
         @graph_analysis = profile_phase('graph analysis') { build_graph_analyzer.analyze }
         profile_phase('write results') do

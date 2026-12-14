@@ -72,7 +72,7 @@ module Woods
       consumer = @extractors[:poros]
       return unless consumer.is_a?(Extraction::ForkPool::WorkerConsumer) && SourceInputs::ConsumerErrors.failed?(poros)
 
-      SourceInputs::ConsumerErrors.mark_failed(consumer)
+      SourceInputs::ConsumerErrors.record(consumer)
     end
 
     # Incremental extraction: bring every candidate's fallback units in line

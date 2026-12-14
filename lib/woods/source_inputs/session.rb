@@ -48,10 +48,10 @@ module Woods
           end
         end
 
-        def record_process_stamps(root, key_id, stamps, files)
+        def record_process_stamps(root, key_id, stamps, files, now: Time.now.to_r)
           return if stamps.nil? || files.nil? || stamps.empty?
 
-          paired = pair_stamps_with_identities(stamps, files)
+          paired = pair_stamps_with_identities(stamps, files, now: now)
           store_process_stamps([root, key_id], paired)
         end
 
@@ -521,17 +521,20 @@ module Woods
       end
 
       def scan(known: {}, **limits)
+        started = Time.now.to_r
         scanner = Scanner.new(root: @root, output_dir: @output, key: @key, scopes: @rules, known: known, **limits)
         result = scanner.call
-        record_initial_capture_metadata(scanner) unless @capture_stamps
-        self.class.record_process_stamps(@root, @key.identifier, scanner.stamps, result['files']) if result['complete']
+        record_initial_capture_metadata(scanner, started) unless @capture_stamps
+        if result['complete']
+          self.class.record_process_stamps(@root, @key.identifier, scanner.stamps, result['files'], now: started)
+        end
         result
       end
 
-      def record_initial_capture_metadata(scanner)
+      def record_initial_capture_metadata(scanner, started)
         @capture_stamps = scanner.stamps
         @capture_directory_links_empty = scanner.respond_to?(:directory_links?) && !scanner.directory_links?
-        @capture_time_r = Time.now.to_r
+        @capture_time_r = started
       end
 
       def current_regular_stamp(absolute)
