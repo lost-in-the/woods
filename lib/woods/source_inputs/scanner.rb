@@ -79,6 +79,7 @@ module Woods
         @visited = 0
         @reused = 0
         @directory_links = {}
+        @visited_directories = {}
         @priority_visited = {}
         @priority_checked = {}
         @pending_hashes = []
@@ -184,7 +185,7 @@ module Woods
         if directory_entry?(path, stat)
           @visited += 1 if stat.symlink?
           check_budget!
-          descend(path, relative, pending, ancestors, symlink: stat.symlink?)
+          descend(path, relative, pending, ancestors, stat: stat)
           return
         end
 
@@ -203,7 +204,8 @@ module Woods
       # establish whether their children are inputs (package.yml can occur
       # outside app/lib). External entries may be enumerated, but visit refuses
       # any consumed file outside the root before opening its contents.
-      def descend(path, relative, pending, ancestors, symlink:)
+      def descend(path, relative, pending, ancestors, stat:)
+        symlink = stat.symlink?
         real = if symlink
                  SourcePathEncoding.utf8!(File.realpath(path))
                else
@@ -216,7 +218,11 @@ module Woods
           return
         end
 
-        @directory_links[path] = real if symlink
+        if symlink
+          @directory_links[path] = real
+        else
+          @visited_directories[path] = [stat.dev, stat.ino]
+        end
         branch = ancestors + [real]
         pending.concat(children(path).map { |child| [child, branch] })
       end
@@ -225,6 +231,19 @@ module Woods
         @directory_links.each do |path, target|
           check_budget!
           next if File.symlink?(path) && File.directory?(path) && resolved_path(path) == target
+
+          error('source_changed_during_read', path.delete_prefix("#{@root}/"))
+        rescue SystemCallError, IOError
+          error('source_changed_during_read', path.delete_prefix("#{@root}/"))
+        end
+        verify_visited_directories
+      end
+
+      def verify_visited_directories
+        @visited_directories.each do |path, expected_id|
+          check_budget!
+          st = File.lstat(path)
+          next if !st.symlink? && st.directory? && [st.dev, st.ino] == expected_id
 
           error('source_changed_during_read', path.delete_prefix("#{@root}/"))
         rescue SystemCallError, IOError
@@ -379,10 +398,11 @@ module Woods
         buckets = Array.new(workers) { [] }
         batch.each_index { |idx| buckets[idx % workers] << idx }
         key_bytes = @key.bytes
+        budget = { remaining: @limits[:max_bytes] - @bytes, lock: Mutex.new }
         threads = buckets.map do |indices|
           Thread.new do
             hmac = OpenSSL::HMAC.new(key_bytes, OpenSSL::Digest.new('SHA256'))
-            indices.each { |idx| results[idx] = hash_entry_isolated(batch[idx], hmac) }
+            indices.each { |idx| results[idx] = hash_entry_isolated(batch[idx], hmac, budget) }
           end
         end
         threads.each(&:join)
@@ -393,7 +413,7 @@ module Woods
         !immediate && @threaded_hashing && !stat.symlink? && @directory_links.empty?
       end
 
-      def hash_entry_isolated(item, hmac)
+      def hash_entry_isolated(item, hmac, budget)
         _path, relative, resolved, expected, _consumers = item
         open_source_file(resolved) do |file|
           opened_stat = file.stat
@@ -401,30 +421,38 @@ module Woods
           return [:error, 'source_changed_during_read', relative] unless before == expected
           return [:error, 'nonregular_source', relative] unless opened_stat.file?
 
-          hash_opened_isolated(file, resolved, before, relative, hmac)
+          hash_opened_isolated(file, resolved, before, relative, hmac, budget)
         end
       rescue SystemCallError, IOError
         [:error, 'source_file_unreadable', relative]
       end
 
-      def hash_opened_isolated(file, resolved, before, relative, hmac)
-        identity, bytes = hash_stream_isolated(file, hmac)
+      def hash_opened_isolated(file, resolved, before, relative, hmac, budget) # rubocop:disable Metrics/ParameterLists -- isolated worker read state
+        identity, bytes = hash_stream_isolated(file, hmac, budget)
         return [:budget, identity] if identity.is_a?(Symbol)
         return [:ok, identity, bytes] if before == stamp(file.stat) && before == stamp(File.stat(resolved))
 
         [:error, 'source_changed_during_read', relative]
       end
 
-      def hash_stream_isolated(file, hmac)
+      def hash_stream_isolated(file, hmac, budget)
         digest = hmac.reset
         bytes = 0
         while (chunk = file.read(16_384))
           bytes += chunk.bytesize
+          return [:scan_byte_budget, bytes] unless reserve_byte_budget?(budget, chunk.bytesize)
           return [:scan_time_budget, bytes] if time_budget_exceeded?
 
           digest.update(chunk)
         end
         [digest.hexdigest, bytes]
+      end
+
+      def reserve_byte_budget?(budget, chunk_size)
+        budget[:lock].synchronize do
+          budget[:remaining] -= chunk_size
+          budget[:remaining] >= 0
+        end
       end
 
       def time_budget_exceeded?

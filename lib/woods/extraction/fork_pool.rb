@@ -91,8 +91,24 @@ module Woods
         end
 
         def in_memory_pool?(pool)
-          db = pool.db_config.database.to_s if pool.respond_to?(:db_config) && pool.db_config
-          db == ':memory:' || db&.include?('mode=memory')
+          db = pool_database_name(pool)
+          return true if db.nil? || db.empty?
+
+          db == ':memory:' || db.include?('mode=memory')
+        end
+
+        def pool_database_name(pool)
+          return pool.db_config.database.to_s if pool.respond_to?(:db_config) && pool.db_config
+          return legacy_pool_config(pool)&.[](:database)&.to_s if pool.respond_to?(:spec)
+
+          nil
+        end
+
+        def legacy_pool_config(pool)
+          cfg = pool.spec&.config
+          return nil unless cfg.is_a?(Hash)
+
+          cfg.transform_keys(&:to_sym)
         end
 
         def mocked_connections?(pool)
@@ -168,11 +184,23 @@ module Woods
           return nil unless pool
 
           cfg = pool.respond_to?(:db_config) ? pool.db_config : nil
-          return pool.object_id.to_s unless cfg
+          return db_config_key(pool, cfg) if cfg
 
-          db_config_key(pool, cfg)
+          legacy = pool.respond_to?(:spec) ? legacy_pool_config(pool) : nil
+          return legacy_config_key(pool, legacy) if legacy
+
+          pool.object_id.to_s
         rescue StandardError
           nil
+        end
+
+        def legacy_config_key(pool, cfg)
+          [
+            pool_owner(pool),
+            pool.spec.respond_to?(:name) ? pool.spec.name.to_s : '',
+            cfg[:database].to_s, cfg[:adapter].to_s,
+            cfg[:host].to_s, cfg[:port].to_s, cfg[:schema_search_path].to_s
+          ]
         end
 
         def db_config_key(pool, cfg)
@@ -241,9 +269,12 @@ module Woods
         end
 
         def write_entry_frame(writer, entry, type)
-          Marshal.dump([:entry, entry], writer)
-        rescue TypeError
-          Marshal.dump([:entry, { status: :rerun_in_parent, type: type }], writer)
+          bytes = begin
+            Marshal.dump([:entry, entry])
+          rescue TypeError
+            Marshal.dump([:entry, { status: :rerun_in_parent, type: type }])
+          end
+          writer.write(bytes)
         end
 
         def write_frame(writer, frame)
@@ -528,7 +559,8 @@ module Woods
         def finish_write_results_parallel(children, raise_on_error: true)
           return if children.nil? || children.empty?
 
-          errors = collect_write_worker_errors(children)
+          pending = children.shift(children.size)
+          errors = collect_write_worker_errors(pending)
           raise Woods::ExtractionError, "Parallel write failed: #{errors.first}" if raise_on_error && !errors.empty?
         end
 
@@ -991,14 +1023,23 @@ module Woods
         end
 
         def collect_write_worker_errors(children)
-          children.filter_map do |pid, reader|
-            msg = reader.read
+          children.filter_map { |pid, reader| collect_one_write_worker(pid, reader) }
+        ensure
+          children.each do |pid, reader|
             reader.close unless reader.closed?
             reap_pid(pid)
-            next if msg == 'OK'
-
-            msg.to_s.empty? ? 'worker exited without status' : msg
           end
+        end
+
+        def collect_one_write_worker(pid, reader)
+          msg = reader.read
+          reader.close unless reader.closed?
+          reap_pid(pid)
+          return nil if msg == 'OK'
+
+          msg.to_s.empty? ? 'worker exited without status' : msg
+        rescue IOError => e
+          e.message
         end
       end
     end

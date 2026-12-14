@@ -187,26 +187,31 @@ module Woods
       @standalone_decl_lock = Mutex.new
 
       class << self
-        def cached_module_declarations(path)
+        def file_stamp(path)
           st = File.stat(path)
-          key = [st.dev, st.ino, st.size, st.mtime.to_r, st.ctime.to_r]
-          @standalone_decl_lock.synchronize do
-            return @standalone_decl_cache[key] if @standalone_decl_cache.key?(key)
-          end
-          nil
+          [st.dev, st.ino, st.size, st.mtime.to_r, st.ctime.to_r]
         rescue SystemCallError
           nil
         end
 
-        def store_module_declarations(path, decls)
-          st = File.stat(path)
-          key = [st.dev, st.ino, st.size, st.mtime.to_r, st.ctime.to_r]
+        def cached_module_declarations(path)
+          key = file_stamp(path)
+          return nil unless key
+
+          @standalone_decl_lock.synchronize do
+            return @standalone_decl_cache[key] if @standalone_decl_cache.key?(key)
+          end
+          nil
+        end
+
+        def store_module_declarations(path, decls, expected_stamp:, started:)
+          return unless expected_stamp && expected_stamp == file_stamp(path)
+          return unless expected_stamp[3] < started - 1 && expected_stamp[4] < started - 1
+
           @standalone_decl_lock.synchronize do
             @standalone_decl_cache.clear if @standalone_decl_cache.size > 10_000
-            @standalone_decl_cache[key] = decls.freeze
+            @standalone_decl_cache[expected_stamp] = decls.freeze
           end
-        rescue SystemCallError
-          nil
         end
       end
 
@@ -235,13 +240,15 @@ module Woods
             next
           end
 
+          started = Time.now.to_r
+          before_stamp = self.class.file_stamp(file)
           source = SourceFile.read(file)
           unless source.match?(/\bmodule\s/)
-            self.class.store_module_declarations(file, [])
+            self.class.store_module_declarations(file, [], expected_stamp: before_stamp, started: started)
             next
           end
 
-          units = extract_standalone_module_file(file, source: source)
+          units = extract_standalone_module_file(file, source: source, expected_stamp: before_stamp, started: started)
           result[file] = units unless units.empty?
         end
       end
@@ -355,13 +362,17 @@ module Woods
         true
       end
 
-      def extract_standalone_module_file(file, source: nil)
-        source ||= SourceFile.read(file)
+      def extract_standalone_module_file(file, source: nil, expected_stamp: nil, started: nil)
+        unless source
+          started = Time.now.to_r
+          expected_stamp = self.class.file_stamp(file)
+          source = SourceFile.read(file)
+        end
         analysis = collector.call(source)
         module_decls = analysis.fetch('declarations', []).select do |declaration|
           declaration['kind'] == 'module' && declaration.fetch('singleton_depth', 0).zero?
         end
-        self.class.store_module_declarations(file, module_decls)
+        self.class.store_module_declarations(file, module_decls, expected_stamp: expected_stamp, started: started)
         return [] if module_decls.empty?
 
         units = @module_discovery.call(file, analysis: analysis).map { |record| module_unit(file, source, record) }

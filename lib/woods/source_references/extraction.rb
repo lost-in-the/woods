@@ -215,10 +215,43 @@ module Woods
 
         baseline_owners = index_baseline_owners
         changed_records = load_cutoff_changed_records(cutoff_changed_keys, baseline_owners)
-        return nil unless changed_records && untouched_reference_inputs_valid?(changed_records, baseline_owners)
+        return nil unless changed_records
+
+        extra_keys = cutoff_referencing_owner_keys(changed_records, baseline_owners) - changed_records.keys
+        unless extra_keys.empty?
+          extra_records = load_cutoff_changed_records(extra_keys, baseline_owners)
+          return nil unless extra_records
+
+          changed_records.merge!(extra_records)
+        end
+        return nil unless untouched_reference_inputs_valid?(changed_records, baseline_owners)
 
         result = run_cutoff_reference_pass(changed_records, baseline_owners)
         apply_incremental_reference_result(changed_records, result, affected_types)
+      end
+
+      def cutoff_referencing_owner_keys(changed_records, baseline_owners)
+        leaves = cutoff_changed_constant_leaves(changed_records)
+        return [] if leaves.empty?
+
+        paths = source_reference_paths_naming(leaves)
+        return [] if paths.empty?
+
+        baseline_owners.filter_map do |key, owner|
+          key if (owner['file_paths'] || [owner['file_path']]).any? { |path| paths.include?(path) }
+        end
+      end
+
+      def cutoff_changed_constant_leaves(changed_records)
+        leaves = Set.new
+        changed_records.each do |(_type, identifier), record|
+          identifier.to_s.split('::').each { |seg| leaves.add(seg) unless seg.empty? }
+          source = record.dig(:data, 'source_code')
+          next unless source.is_a?(String)
+
+          source.scan(/\b([A-Z][A-Za-z0-9_]*)\s*=/).each { |(const)| leaves.add(const) }
+        end
+        leaves
       end
 
       def index_baseline_owners

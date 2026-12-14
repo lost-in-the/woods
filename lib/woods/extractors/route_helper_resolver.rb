@@ -23,27 +23,53 @@ module Woods
     #   end
     #
     module RouteHelperResolver
+      Context = Struct.new(:maps, :lock)
+      THREAD_KEY = :woods_route_helper_maps_context
+      private_constant :Context, :THREAD_KEY
+
+      # Active run context for the current thread, or nil outside {.with_shared_map}.
+      #
+      # @return [Context, nil]
+      def self.current
+        Thread.current[THREAD_KEY]
+      end
+
+      # Bind a worker thread to its parent run's route-helper map context.
+      #
+      # @param context [Context, nil]
+      # @yieldreturn the block's value
+      def self.with_context(context)
+        return yield unless context
+
+        previous = Thread.current[THREAD_KEY]
+        Thread.current[THREAD_KEY] = context
+        yield
+      ensure
+        Thread.current[THREAD_KEY] = previous
+      end
+
       # Share one built route-helper map across extractors for the duration of
       # a single extraction run (and across forked workers via copy-on-write).
       # Outside a run every extractor builds its own map as before.
       def self.with_shared_map
-        return yield if @shared_maps
+        return yield if current
 
-        @shared_maps = {}.compare_by_identity
-        @shared_lock = Mutex.new
-        yield
-      ensure
-        @shared_maps = nil
+        Thread.current[THREAD_KEY] = Context.new({}.compare_by_identity, Mutex.new)
+        begin
+          yield
+        ensure
+          Thread.current[THREAD_KEY] = nil
+        end
       end
 
       # @param routes [Object] Rails route set
       # @yieldreturn [Hash] freshly built map when absent from the run cache
       # @return [Hash]
       def self.fetch_shared_map(routes)
-        store = @shared_maps
-        return yield unless store
+        context = current
+        return yield unless context
 
-        @shared_lock.synchronize { store[routes] ||= yield.freeze }
+        context.lock.synchronize { context.maps[routes] ||= yield.freeze }
       end
 
       # Build the route helper lookup map from Rails named routes.

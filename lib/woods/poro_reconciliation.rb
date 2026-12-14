@@ -56,16 +56,8 @@ module Woods
     end
 
     def finalize_fallback_units(units, poros)
-      enrich_fallback_units(units)
       propagate_fallback_failure(poros)
       (@results[:poros] ||= []).concat(units)
-    end
-
-    def enrich_fallback_units(units)
-      return unless @pre_enriched_units&.include?(:poros) && !units.empty?
-
-      root = Rails.root.to_s
-      units.each { |unit| Extraction::ForkPool::ChildRunner.enrich_unit(unit, root: root) }
     end
 
     def propagate_fallback_failure(poros)

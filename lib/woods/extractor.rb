@@ -631,6 +631,13 @@ module Woods
       @symlinked_root = nil
       @symlinked_dirs = nil
       @pre_enriched_units = nil
+      @all_paths_cut_off = false
+      @cutoff_before_graph = nil
+      @cutoff_before_stats = nil
+      @source_ref_rewritten_ids = nil
+      @previous_graph_sha = nil
+      @baseline_graph_stamp = nil
+      @incremental_written = nil
       rewritten = replaced_payload_dirs
       # A full run rewrites every unit file of every family it extracts and
       # sweeps the rest, so seeding those is work the run undoes.
@@ -1240,7 +1247,7 @@ module Woods
       backfilled = false
       profile_phase(defer_graph_write ? 'git coverage backfill' : 'graph write') do
         backfilled = backfill_git_source_counts
-        write_dependency_graph unless defer_graph_write
+        write_dependency_graph(allow_cutoff: true) unless defer_graph_write
       end
       # A skip reason can change while no unit does (a namespace-only file
       # turns into a parse error), so a changed report alone warrants a publish.
@@ -1268,7 +1275,7 @@ module Woods
         return
       end
 
-      profile_phase('graph write') { write_dependency_graph } if defer_graph_write
+      profile_phase('graph write') { write_dependency_graph(allow_cutoff: true) } if defer_graph_write
       profile_phase('graph analysis') { reuse_or_write_incremental_graph_analysis }
       profile_phase('flows') { refresh_incremental_flows(touched) }
       skipped = SkippedFiles.with_flow_failures(tree_skipped, @flow_failures)
@@ -2318,26 +2325,29 @@ module Woods
       queue.close
       workers = concurrent_extraction_workers(queue.size)
       schema_context = Extraction::SchemaReads.current
+      route_context = Extractors::RouteHelperResolver.current
       drain = lambda do
         Extraction::SchemaReads.with_context(schema_context) do
-          while (pair = queue.pop)
-            type, extractor_class = pair
-            begin
-              Rails.logger.info "[Woods] [Thread] Extracting #{type}..."
-              start_time = Time.current
+          Extractors::RouteHelperResolver.with_context(route_context) do
+            while (pair = queue.pop)
+              type, extractor_class = pair
+              begin
+                Rails.logger.info "[Woods] [Thread] Extracting #{type}..."
+                start_time = Time.current
 
-              extractor = share_source_collector(extractor_class.new)
-              results_mutex.synchronize { @extractors[type] = extractor }
+                extractor = share_source_collector(extractor_class.new)
+                results_mutex.synchronize { @extractors[type] = extractor }
 
-              units = with_worker_connection { timing_collector.time(type) { extractor.extract_all } }
+                units = with_worker_connection { timing_collector.time(type) { extractor.extract_all } }
 
-              elapsed = Time.current - start_time
-              Rails.logger.info "[Woods] [Thread] Extracted #{units.size} #{type} in #{elapsed.round(2)}s"
+                elapsed = Time.current - start_time
+                Rails.logger.info "[Woods] [Thread] Extracted #{units.size} #{type} in #{elapsed.round(2)}s"
 
-              results_mutex.synchronize { @results[type] = units }
-            rescue StandardError => e
-              Rails.logger.error "[Woods] [Thread] #{type} failed: #{IndexFile.failure_detail(e)}"
-              results_mutex.synchronize { failures << [type, e] }
+                results_mutex.synchronize { @results[type] = units }
+              rescue StandardError => e
+                Rails.logger.error "[Woods] [Thread] #{type} failed: #{IndexFile.failure_detail(e)}"
+                results_mutex.synchronize { failures << [type, e] }
+              end
             end
           end
         end
@@ -4012,8 +4022,8 @@ module Woods
       end
     end
 
-    def write_dependency_graph
-      if cutoff_graph_unchanged?
+    def write_dependency_graph(allow_cutoff: false)
+      if allow_cutoff && cutoff_graph_unchanged?
         @graph_sha = @previous_graph_sha
         return
       end

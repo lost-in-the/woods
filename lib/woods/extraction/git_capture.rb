@@ -57,20 +57,35 @@ module Woods
             data = entry[:data]
             return nil unless relatives.all? { |path| data.key?(path) }
 
-            relatives.to_h { |path| [path, data[path]] }
+            relatives.to_h { |path| [path, deep_copy_value(data[path], freeze: false)] }
           end
         end
 
         def store_file_facts(cache_key, data)
           return if data.nil? || data.empty? || file_facts_cache_disabled?
 
-          @file_facts_cache_lock.synchronize do
-            @file_facts_cache.clear if @file_facts_cache.size >= 4 && !@file_facts_cache.key?(cache_key)
-            existing = @file_facts_cache[cache_key]
-            merged = existing ? existing[:data].merge(data) : data.dup
-            @file_facts_cache[cache_key] = { at: Process.clock_gettime(Process::CLOCK_MONOTONIC), data: merged }
-          end
+          frozen_copy = data.transform_values { |facts| deep_copy_value(facts, freeze: true) }
+          @file_facts_cache_lock.synchronize { merge_cached_file_facts(cache_key, frozen_copy) }
         end
+
+        def merge_cached_file_facts(cache_key, frozen_copy)
+          @file_facts_cache.clear if @file_facts_cache.size >= 4 && !@file_facts_cache.key?(cache_key)
+          existing = @file_facts_cache[cache_key]
+          merged = (existing ? existing[:data].merge(frozen_copy) : frozen_copy).freeze
+          @file_facts_cache[cache_key] = { at: Process.clock_gettime(Process::CLOCK_MONOTONIC), data: merged }
+        end
+        private :merge_cached_file_facts
+
+        def deep_copy_value(value, freeze:)
+          copy = case value
+                 when Hash then value.transform_values { |v| deep_copy_value(v, freeze: freeze) }
+                 when Array then value.map { |v| deep_copy_value(v, freeze: freeze) }
+                 when String then value.dup
+                 else value
+                 end
+          freeze ? copy.freeze : copy
+        end
+        private :deep_copy_value
       end
 
       # @return [Set<String>] identifiers of retained units whose facts this

@@ -54,26 +54,31 @@ module Woods
       @declared_modules_lock = Mutex.new
 
       class << self
-        def cached_declared_modules(path)
+        def file_stamp(path)
           st = File.stat(path)
-          key = [st.dev, st.ino, st.size, st.mtime.to_r, st.ctime.to_r]
-          @declared_modules_lock.synchronize do
-            return @declared_modules_cache[key] if @declared_modules_cache.key?(key)
-          end
-          nil
+          [st.dev, st.ino, st.size, st.mtime.to_r, st.ctime.to_r]
         rescue SystemCallError
           nil
         end
 
-        def store_declared_modules(path, modules)
-          st = File.stat(path)
-          key = [st.dev, st.ino, st.size, st.mtime.to_r, st.ctime.to_r]
+        def cached_declared_modules(path)
+          key = file_stamp(path)
+          return nil unless key
+
+          @declared_modules_lock.synchronize do
+            return @declared_modules_cache[key] if @declared_modules_cache.key?(key)
+          end
+          nil
+        end
+
+        def store_declared_modules(path, modules, expected_stamp:, started:)
+          return unless expected_stamp && expected_stamp == file_stamp(path)
+          return unless expected_stamp[3] < started - 1 && expected_stamp[4] < started - 1
+
           @declared_modules_lock.synchronize do
             @declared_modules_cache.clear if @declared_modules_cache.size > 10_000
-            @declared_modules_cache[key] = modules.freeze
+            @declared_modules_cache[expected_stamp] = modules.freeze
           end
-        rescue SystemCallError
-          nil
         end
       end
 
@@ -267,15 +272,17 @@ module Woods
         cached = self.class.cached_declared_modules(path)
         return cached if cached
 
+        started = Time.now.to_r
+        before_stamp = self.class.file_stamp(path)
         source = SourceFile.read(path)
         unless source.match?(MODULE_KEYWORD)
-          self.class.store_declared_modules(path, [])
+          self.class.store_declared_modules(path, [], expected_stamp: before_stamp, started: started)
           return []
         end
 
         @stats[:parsed_files] += 1
         names = declared_modules(source)
-        self.class.store_declared_modules(path, names)
+        self.class.store_declared_modules(path, names, expected_stamp: before_stamp, started: started)
         names
       end
 
