@@ -398,6 +398,7 @@ module Woods
         @dependency_graph = nil
         @graph_analysis = nil
         @flow_failures = nil
+        @skipped_files_count = nil
         @raw_graph_data = nil
         @normalized_graph_edges = nil
         @graph_node_types = nil
@@ -522,6 +523,25 @@ module Woods
           text = IndexFile.read_if_present(current_payload_dir, 'skipped_files.json')
           report = text ? Woods::IndexFile.parse_json(text, 'skipped_files.json', expect: Hash) : {}
           Array(report['flow_failures']).grep(Hash)
+        end
+      end
+
+      # Total count of files skipped during extraction from `skipped_files.json`.
+      #
+      # Returns `0` when no files were skipped, the report is absent, or the
+      # report cannot be parsed.
+      #
+      # @return [Integer]
+      def skipped_files_count
+        ensure_fresh!
+        return @skipped_files_count unless @skipped_files_count.nil?
+
+        @skipped_files_count = begin
+          text = IndexFile.read_if_present(current_payload_dir, 'skipped_files.json')
+          report = text ? Woods::IndexFile.parse_json(text, 'skipped_files.json', expect: Hash) : {}
+          report['total'].to_i
+        rescue StandardError
+          0
         end
       end
 

@@ -12,10 +12,11 @@ module Woods
 
         # @param data [Hash] a {LookupMember.answer}
         # @return [String] plain text naming the member, its owner and its lines
-        def render_lookup_member(data, **)
+        def render_lookup_member(data, indexed_ref: nil, **)
           owner = data['member_of'] || {}
-          lines = ["#{data['identifier']} (member of #{owner['type']} #{owner['identifier']})", DIVIDER,
-                   data['statement']]
+          lines = ["#{data['identifier']} (member of #{owner['type']} #{owner['identifier']})", DIVIDER]
+          lines << "Indexed ref: #{indexed_ref}" if indexed_ref
+          lines << data['statement']
           location = member_location_lines(data)
           lines.push('', *location) unless location.empty?
           lines.push('', data['source_code'].chomp) if data['source_code']
@@ -27,7 +28,7 @@ module Woods
           lines.join("\n")
         end
 
-        def render_lookup(data, **)
+        def render_lookup(data, indexed_ref: nil, **)
           return 'Unit not found' unless data.is_a?(Hash) && data['identifier']
 
           lines = []
@@ -35,6 +36,7 @@ module Woods
           lines << DIVIDER
           lines << SourceContributors.label(data) if data['file_path']
           lines << "Namespace: #{data['namespace']}" if data['namespace']
+          lines << "Indexed ref: #{indexed_ref}" if indexed_ref
           lines << ''
 
           if data['metadata'].is_a?(Hash) && !uninformative?(data['metadata'])
@@ -289,6 +291,11 @@ module Woods
           end
 
           lines.join("\n").rstrip
+        end
+
+        def render_trace_flow(data, indexed_ref: nil, **)
+          body = render_default(data)
+          indexed_ref ? "Indexed ref: #{indexed_ref}\n#{body}" : body
         end
 
         # @param data [Object] Any data
