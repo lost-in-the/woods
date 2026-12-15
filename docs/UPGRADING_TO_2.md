@@ -44,7 +44,7 @@ eviction; disabling both can retain them indefinitely. See
 | Wrapper-nested class identifiers resolved to the file's own constant | Files nested in class namespaces (e.g. `app/services/domain/container/parser.rb` defining `module Domain; class Container; class Parser`) gain identifiers like `Domain::Container::Parser` instead of sharing the wrapper's; layouts that still derive one type+identifier from two different files abort extraction naming both files | Clean extract; rebuild embeddings and exports |
 | Typed graph identity variants | Custom graph consumers may assume one node per identifier | Re-index; update custom consumers to handle type variants |
 | Atomic generations via `generation.json` | Custom scripts that read root `manifest.json` may fail | Follow the payload pointer or use Woods readers/tasks |
-| `mcp >= 1.2, < 1.14` and protocol negotiation | Old lockfiles or manually pinned protocol versions can fail | Bundle update Woods/MCP; normally leave protocol version unset |
+| `mcp >= 1.2, < 2.0` and protocol negotiation | Old lockfiles or manually pinned protocol versions can fail | Bundle update Woods/MCP; normally leave protocol version unset |
 | Index MCP surface aligned to executable wiring | Agents may ask for tools that only exist as conditional schemas | Update agent instructions to the 16-tool default |
 | Durable-store reconciliation and a 30% purge guard | The first v2 embed may refuse a legitimate rename-heavy deletion | Back up, inspect the deletion, then use the one-run override only if correct |
 | Explicit `config.embedding_model` selects the embedding model | An old assignment that embedding ignored can now change the produced vectors; `embedding_options[:model]` takes precedence | Verify the effective model and rebuild embeddings when it changes, even if the dimension stays the same |
@@ -190,7 +190,12 @@ bundle update woods
 bundle exec ruby -rwoods/version -e 'puts Woods::VERSION'
 ```
 
-Confirm the result is 2.0.0 and the lockfile resolves `mcp` at `>= 1.2, < 1.14`.
+Confirm the result is 2.0.0 and the lockfile resolves `mcp` at `>= 1.2, < 2.0`.
+
+The development revision containing the Tasks compatibility fix instead requires
+`mcp >= 1.2, < 1.14`: SDK 1.14 native task dispatch bypasses Woods's durable Tasks handlers.
+That later cap does not change the dependency range of published Woods 2.0.0.
+For another Woods version or Git revision, check its own gemspec and resolved lockfile.
 
 ### 2. Review configuration
 
