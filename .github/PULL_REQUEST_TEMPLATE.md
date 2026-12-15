@@ -29,7 +29,11 @@ or lanes not run locally (such as the full suite, booted Rails rows, or live bac
 ## Checklist
 
 - [ ] Focused on one problem, with no unrelated cleanup or formatting changes
-- [ ] Prior maintainer scope agreement linked above (or small typo/docs fix)
+- [ ] Scope agreement (choose one):
+  - [ ] Prior maintainer agreement linked above for nontrivial feature or architecture work
+  - [ ] Prior agreement not required: outside nontrivial feature/architecture work
+    (including ordinary bug fixes and small typo/docs fixes)
 - [ ] Tests added or updated for behavior changes
 - [ ] `bin/rubocop` and the specs this change reaches pass locally (or limits explained above)
-- [ ] Canonical docs, `plugin/skills/`, and `CHANGELOG.md` updated if public behavior changed
+- [ ] Canonical docs and applicable `plugin/skills/` guidance updated if public behavior changed,
+  with either `CHANGELOG.md` or a `changelog/<type>_<slug>.md` fragment
