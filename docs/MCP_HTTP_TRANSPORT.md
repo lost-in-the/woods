@@ -6,7 +6,8 @@ Reference for `exe/woods-mcp-http`, the Index Server's HTTP transport, for hosts
 
 - **`exe/woods-mcp-http`**: the only HTTP entry point.
   There is no `--http` flag on `woods-mcp` and no `Woods::MCP::RackMiddleware` for the Index Server.
-- Built on `MCP::Server::Transports::StreamableHTTPTransport` from the `mcp` gem (`>= 1.2, < 2.0`), which implements MCP protocol version 2026-07-28 (legacy `initialize` still served for older clients).
+- Built on `MCP::Server::Transports::StreamableHTTPTransport` from the `mcp` gem (`>= 1.2, < 1.14`), which implements
+  MCP protocol version 2026-07-28 (legacy `initialize` still served for older clients).
 - **Stateless by default.** `WOODS_MCP_HTTP_STATELESS=0` restores legacy session mode.
 - **Bearer auth** (`WOODS_MCP_HTTP_TOKEN`) and an **origin guard** (`WOODS_MCP_HTTP_ALLOWED_ORIGINS`), see [Security](#security).
 - Needs a Rack-compatible server (e.g. `puma`) in the host bundle. Uses the `rackup` gem when present, falls back to Rack 2's handler registry otherwise.
