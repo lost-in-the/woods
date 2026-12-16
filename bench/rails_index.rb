@@ -97,8 +97,10 @@ module RailsIndexBench
   end
 
   def environment(count)
+    source = Woods::Extractor.instance_method(:extract_all).source_location.first
+    checkout = File.exist?(File.expand_path('../../.git', File.dirname(source)))
     { rails: Rails.version, ruby: RUBY_VERSION, count: count, concurrent: Woods.configuration.concurrent_extraction,
-      extractor: Woods::Extractor.instance_method(:extract_all).source_location.first }
+      extractor: source, checkout: checkout }
   end
 
   def verify(index, dir)

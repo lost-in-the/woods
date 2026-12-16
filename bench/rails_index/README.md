@@ -5,8 +5,10 @@ Use a Rails 8.1 development bundle in each copy. The benchmark creates a
 disposable SQLite database and boots one Rails application per process.
 It does not need a running host app, embeddings or a GitHub token.
 
-From the candidate checkout, set `base` to the absolute path of the
-baseline checkout or an unpacked Git archive with its bundle installed.
+Use two Git checkouts or two unpacked archives with their bundles installed.
+Woods checks Git status to identify checkout builds. Mixing an archive with
+a checkout adds that work to just one side. Set `base` and `candidate` to the
+absolute paths of the two copies and run these commands from the PR checkout.
 
 ```bash
 driver="$PWD/bench/rails_index.rb"
@@ -16,7 +18,7 @@ run_rails_index() (
   MODELS=30 BUNDLE_GEMFILE=gemfiles/rails_8.1.gemfile bundle exec ruby "$driver"
 )
 run_rails_index "$base" > "$out/base.json"
-run_rails_index "$PWD" > "$out/head.json"
+run_rails_index "$candidate" > "$out/head.json"
 ruby bench/rails_index/compare.rb "$out/base.json" "$out/head.json"
 ```
 

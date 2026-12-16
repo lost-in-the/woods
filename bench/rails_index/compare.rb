@@ -36,7 +36,7 @@ module RailsIndexComparison
   end
 
   def verify(runs, paths)
-    %w[rails ruby count concurrent relationships original updated].each do |key|
+    %w[rails ruby count concurrent checkout relationships original updated].each do |key|
       runs.each_with_index do |run, index|
         abort "#{paths[index]} differs from #{paths.first} in #{key}" unless run.fetch(key) == runs.first.fetch(key)
       end
