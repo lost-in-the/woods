@@ -2297,6 +2297,30 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       expect(dependents.map { |d| d['identifier'] }).to include('BadgeComponent', 'posts/panel.html.erb')
     end
 
+    it 'exposes static actions through the index reader as their controller moves and disappears' do
+      require 'woods/mcp/index_reader'
+      write_file('app/views/posts/action.html.erb', '<button data-action="click->clipboard#copy">Copy</button>')
+      original = write_file('app/javascript/controllers/clipboard_controller.ts', stimulus)
+      index = full_extraction
+      reader = Woods::MCP::IndexReader.new(index)
+      actions = lambda do
+        unit = reader.find_unit('posts/action.html.erb', type: 'view_template')
+        unit.dig('metadata', 'stimulus_actions')
+      end
+      expected = { 'descriptor' => 'click->clipboard#copy', 'controller' => 'clipboard', 'method' => 'copy' }
+      expect(actions.call).to eq([expected.merge('module' => original)])
+
+      replacement = write_file('app/javascript/app.js', 'application.register("clipboard", class {})')
+      Woods::Extractor.new(output_dir: index).extract_changed([replacement])
+      expect(actions.call).to eq([expected.merge('module' => replacement)])
+      expect(differences(index, full_extraction)).to be_empty
+
+      Woods::Extractor.new(output_dir: index).extract_changed([delete_file(original), delete_file(replacement)])
+      expect(actions.call).to eq([expected.merge('module' => nil)])
+      expect(js_edges(index, 'view_templates', 'posts/action.html.erb')).to be_empty
+      expect(differences(index, full_extraction)).to be_empty
+    end
+
     it 'withdraws a literal Stimulus edge when the template makes its name dynamic' do
       write_file('app/javascript/controllers/admin_controller.ts', stimulus)
       write_file('app/javascript/controllers/clipboard_controller.js', stimulus)

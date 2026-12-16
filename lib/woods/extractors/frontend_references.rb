@@ -26,13 +26,13 @@ module Woods
     #   # => { type: :js_module, target: "app/javascript/alpine/dropdown.js", via: :alpine_data }
     module FrontendReferences
       # Finds frontend names in template or component source: one forward
-      # StringScanner pass, byte offsets only.
+      # StringScanner pass, byte offsets only. Also collects literal Stimulus actions.
       class Scanner
         KINDS = %w[alpine_data stimulus_controller custom_element].freeze
 
         # Where a reference can start. `data` and `controller` matter only as
         # hash keys (`data: { controller: "..." }`), braces track that hash.
-        TRIGGER = /(?<![\w-])x[-_]data(?![\w-])|(?<![\w-])data[-_]controller(?![\w-])|\bdata\b|\bcontroller\b|
+        NAME_TRIGGER = /(?<![\w-])x[-_]data(?![\w-])|(?<![\w-])data[-_]controller(?![\w-])|\bdata\b|\bcontroller\b|
                    [{}<]|\bregister_element\b|^[ \t]*+%(?=[a-z])/x
 
         # `"x-data": "v"`, `x-data="v"`, `"x-data" => 'v'`; the value is group 2.
@@ -42,6 +42,16 @@ module Woods
         ELEMENT_SYMBOL = /\s*+\(?\s*+:([a-z][a-z0-9_]*+)/
         ALPINE_NAME = /\A\s*+([A-Za-z_$][\w$]*+)\s*+(?:\(|\z)/
         STIMULUS_NAME = /\A[A-Za-z0-9_-]++\z/
+        # Require the key delimiter ahead of each action trigger. Stopping at
+        # an arbitrary "action" word could create a new start-of-line match
+        # for the legacy HAML branch when StringScanner resumes.
+        TRIGGER = /(?<![\w-])(?:data[-_]action|action)(?![\w-])(?=["']|\s*+[=:])|#{NAME_TRIGGER}/
+        ACTION_VALUE_OPEN = /(["'])?\s*+(=>|[=:])\s*+(["'])/
+        HTML_ACTION_END = %r{(?=[\s/>)]|\z)}
+        DATA_HASH_ACTION_END = /\s*+[,}]/
+        RUBY_ACTION_END = /[ \t]*+(?:[,}\])\n\r]|-?%>|\z)/
+        STIMULUS_ACTION = /\A(?:(?:[\w:+.]++|-(?!>))++(?:@(?:window|document))?->)?
+                           ([\w-]++)\#([A-Za-z_$][\w$]*+)(?::!?[\w-]++)*+\z/x
 
         # Literals and keywords that make `x-data` an anonymous scope
         # (`x-data="true"`, Phlex `"x-data": true`), never a component name.
@@ -52,7 +62,7 @@ module Woods
         ].to_set.freeze
 
         # A source with none of these has no reference; most have none.
-        CANDIDATE = /x[-_]data|controller|register_element|[<%][a-z][a-z0-9]*+-/
+        CANDIDATE = /action|x[-_]data|controller|register_element|[<%][a-z][a-z0-9]*+-/
 
         # A `controller:` key counts only this close to its `data: {`.
         DATA_HASH_SPAN = 2_000
@@ -71,7 +81,13 @@ module Woods
           @scanner = StringScanner.new(text)
           @found = KINDS.to_h { |kind| [kind, []] }
           @braces = []
+          @actions = {}
+          # Walk only action values with this cursor. Leaving the main cursor
+          # at the key preserves the legacy brace and reference matches.
+          @action_reader = StringScanner.new(text)
         end
+
+        attr_reader :actions
 
         # @return [Hash{String => Array<String>}]
         def scan
@@ -89,6 +105,7 @@ module Woods
           when '}' then @braces.pop
           when 'data' then open_brace(:data) if @scanner.skip(HASH_OPEN)
           when 'controller' then scan_data_key
+          when 'data-action', 'data_action', 'action' then scan_action(trigger)
           when 'register_element' then scan_registered_element
           when /data\z/ then scan_alpine(trigger)
           when /controller\z/ then scan_stimulus(attribute_value(trigger))
@@ -130,17 +147,24 @@ module Woods
           text = +''
           dynamic = StringScanner.new(value)
           until dynamic.eos?
-            if dynamic.skip(/<%/)
-              dynamic.skip_until(/%>/) || dynamic.terminate
-            elsif dynamic.skip(/#\{/)
-              skip_ruby_interpolation(dynamic)
-            else
-              text << dynamic.scan(/[^<#]++|[<#]/)
-              next
-            end
-            text << '!'
+            text << if skip_interpolation?(dynamic)
+                      '!'
+                    else
+                      dynamic.scan(/[^<#]++|[<#]/)
+                    end
           end
           text
+        end
+
+        def skip_interpolation?(scanner)
+          if scanner.skip(/<%/)
+            scanner.skip_until(/%>/) || scanner.terminate
+          elsif scanner.skip(/#\{/)
+            skip_ruby_interpolation(scanner)
+          else
+            return false
+          end
+          true
         end
 
         def skip_ruby_interpolation(scanner)
@@ -166,11 +190,84 @@ module Woods
 
         # `controller: "name"` directly inside a `data: { ... }` hash.
         def scan_data_key
-          kind, opened_at = @braces.last
-          return unless kind == :data && @scanner.pos - opened_at <= DATA_HASH_SPAN
+          return unless in_data_hash?
 
           value = @scanner.skip(ATTRIBUTE_VALUE) && @scanner[1] != '=' && (@scanner[2] || @scanner[3])
           scan_stimulus(value) if value
+        end
+
+        def in_data_hash?
+          kind, opened_at = @braces.last
+          kind == :data && @scanner.pos - opened_at <= DATA_HASH_SPAN
+        end
+
+        def scan_action(trigger)
+          return if @scanner.pos < @action_reader.pos
+          return if trigger == 'action' && !in_data_hash?
+
+          value = action_value(trigger)
+          value&.split&.each do |descriptor|
+            match = STIMULUS_ACTION.match(descriptor)
+            @actions[descriptor] = { descriptor: descriptor, controller: match[1], method: match[2] } if match
+          end
+        end
+
+        def action_value(trigger)
+          @action_reader.pos = @scanner.pos
+          return unless @action_reader.skip(ACTION_VALUE_OPEN)
+
+          key_end, operator, quote = @action_reader.captures
+          return unless action_key?(trigger, key_end, operator)
+
+          value = read_action_value(quote == '"' ? /"/ : /'/)
+          ending = case operator
+                   when '=' then HTML_ACTION_END
+                   else trigger == 'action' ? DATA_HASH_ACTION_END : RUBY_ACTION_END
+                   end
+          value if value && @action_reader.match?(ending)
+        end
+
+        def action_key?(trigger, key_end, operator)
+          before = @scanner.pos - trigger.bytesize - 1
+          previous_byte = @scanner.string.getbyte(before) if before >= 0
+          return false unless matching_key_quotes?(previous_byte, key_end)
+          return trigger == 'data-action' && key_end.nil? if operator == '='
+          return !key_end.nil? if trigger == 'data-action'
+
+          trigger != 'action' || direct_data_key?(before, key_end)
+        end
+
+        def matching_key_quotes?(previous_byte, closing_quote)
+          return previous_byte == closing_quote.ord if closing_quote
+
+          ![34, 39].include?(previous_byte)
+        end
+
+        def direct_data_key?(before, key_end)
+          text = @scanner.string
+          before -= 1 if key_end
+          before -= 1 if before >= 0 && text.getbyte(before) == 58 # optional Ruby symbol prefix
+          before -= 1 while before >= 0 && /\s/.match?(text.byteslice(before, 1).b)
+          before >= 0 && [123, 44].include?(text.getbyte(before)) # opening brace or comma
+        end
+
+        # Blank dynamic fragments without splitting their surrounding token.
+        # The value cursor advances even on failure, so nested or unterminated
+        # values cannot make us reread the same text for another action key.
+        def read_action_value(quote)
+          value = +''
+          until @action_reader.eos?
+            if skip_interpolation?(@action_reader) || @action_reader.skip(/\\./m)
+              value << '?' # Invalid even inside a negated option such as :!passive.
+            elsif @action_reader.skip(quote)
+              return value
+            elsif @action_reader.peek(1) == '<'
+              return nil
+            else
+              value << @action_reader.scan(/[^\\'"<#]++|./m)
+            end
+          end
+          nil
         end
 
         def scan_tag
@@ -195,9 +292,15 @@ module Woods
       # @param source [String] the source to scan
       # @return [ExtractedUnit]
       def apply_frontend_references(unit, source)
-        references = Scanner.scan(frontend_scannable(source, unit.file_path))
-        sidecar = sidecar_template_source(unit)
-        references = references.merge(Scanner.scan(sidecar)) { |_kind, a, b| (a + b).uniq.sort } if sidecar
+        scanner = Scanner.new(frontend_scannable(source, unit.file_path))
+        references = scanner.scan
+        actions = scanner.actions
+        if (sidecar = sidecar_template_source(unit))
+          sidecar_scanner = Scanner.new(sidecar)
+          references = references.merge(sidecar_scanner.scan) { |_kind, a, b| (a + b).uniq.sort }
+          actions = actions.merge(sidecar_scanner.actions)
+        end
+        unit.metadata[:stimulus_actions] = resolve_stimulus_actions(actions) if actions.any?
         return unit if references.each_value.all?(&:empty?)
 
         edges, unresolved = resolve_frontend_references(references)
@@ -246,6 +349,12 @@ module Woods
           position = finish
         end
         (blanked << source.byteslice(position, source.bytesize - position).b).force_encoding(source.encoding)
+      end
+
+      def resolve_stimulus_actions(actions)
+        actions.sort.map do |_descriptor, action|
+          action.merge(module: frontend_registry.resolve('stimulus_controller', action.fetch(:controller)))
+        end
       end
 
       def resolve_frontend_references(references)
