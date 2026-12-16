@@ -286,11 +286,22 @@ module Woods
       private
 
       def existing(base)
-        candidates = [base] + RESOLUTION_EXTENSIONS.map { |ext| "#{base}#{ext}" } +
-                     RESOLUTION_EXTENSIONS.map { |ext| "#{base}/index#{ext}" }
-        stem = RESOLUTION_EXTENSIONS.find { |ext| base.end_with?(ext) }
-        candidates += RESOLUTION_EXTENSIONS.map { |ext| "#{base.delete_suffix(stem)}#{ext}" } if stem
-        candidates.find { |candidate| @known.include?(candidate) }
+        return base if @known.include?(base)
+
+        with_extension(base) || with_extension("#{base}/index") || swapped_extension(base)
+      end
+
+      def with_extension(stem)
+        RESOLUTION_EXTENSIONS.each do |extension|
+          path = "#{stem}#{extension}"
+          return path if @known.include?(path)
+        end
+        nil
+      end
+
+      def swapped_extension(base)
+        extension = RESOLUTION_EXTENSIONS.find { |ext| base.end_with?(ext) }
+        with_extension(base.delete_suffix(extension)) if extension
       end
 
       # Every claim on a name: +{ kind:, name:, tier:, path:, from:, source: }+.

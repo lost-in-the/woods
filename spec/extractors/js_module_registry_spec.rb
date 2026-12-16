@@ -35,6 +35,15 @@ RSpec.describe Woods::Extractors::JsModuleRegistry do
       )
     end
 
+    it 'prefers exact paths, then appended extensions, directory indexes and finally extension swaps' do
+      choices = %w[thing.js thing.js.js thing.js.ts thing.js/index.js thing.js/index.ts thing.ts]
+      until choices.empty?
+        sources = choices.reverse.to_h { |file| ["app/javascript/#{file}", ''] }
+        result = registry(sources).resolve_specifier('app/javascript/main.ts', './thing.js')
+        expect(result).to eq("app/javascript/#{choices.shift}")
+      end
+    end
+
     it 'resolves relative, index, extension-swapped, aliased and root-relative specifiers to module paths' do
       resolved = built.resolved_imports('app/javascript/application.js').to_h { |i| [i[:specifier], i[:resolved]] }
 
