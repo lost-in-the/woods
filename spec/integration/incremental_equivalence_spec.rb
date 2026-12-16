@@ -2299,7 +2299,11 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
 
     it 'exposes static actions through the index reader as their controller moves and disappears' do
       require 'woods/mcp/index_reader'
-      write_file('app/views/posts/action.html.erb', '<button data-action="click->clipboard#copy">Copy</button>')
+      write_file('app/views/posts/action.html.erb', <<~ERB)
+        <span title='example data-action="ghost#fake" here'>Help</span>
+        <%= button_tag 'Copy', data: { url: url_for(id: 1, action: "posts#fake", page: 2), hint: "}",
+                                      action: "click->clipboard#copy" } %>
+      ERB
       original = write_file('app/javascript/controllers/clipboard_controller.ts', stimulus)
       index = full_extraction
       reader = Woods::MCP::IndexReader.new(index)

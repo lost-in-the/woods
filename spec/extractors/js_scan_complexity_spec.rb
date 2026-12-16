@@ -87,6 +87,8 @@ RSpec.describe 'JavaScript scan complexity' do
     'a long incomplete action descriptor' => %(data-action="#{'click->' * near}"),
     'repeated action options without a method' => %(data-action="click->a##{':once' * near}"),
     'a long list of repeated actions' => %(data-action="#{'click->a#save ' * near}"),
+    'quoted action examples' => %q(title='click data-action="a#fake" here' ) * near,
+    'nested action arguments' => 'data: { url: call(x, action: "a#fake", y: 1), action: "a#save" } ' * near,
     'repeated action hash keys' => 'data: { action: "a#save" } ' * near,
     'repeated data-controller without a value' => 'data-controller ' * repeats,
     'a data-controller with many names' => %(data-controller="#{'a ' * repeats}"),

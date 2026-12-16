@@ -25,8 +25,7 @@ module Woods
     #   unit.dependencies.last
     #   # => { type: :js_module, target: "app/javascript/alpine/dropdown.js", via: :alpine_data }
     module FrontendReferences
-      # Finds frontend names in template or component source: one forward
-      # StringScanner pass, byte offsets only. Also collects literal Stimulus actions.
+      # Scan names and literal actions independently using forward byte offsets.
       class Scanner
         KINDS = %w[alpine_data stimulus_controller custom_element].freeze
 
@@ -42,11 +41,13 @@ module Woods
         ELEMENT_SYMBOL = /\s*+\(?\s*+:([a-z][a-z0-9_]*+)/
         ALPINE_NAME = /\A\s*+([A-Za-z_$][\w$]*+)\s*+(?:\(|\z)/
         STIMULUS_NAME = /\A[A-Za-z0-9_-]++\z/
-        # Require the key delimiter ahead of each action trigger. Stopping at
-        # an arbitrary "action" word could create a new start-of-line match
-        # for the legacy HAML branch when StringScanner resumes.
-        TRIGGER = /(?<![\w-])(?:data[-_]action|action)(?![\w-])(?=["']|\s*+[=:])|#{NAME_TRIGGER}/
-        ACTION_VALUE_OPEN = /(["'])?\s*+(=>|[=:])\s*+(["'])/
+        # Match whole keys before generic quoted values. A quoted attribute
+        # can itself contain examples of data-action markup.
+        ACTION_TOKEN = /
+          (?<![\w-])(?<key>data-action|data_action|action|data|"data[-_]action"|'data[-_]action'|
+                         "action"|'action'|"data"|'data')\s*+(?<operator>=>|[=:])\s*+(?<value>["'{])|
+          (?:=>|[=:])\s*+(?<quoted>["'])|[{}()\[\]"']
+        /x
         HTML_ACTION_END = %r{(?=[\s/>)]|\z)}
         DATA_HASH_ACTION_END = /\s*+[,}]/
         RUBY_ACTION_END = /[ \t]*+(?:[,}\])\n\r]|-?%>|\z)/
@@ -62,7 +63,7 @@ module Woods
         ].to_set.freeze
 
         # A source with none of these has no reference; most have none.
-        CANDIDATE = /action|x[-_]data|controller|register_element|[<%][a-z][a-z0-9]*+-/
+        CANDIDATE = /x[-_]data|controller|register_element|[<%][a-z][a-z0-9]*+-/
 
         # A `controller:` key counts only this close to its `data: {`.
         DATA_HASH_SPAN = 2_000
@@ -82,18 +83,16 @@ module Woods
           @found = KINDS.to_h { |kind| [kind, []] }
           @braces = []
           @actions = {}
-          # Walk only action values with this cursor. Leaving the main cursor
-          # at the key preserves the legacy brace and reference matches.
-          @action_reader = StringScanner.new(text)
         end
 
         attr_reader :actions
 
         # @return [Hash{String => Array<String>}]
         def scan
+          scan_actions if @scanner.string.include?('action')
           return @found unless @scanner.string.match?(CANDIDATE)
 
-          handle(@scanner.matched) while @scanner.skip_until(TRIGGER)
+          handle(@scanner.matched) while @scanner.skip_until(NAME_TRIGGER)
           @found.transform_values { |names| names.uniq.sort }
         end
 
@@ -105,7 +104,6 @@ module Woods
           when '}' then @braces.pop
           when 'data' then open_brace(:data) if @scanner.skip(HASH_OPEN)
           when 'controller' then scan_data_key
-          when 'data-action', 'data_action', 'action' then scan_action(trigger)
           when 'register_element' then scan_registered_element
           when /data\z/ then scan_alpine(trigger)
           when /controller\z/ then scan_stimulus(attribute_value(trigger))
@@ -201,54 +199,70 @@ module Woods
           kind == :data && @scanner.pos - opened_at <= DATA_HASH_SPAN
         end
 
-        def scan_action(trigger)
-          return if @scanner.pos < @action_reader.pos
-          return if trigger == 'action' && !in_data_hash?
+        # Only a data hash stores its opening byte offset. A nested hash,
+        # call or array masks that offset until its closing delimiter.
+        def scan_actions
+          @action_reader = StringScanner.new(@scanner.string)
+          stack = []
+          while @action_reader.skip_until(ACTION_TOKEN)
+            token = @action_reader.matched
+            if @action_reader[:value] == '{'
+              stack.push(@action_reader[:key].delete(%q("')) == 'data' ? @action_reader.pos : nil)
+            elsif @action_reader[:value] || @action_reader[:quoted]
+              scan_action_value(stack.last)
+            elsif ['"', "'"].include?(token)
+              skip_quoted_value(token) if stack.any?
+            elsif '([{'.include?(token)
+              stack.push(nil)
+            else
+              stack.pop
+            end
+            stack.clear if stack.size >= MAX_NESTING
+          end
+        end
 
-          value = action_value(trigger)
-          value&.split&.each do |descriptor|
+        def scan_action_value(data_start)
+          key = @action_reader[:key]
+          operator = @action_reader[:operator]
+          quote = @action_reader[:value] || @action_reader[:quoted]
+          ending = action_ending(key, operator, data_start) if key
+          return skip_quoted_value(quote) unless ending
+
+          value = read_action_value(quote == '"' ? /"/ : /'/)
+          return unless value && @action_reader.match?(ending)
+
+          value.split.each do |descriptor|
             match = STIMULUS_ACTION.match(descriptor)
             @actions[descriptor] = { descriptor: descriptor, controller: match[1], method: match[2] } if match
           end
         end
 
-        def action_value(trigger)
-          @action_reader.pos = @scanner.pos
-          return unless @action_reader.skip(ACTION_VALUE_OPEN)
+        def action_ending(key, operator, data_start)
+          return HTML_ACTION_END if key == 'data-action' && operator == '='
+          return if operator == '=' || key == 'data-action'
 
-          key_end, operator, quote = @action_reader.captures
-          return unless action_key?(trigger, key_end, operator)
+          case key.delete(%q("'))
+          when 'data-action', 'data_action' then RUBY_ACTION_END
+          when 'action'
+            return unless data_start && @action_reader.pos - data_start <= DATA_HASH_SPAN
 
-          value = read_action_value(quote == '"' ? /"/ : /'/)
-          ending = case operator
-                   when '=' then HTML_ACTION_END
-                   else trigger == 'action' ? DATA_HASH_ACTION_END : RUBY_ACTION_END
-                   end
-          value if value && @action_reader.match?(ending)
+            before = @action_reader.pos - @action_reader.matched_size - 1
+            text = @action_reader.string
+            before -= 1 if text.getbyte(before) == 58 # optional symbol prefix
+            before -= 1 while before >= data_start && /\s/.match?(text.byteslice(before, 1).b)
+            DATA_HASH_ACTION_END if before == data_start - 1 || text.getbyte(before) == 44
+          end
         end
 
-        def action_key?(trigger, key_end, operator)
-          before = @scanner.pos - trigger.bytesize - 1
-          previous_byte = @scanner.string.getbyte(before) if before >= 0
-          return false unless matching_key_quotes?(previous_byte, key_end)
-          return trigger == 'data-action' && key_end.nil? if operator == '='
-          return !key_end.nil? if trigger == 'data-action'
+        # Skip unrelated strings without copying their contents. A tooltip
+        # can contain literal angle brackets as well as action examples.
+        def skip_quoted_value(quote)
+          pattern = quote == '"' ? /[^"\\<#]++|./m : /[^'\\<#]++|./m
+          until @action_reader.eos?
+            next if skip_interpolation?(@action_reader) || @action_reader.skip(/\\./m)
 
-          trigger != 'action' || direct_data_key?(before, key_end)
-        end
-
-        def matching_key_quotes?(previous_byte, closing_quote)
-          return previous_byte == closing_quote.ord if closing_quote
-
-          ![34, 39].include?(previous_byte)
-        end
-
-        def direct_data_key?(before, key_end)
-          text = @scanner.string
-          before -= 1 if key_end
-          before -= 1 if before >= 0 && text.getbyte(before) == 58 # optional Ruby symbol prefix
-          before -= 1 while before >= 0 && /\s/.match?(text.byteslice(before, 1).b)
-          before >= 0 && [123, 44].include?(text.getbyte(before)) # opening brace or comma
+            return if @action_reader.scan(pattern) == quote
+          end
         end
 
         # Blank dynamic fragments without splitting their surrounding token.

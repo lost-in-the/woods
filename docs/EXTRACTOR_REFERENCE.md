@@ -1015,7 +1015,9 @@ For example, a button with `data-action="click->clipboard#copy"` can produce thi
 
 Woods scans quoted `data-action` values and literal Ruby equivalents such as
 `data: { action: "clipboard#copy" }` and `data_action: "clipboard#copy"`.
-It skips tokens containing interpolation and sorts unique entries by descriptor.
+Within a `data:` hash, only a direct `action:` key counts. An `action:` option inside
+a nested `url_for(...)` call and markup examples inside quoted tooltips are ignored.
+Woods skips tokens containing interpolation and sorts unique entries by descriptor.
 Shorthand actions retain their original text without an inferred event name.
 
 To investigate a click, find the template and follow the module path to inspect the named method.

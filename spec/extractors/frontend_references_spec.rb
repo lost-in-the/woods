@@ -219,6 +219,33 @@ RSpec.describe Woods::Extractors::FrontendReferences do
       )
     end
 
+    it 'ignores action examples inside a tooltip and keeps the following attribute' do
+      host.apply_frontend_references(unit, <<~HTML)
+        <button title='1 < 2 click data-action="ghost#fake" now' data-action="clipboard#copy"></button>
+        <button title="data-action='ghost#other' here" data-action='clipboard#paste'></button>
+      HTML
+
+      expect(unit.metadata[:stimulus_actions].map { |action| action[:method] }).to eq(%w[copy paste])
+    end
+
+    it 'keeps direct action keys after quoted braces and escaped quotes' do
+      host.apply_frontend_references(unit, <<~'RUBY')
+        div(data: { label: "}", action: "clipboard#copy" })
+        div(data: { label: "say \"{\"", action: "clipboard#paste" })
+      RUBY
+
+      expect(unit.metadata[:stimulus_actions].map { |action| action[:method] }).to eq(%w[copy paste])
+    end
+
+    it 'excludes nested call and array arguments from direct data keys' do
+      host.apply_frontend_references(unit, <<~RUBY)
+        div(data: { link: url_for(controller: "posts", action: "other#fake", id: 1),
+                    items: [1, action: "other#nested", extra: 2], action: "clipboard#copy" })
+      RUBY
+
+      expect(unit.metadata[:stimulus_actions].map { |action| action[:method] }).to eq(%w[copy])
+    end
+
     it 'keeps literal siblings while discarding tokens containing interpolation' do
       host.apply_frontend_references(unit, <<~'SOURCE')
         <button data-action="clipboard#copy prefix<%= ' whitespace ' %>->clipboard#skip clipboard#cut"></button>
