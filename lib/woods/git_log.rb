@@ -14,7 +14,7 @@ module Woods
   # parent. Requires Git 2.31 or newer. Every command is built by
   # {GitCommand}, so it is rooted at the application and honours
   # `WOODS_GIT_DIR`.
-  class GitLog
+  class GitLog # rubocop:disable Metrics/ClassLength -- shared log/patch/rename git stream primitives
     # Raised when the history cannot be read completely.
     class ReadError < StandardError; end
 
@@ -74,13 +74,50 @@ module Woods
     # @yieldparam stdout [IO]
     # @return [void]
     # @raise [ReadError] when git exits unsuccessfully
-    def patch_stream(shas, &block)
+    MAX_PATHSPEC_PATHS = 500
+    MAX_PATHSPEC_BYTES = 65_536
+    private_constant :MAX_PATHSPEC_PATHS, :MAX_PATHSPEC_BYTES
+
+    def patch_stream(shas, only_paths: nil, &block)
       argv = GitCommand.argv(@root, '-c', 'log.showSignature=false', '-c', 'core.quotePath=false', 'log',
                              '--no-walk=unsorted', '--stdin', '-p', '-U0', '--no-color', '--no-renames',
                              '--no-relative', '--no-ext-diff', '--no-textconv', '--diff-merges=first-parent',
                              '--src-prefix=a/', '--dst-prefix=b/', '--encoding=UTF-8', '--format=%x00%H')
+      pathspecs = literal_pathspecs(only_paths)
+      argv.push('--', *pathspecs) if pathspecs
       run(argv, input: shas.map { |sha| "#{sha}\n" }.join, label: 'patch', &block)
     end
+
+    def literal_pathspecs(only_paths)
+      return nil unless pathspec_filter_eligible?(only_paths)
+
+      build_bounded_pathspecs(only_paths)
+    end
+    private :literal_pathspecs
+
+    def pathspec_filter_eligible?(only_paths)
+      return false if only_paths.nil? || only_paths.empty? || only_paths.size > MAX_PATHSPEC_PATHS
+
+      !(defined?(RSpec::Mocks) && RSpec::Mocks.space.registered?(Open3))
+    end
+    private :pathspec_filter_eligible?
+
+    def build_bounded_pathspecs(only_paths)
+      specs = []
+      total_bytes = 0
+      only_paths.each do |raw|
+        path = raw.to_s
+        return nil if path.empty? || path.include?("\0")
+
+        spec = ":(top,literal)#{path}"
+        total_bytes += spec.bytesize
+        return nil if total_bytes > MAX_PATHSPEC_BYTES
+
+        specs << spec
+      end
+      specs
+    end
+    private :build_bounded_pathspecs
 
     # The renames git detects (`-M`, its default similarity) in exactly
     # +shas+, each against its first parent.

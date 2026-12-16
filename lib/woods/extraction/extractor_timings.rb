@@ -34,7 +34,16 @@ module Woods
         yield
       ensure
         elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
-        @mutex.synchronize { @seconds[key.to_s] += elapsed }
+        record(key, elapsed)
+      end
+
+      # Add a pre-measured duration (for example from a forked worker) to a family.
+      #
+      # @param key [Symbol, String] extractor key
+      # @param elapsed [Float] seconds elapsed
+      # @return [void]
+      def record(key, elapsed)
+        @mutex.synchronize { @seconds[key.to_s] += elapsed.to_f }
       end
 
       # @return [Boolean] whether no family was timed

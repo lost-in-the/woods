@@ -58,12 +58,38 @@ module Woods
 
       sites = Hash.new { |hash, key| hash[key] = [] }
       collect(parsed.value, 0, sites)
-      MethodTable.source_blocks(source).each do |first_line, text, _name|
-        block = Woods::ParseCache.parse(text)
-        collect(block.value, first_line - 1, sites) if block.errors.empty?
-      end
+      collect_source_blocks(source, sites)
       sites
     end
+
+    def collect_source_blocks(source, sites)
+      MethodTable.source_blocks(source).each do |first_line, text, _name|
+        merge_block_sites(sites, cached_block_sites(text), first_line - 1)
+      end
+    end
+
+    def cached_block_sites(text)
+      Woods::ParseCache.derive(:callback_sites_block, text) do
+        block = Woods::ParseCache.parse(text)
+        if block.errors.empty?
+          found = Hash.new { |hash, key| hash[key] = [] }
+          collect(block.value, 0, found)
+          found.transform_values { |list| list.map(&:freeze).freeze }.freeze
+        else
+          {}.freeze
+        end
+      end
+    end
+
+    def merge_block_sites(sites, block_sites, offset)
+      block_sites.each do |key, list|
+        target = sites[key]
+        list.each do |site|
+          target << { 'line' => site['line'] + offset, 'end_line' => site['end_line'] + offset }
+        end
+      end
+    end
+    private_class_method :collect_source_blocks, :cached_block_sites, :merge_block_sites
 
     # @param name [String] the declaring macro
     # @return [String] the callback type the runtime chain reports for it
@@ -107,7 +133,12 @@ module Woods
       # @param node [Prism::CallNode]
       # @return [void]
       def visit_call_node(node)
-        record(node) if node.receiver.nil? && node.name.to_s.match?(MACRO)
+        if node.receiver.nil?
+          name_str = node.name.name
+          if name_str.start_with?('before_', 'after_', 'around_', 'prepend_', 'append_') && name_str.match?(MACRO)
+            record(node)
+          end
+        end
         super
       end
 

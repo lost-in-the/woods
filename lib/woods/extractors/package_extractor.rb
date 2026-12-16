@@ -95,7 +95,14 @@ module Woods
         relative = relativize(path)
         return nil if relative.nil?
 
-        package_roots.find { |root| root == ROOT_PACKAGE || relative.start_with?("#{root}/") }
+        dir = File.dirname(relative)
+        cache = (@dir_package_cache ||= {})
+        return cache[dir] if cache.key?(dir)
+
+        prefixes = (@package_root_prefixes ||= package_roots.map { |r| [r, r == ROOT_PACKAGE ? nil : "#{r}/"] })
+        dir_slash = dir == '.' ? '' : "#{dir}/"
+        match = prefixes.find { |(_root, prefix)| prefix.nil? || dir_slash.start_with?(prefix) }
+        cache[dir] = match&.first
       end
 
       private

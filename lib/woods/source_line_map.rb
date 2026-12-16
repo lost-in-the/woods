@@ -71,17 +71,56 @@ module Woods
     #   relative to
     # @return [void]
     def record(unit, root: nil)
-      path = unit.file_path
-      path = File.expand_path(path, root) if root && path.is_a?(String)
-      original = read(path)
-      map = build(original, unit.source_code)
-      if map
-        unit.metadata[:source_line_map] = map
-      else
+      original = read(resolve_unit_path(unit.file_path, root))
+      annotated = unit.source_code
+      if identical_bytes?(original, annotated)
         unit.metadata.delete(:source_line_map)
+        unit.source_identity_lines = line_count(original)
+        return
       end
-      unit.source_identity_lines = map ? nil : identity_lines(original, unit.source_code)
+
+      map, identity = build_with_identity(original, annotated)
+      map ? unit.metadata[:source_line_map] = map : unit.metadata.delete(:source_line_map)
+      unit.source_identity_lines = identity
     end
+
+    def resolve_unit_path(path, root)
+      root && path.is_a?(String) ? File.expand_path(path, root) : path
+    end
+
+    def identical_bytes?(original, annotated)
+      original && annotated && original.bytesize == annotated.bytesize && original.b == annotated.b
+    end
+
+    def line_count(text)
+      return 0 if text.empty?
+
+      bytes = text.b
+      bytes.count("\n") + (bytes.end_with?("\n") ? 0 : 1)
+    end
+
+    def build_with_identity(original, annotated)
+      return [nil, nil] if original.nil? || annotated.nil?
+
+      source = original.b.lines(chomp: true)
+      composite = annotated.b.lines(chomp: true)
+      return [nil, source.size] if source == composite
+
+      pairs = embed(source, composite)
+      runs = pairs && runs_of(pairs)
+      return [nil, prefix_identity_lines(source, composite)] if identity_runs?(runs)
+
+      [runs, nil]
+    end
+
+    def identity_runs?(runs)
+      runs.nil? || (runs.size == 1 && runs.first[0] == runs.first[1])
+    end
+
+    def prefix_identity_lines(source, composite)
+      composite.first(source.size) == source ? source.size : nil
+    end
+    private_class_method :resolve_unit_path, :identical_bytes?, :identity_runs?, :prefix_identity_lines
 
     # @param original [String, nil] the file's content
     # @param annotated [String, nil] the unit's `source_code`
@@ -143,6 +182,6 @@ module Woods
       nil
     end
 
-    private_class_method :embed, :runs_of, :run_before, :read
+    private_class_method :embed, :runs_of, :run_before, :read, :line_count, :build_with_identity
   end
 end

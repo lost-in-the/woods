@@ -26,6 +26,14 @@ module Woods
         @lock = Mutex.new
       end
 
+      def fork_parallelizable?
+        @collector.instance_of?(Collector)
+      end
+
+      def raw_collector
+        @collector
+      end
+
       # @param source [String] original Ruby source
       # @return [Hash] frozen {Collector#call} result
       def call(source)

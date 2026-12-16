@@ -192,6 +192,11 @@ module Woods
       # @param affected_types [Set<Symbol>] out-param of touched extractor keys
       # @return [Set<String>] identifiers of the documents rewritten
       def enrich_doc_references_incremental(affected_types)
+        if @all_paths_cut_off && !affected_types.include?(:docs) &&
+           @cutoff_before_stats && @cutoff_before_stats == @dependency_graph.stats
+          return Set.new
+        end
+
         identifiers = @dependency_graph.units_of_type(TYPE).sort
         return Set.new if identifiers.empty?
 

@@ -85,11 +85,15 @@ module Woods
     # A block whose decoded text does not parse contributes nothing.
     def concern_entries(source)
       source_blocks(source).flat_map do |first_line, text, _name|
-        parsed = Woods::ParseCache.parse(text)
-        next [] if parsed.errors.any?
+        base_entries = Woods::ParseCache.derive(:method_table_block, text) do
+          parsed = Woods::ParseCache.parse(text)
+          parsed.errors.any? ? [] : Walker.new.call(parsed.value).map(&:freeze).freeze
+        end
+        next [] if base_entries.empty?
 
-        Walker.new.call(parsed.value).map do |entry|
-          entry.merge('line' => entry['line'] + first_line - 1, 'end_line' => entry['end_line'] + first_line - 1)
+        offset = first_line - 1
+        base_entries.map do |entry|
+          entry.merge('line' => entry['line'] + offset, 'end_line' => entry['end_line'] + offset)
         end
       end
     end

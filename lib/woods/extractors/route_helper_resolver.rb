@@ -23,8 +23,58 @@ module Woods
     #   end
     #
     module RouteHelperResolver
+      Context = Struct.new(:maps, :lock)
+      THREAD_KEY = :woods_route_helper_maps_context
+      private_constant :Context, :THREAD_KEY
+
+      # Active run context for the current thread, or nil outside {.with_shared_map}.
+      #
+      # @return [Context, nil]
+      def self.current
+        Thread.current[THREAD_KEY]
+      end
+
+      # Bind a worker thread to its parent run's route-helper map context.
+      #
+      # @param context [Context, nil]
+      # @yieldreturn the block's value
+      def self.with_context(context)
+        return yield unless context
+
+        previous = Thread.current[THREAD_KEY]
+        Thread.current[THREAD_KEY] = context
+        yield
+      ensure
+        Thread.current[THREAD_KEY] = previous
+      end
+
+      # Share one built route-helper map across extractors for the duration of
+      # a single extraction run (and across forked workers via copy-on-write).
+      # Outside a run every extractor builds its own map as before.
+      def self.with_shared_map
+        return yield if current
+
+        Thread.current[THREAD_KEY] = Context.new({}.compare_by_identity, Mutex.new)
+        begin
+          yield
+        ensure
+          Thread.current[THREAD_KEY] = nil
+        end
+      end
+
+      # @param routes [Object] Rails route set
+      # @yieldreturn [Hash] freshly built map when absent from the run cache
+      # @return [Hash]
+      def self.fetch_shared_map(routes)
+        context = current
+        return yield unless context
+
+        context.lock.synchronize { context.maps[routes] ||= yield.freeze }
+      end
+
       # Build the route helper lookup map from Rails named routes.
-      # Call this once in your extractor's initialize method.
+      # Called lazily on first {#resolve_route_helper} call, or eagerly by callers
+      # that pre-warm the shared map before spawning worker processes.
       #
       # Resilient to partial test doubles: any exception raised while
       # traversing Rails routes (unstubbed `application` on a double,
@@ -37,6 +87,15 @@ module Woods
         routes = safe_rails_application_routes
         return unless routes
 
+        @route_helper_map = RouteHelperResolver.fetch_shared_map(routes) { compute_route_helper_map(routes) }
+      rescue StandardError
+        # Leave @route_helper_map empty — navigation-edge extractors omit
+        # helpers whose controller/action cannot be resolved.
+        @route_helper_map = {}
+      end
+
+      def compute_route_helper_map(routes)
+        map = {}
         # Rails lazy route sets do not load when named_routes is read. Use the
         # runtime route collection reader before caching helpers, just as the
         # route extractor does. Older route sets and partial doubles still work.
@@ -47,18 +106,16 @@ module Woods
           action = route.defaults[:action]
           next unless controller && action
 
-          @route_helper_map[name.to_s] = {
+          map[name.to_s] = {
             controller: "#{controller.camelize}Controller",
             action: action,
             path: route.path.spec.to_s.gsub('(.:format)', ''),
             verb: extract_route_verb(route)
           }
         end
-      rescue StandardError
-        # Leave @route_helper_map empty — navigation-edge extractors omit
-        # helpers whose controller/action cannot be resolved.
-        @route_helper_map = {}
+        map
       end
+      private :compute_route_helper_map
 
       # True when Rails.application.routes is reachable. Probing via
       # `respond_to?` first so partial RSpec doubles that haven't
@@ -81,6 +138,7 @@ module Woods
       # @param helper_name [String] e.g., "new_post_path", "users_url"
       # @return [Hash, nil] { controller:, action:, path:, verb: } or nil if unresolvable
       def resolve_route_helper(helper_name)
+        build_route_helper_map unless @route_helper_map
         base = helper_name.sub(/_(path|url)\z/, '')
         # A real named route is authoritative even when its name resembles
         # a filesystem or asset helper. Unresolved names still produce no edge.

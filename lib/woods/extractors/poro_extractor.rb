@@ -180,6 +180,41 @@ module Woods
         []
       end
 
+      # Process-local stat-keyed cache of module declarations per file for
+      # {#standalone_modules}. Only caches static file facts; runtime ownership
+      # and concern membership are still evaluated live on every run.
+      @standalone_decl_cache = {}
+      @standalone_decl_lock = Mutex.new
+
+      class << self
+        def file_stamp(path)
+          st = File.stat(path)
+          [st.dev, st.ino, st.size, st.mtime.to_r, st.ctime.to_r]
+        rescue SystemCallError
+          nil
+        end
+
+        def cached_module_declarations(path)
+          key = file_stamp(path)
+          return nil unless key
+
+          @standalone_decl_lock.synchronize do
+            return @standalone_decl_cache[key] if @standalone_decl_cache.key?(key)
+          end
+          nil
+        end
+
+        def store_module_declarations(path, decls, expected_stamp:, started:)
+          return unless expected_stamp && expected_stamp == file_stamp(path)
+          return unless expected_stamp[3] < started - 1 && expected_stamp[4] < started - 1
+
+          @standalone_decl_lock.synchronize do
+            @standalone_decl_cache.clear if @standalone_decl_cache.size > 10_000
+            @standalone_decl_cache[expected_stamp] = decls.freeze
+          end
+        end
+      end
+
       # Recompute unclaimed module identities for includer-only reconciliation.
       # The root pipeline owns cross-family migration and source-consumption.
       #
@@ -187,10 +222,33 @@ module Woods
       def standalone_modules
         @module_discovery = new_module_discovery
         swept_files.each_with_object({}) do |file, result|
-          # Without the keyword the file declares no module; skip the parse.
-          next unless SourceFile.read(file).match?(/\bmodule\s/)
+          cached_decls = self.class.cached_module_declarations(file)
+          if cached_decls
+            next if cached_decls.empty?
 
-          units = extract_standalone_module_file(file)
+            begin
+              records = @module_discovery.call(file, analysis: { 'declarations' => cached_decls })
+              next if records.empty?
+
+              source = SourceFile.read(file)
+              units = records.map { |record| module_unit(file, source, record) }
+              units = mark(units, SWEEP_MARKER) if swept_path?(file)
+              result[file] = units unless units.empty?
+            rescue StandardError => e
+              SourceInputs::ConsumerErrors.log(self, "Failed to extract standalone module #{file}: #{e.message}")
+            end
+            next
+          end
+
+          started = Time.now.to_r
+          before_stamp = self.class.file_stamp(file)
+          source = SourceFile.read(file)
+          unless source.match?(/\bmodule\s/)
+            self.class.store_module_declarations(file, [], expected_stamp: before_stamp, started: started)
+            next
+          end
+
+          units = extract_standalone_module_file(file, source: source, expected_stamp: before_stamp, started: started)
           result[file] = units unless units.empty?
         end
       end
@@ -304,9 +362,19 @@ module Woods
         true
       end
 
-      def extract_standalone_module_file(file)
-        source = SourceFile.read(file)
+      def extract_standalone_module_file(file, source: nil, expected_stamp: nil, started: nil)
+        unless source
+          started = Time.now.to_r
+          expected_stamp = self.class.file_stamp(file)
+          source = SourceFile.read(file)
+        end
         analysis = collector.call(source)
+        module_decls = analysis.fetch('declarations', []).select do |declaration|
+          declaration['kind'] == 'module' && declaration.fetch('singleton_depth', 0).zero?
+        end
+        self.class.store_module_declarations(file, module_decls, expected_stamp: expected_stamp, started: started)
+        return [] if module_decls.empty?
+
         units = @module_discovery.call(file, analysis: analysis).map { |record| module_unit(file, source, record) }
         swept_path?(file) ? mark(units, SWEEP_MARKER) : units
       rescue StandardError => e

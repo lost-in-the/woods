@@ -3,6 +3,7 @@
 require 'json'
 require_relative '../atomic_file'
 require_relative '../index_file'
+require_relative '../extraction/inode_cache'
 require_relative 'registry'
 require_relative 'selector'
 require_relative 'collector'
@@ -63,13 +64,21 @@ module Woods
                         dynamic_singleton_scope dynamic_method_owner].freeze
 
       class << self
+        def inode_cache
+          @inode_cache ||= Woods::Extraction::InodeCache.new(max_entries: 8)
+        end
+
         # @param path [String, Pathname] cache in one generation payload
         # @return [Hash, nil] validated evidence, or nil only when absent
         # @raise [Invalid] unreadable, unsupported or invalid cache
-        def read(path)
-          return unless regular_file?(path)
+        def read(path, bytes: nil)
+          raw = bytes
+          if raw.nil?
+            return unless regular_file?(path)
 
-          data = JSON.parse(read_bytes(path), object_class: UniqueObject, allow_duplicate_key: false)
+            raw = read_bytes(path)
+          end
+          data = JSON.parse(raw, object_class: UniqueObject, allow_duplicate_key: false)
           data = data.data if data.is_a?(UniqueObject)
           validate!(data)
           data
@@ -77,17 +86,69 @@ module Woods
           raise Invalid, "Cannot read source reference cache: #{e.class}", cause: IndexFile.failure_cause(e)
         end
 
+        # Read-only cached variant used by internal extraction passes. Returns a
+        # deep-frozen validated Hash and reuses it across hardlinked generations
+        # when the open file descriptor's inode identity matches.
+        #
+        # @param path [String, Pathname]
+        # @return [Hash, nil] deep-frozen validated evidence, or nil when absent
+        # @raise [Invalid] unreadable, unsupported or invalid cache
+        def read_frozen(path)
+          return unless regular_file?(path)
+
+          open_for_read(path) do |file|
+            opened = verify_open_stat!(file)
+            cached = inode_cache.fetch(opened)
+            return cached if cached
+
+            data = read(path, bytes: read_open_bytes(file))
+            inode_cache.store(opened, data, freeze: true)
+          end
+        rescue JSON::ParserError, EncodingError, SystemCallError, IOError => e
+          raise Invalid, "Cannot read source reference cache: #{e.class}", cause: IndexFile.failure_cause(e)
+        end
+
+        def open_for_read(path, &block)
+          flags = File::RDONLY | File::NONBLOCK
+          flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
+          File.open(path, flags, &block)
+        end
+        private :open_for_read
+
+        def verify_open_stat!(file)
+          st = file.stat
+          raise Invalid, 'Source reference cache must be a regular file' unless st.file?
+          raise Invalid, 'Source reference cache exceeds size limit' if st.size > MAX_BYTES
+
+          st
+        end
+        private :verify_open_stat!
+
         # @param path [String, Pathname] destination within the new payload
         # @param data [Hash] versioned candidate and pass-owned edge evidence
         # @return [void]
         # @raise [Invalid] unsupported or invalid cache; previous bytes survive
         def write(path, data)
-          validate!(data)
+          write_with_durability(path, data, durable: true)
+        end
+
+        # Write the cache with an explicit durability flag (used by staged
+        # payload writers that issue a single `syncfs` barrier before publish).
+        #
+        # @param path [String, Pathname] destination within the new payload
+        # @param data [Hash] versioned candidate and pass-owned edge evidence
+        # @param durable [Boolean] whether to fsync this file immediately
+        # @param validate [Boolean] validate schema before writing (false only for Pass-built data)
+        # @param cache_frozen [Boolean] deep-freeze and cache written inode for read_frozen
+        # @return [void]
+        # @raise [Invalid] unsupported or invalid cache; previous bytes survive
+        def write_with_durability(path, data, durable:, validate: true)
+          validate!(data) if validate
           bytes = JSON.generate(data)
           raise Invalid, 'Source reference cache exceeds size limit' if bytes.bytesize > MAX_BYTES
 
           regular_file?(path)
-          AtomicFile.write(path, bytes)
+          AtomicFile.write(path, bytes, durable: durable)
         rescue JSON::GeneratorError, EncodingError => e
           raise Invalid, "Cannot encode source reference cache: #{e.class}"
         end
@@ -104,18 +165,18 @@ module Woods
         end
 
         def read_bytes(path)
-          flags = File::RDONLY | File::NONBLOCK
-          flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
-          File.open(path, flags) do |file|
-            raise Invalid, 'Source reference cache must be a regular file' unless file.stat.file?
-            raise Invalid, 'Source reference cache exceeds size limit' if file.stat.size > MAX_BYTES
-
-            bytes = (file.read(MAX_BYTES + 1) || '').force_encoding(Encoding::UTF_8)
-            raise Invalid, 'Source reference cache exceeds size limit' if bytes.bytesize > MAX_BYTES
-            raise Invalid, 'Source reference cache is not UTF-8' unless bytes.valid_encoding?
-
-            bytes
+          open_for_read(path) do |file|
+            verify_open_stat!(file)
+            read_open_bytes(file)
           end
+        end
+
+        def read_open_bytes(file)
+          bytes = (file.read(MAX_BYTES + 1) || '').force_encoding(Encoding::UTF_8)
+          raise Invalid, 'Source reference cache exceeds size limit' if bytes.bytesize > MAX_BYTES
+          raise Invalid, 'Source reference cache is not UTF-8' unless bytes.valid_encoding?
+
+          bytes
         end
 
         def validate!(data)

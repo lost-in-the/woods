@@ -104,14 +104,19 @@ module Woods
         absolute = File.expand_path(path, @root)
         return false unless absolute.start_with?("#{@root}/")
 
-        real_root = File.realpath(@root)
-        real = File.realpath(absolute)
+        real_root = (@real_root ||= File.realpath(@root))
+        real = realpath_for(absolute)
         real.start_with?("#{real_root}/") && PathDispatcher.poro_path?(real.delete_prefix("#{real_root}/"))
       end
 
       def under_root?(path)
-        real = File.realpath(File.expand_path(path, @root))
-        real.end_with?('.rb') && real.start_with?("#{File.realpath(@root)}/")
+        real_root = (@real_root ||= File.realpath(@root))
+        real = realpath_for(File.expand_path(path, @root))
+        real.end_with?('.rb') && real.start_with?("#{real_root}/")
+      end
+
+      def realpath_for(path)
+        (@realpath_cache ||= {})[path] ||= File.realpath(path)
       end
 
       def claimed_identity?(identifier)
@@ -128,7 +133,7 @@ module Woods
           value = result[:value]
           next unless result[:status] == :resolved && result[:target] == identifier
           next unless @lookup.class_object?(value) == (kind == :class)
-          next unless canonical_path(identifier) == File.realpath(path)
+          next unless canonical_path(identifier) == realpath_for(path)
 
           return value
         end
@@ -136,14 +141,17 @@ module Woods
       end
 
       def canonical_path(identifier)
+        cache = (@canonical_path_cache ||= {})
+        return cache[identifier] if cache.key?(identifier)
+
         parts = identifier.split('::')
         name = parts.pop
         scope = parts.empty? ? Object : @lookup.call("::#{parts.join('::')}", allow_private: true)[:value]
-        return unless @lookup.module_object?(scope)
+        return cache[identifier] = nil unless @lookup.module_object?(scope)
 
         location = CORE_SOURCE.bind(scope).call(name, false)
         file = location_file(location)
-        File.realpath(file) if file
+        cache[identifier] = file ? realpath_for(file) : nil
       end
 
       def own_methods(value, path, declarations)

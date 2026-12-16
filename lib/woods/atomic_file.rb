@@ -54,6 +54,8 @@ module Woods
     #   exists, so an existing or hardlinked inode is never mutated in place.
     # @return [void]
     DEFAULT_MODE = 0o600
+    @sequence = 0
+    @sequence_lock = Mutex.new
 
     def write(path, content, mode: DEFAULT_MODE, durable: true, replace: true)
       path = path.to_s
@@ -126,8 +128,6 @@ module Woods
     # directory) — on a payload of ten thousand files that is most of the
     # write phase's system time.
     def temp_path(directory)
-      @sequence ||= 0
-      @sequence_lock ||= Mutex.new
       n = @sequence_lock.synchronize { @sequence += 1 }
       File.join(directory, ".woods-#{Process.pid}-#{Thread.current.object_id}-#{n}.tmp")
     end

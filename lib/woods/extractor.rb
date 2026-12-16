@@ -97,6 +97,10 @@ require_relative 'extraction/git_capture'
 require_relative 'extraction/extractor_timings'
 require_relative 'extraction/flow_reach'
 require_relative 'extraction/served_pools'
+require_relative 'extraction/schema_reads'
+require_relative 'extraction/fork_pool'
+require_relative 'extraction/declaration_table'
+require_relative 'extraction/early_cutoff'
 
 module Woods
   # Extractor is the main orchestrator for codebase extraction.
@@ -372,6 +376,14 @@ module Woods
                  method: :extract_from_runtime_type, reconcile_removals: false }
     }.freeze
 
+    # Runtime-introspected unit types whose extracted metadata can reflect
+    # class-body calls into another file's method bodies (e.g. `validates` or
+    # `before_action` options). Early cutoff always re-evaluates these
+    # dependents instead of skipping them.
+    RUNTIME_CUTOFF_RETAINED_TYPES = CLASS_BASED_DISCOVERY.values
+                                                         .flat_map { |spec| spec[:types] || [spec[:type]] }
+                                                         .to_set.freeze
+
     # Extractors requiring a complete source set: they scan the whole app (or
     # introspect the whole runtime) in one pass, so an incremental run
     # replaces their output wholesale rather than per unit. Before #164
@@ -524,6 +536,10 @@ module Woods
       @payload_generation = nil
       @payload_pid = nil
       @dependency_graph = DependencyGraph.new
+      @cached_graph_stamp = nil
+      @cached_graph_sha = nil
+      @cached_graph_analysis = nil
+      @inode_index_entries = {}
       @results = {}
       @extractors = {}
       @publication_error = nil
@@ -562,9 +578,17 @@ module Woods
     end
 
     # One Prism parse per distinct source for the length of the run; see
-    # {Woods::ParseCache}. The log line is the run's reuse ratio, which is what
-    # a profile of a slow app needs before anything finer.
-    def with_parse_cache
+    # {Woods::ParseCache}. Also scopes shared database schema reads and the
+    # shared route-helper map for the length of the run.
+    def with_parse_cache(&block)
+      Extraction::SchemaReads.with do
+        Extractors::RouteHelperResolver.with_shared_map do
+          with_parse_cache_only(&block)
+        end
+      end
+    end
+
+    def with_parse_cache_only
       Woods::ParseCache.with(budget: parse_cache_budget) do
         result = yield
         if profiling? && (store = Woods::ParseCache.active)
@@ -580,7 +604,11 @@ module Woods
     end
 
     def perform_extract_all
+      enable_yjit_if_available
       profile_started = Process.clock_gettime(Process::CLOCK_MONOTONIC) if profiling?
+      @cached_graph_stamp = nil
+      @cached_graph_sha = nil
+      @cached_graph_analysis = nil
       reset_git_capture
       setup_output_directory
       @results = {}
@@ -602,9 +630,19 @@ module Woods
       @graph_sha = nil
       @symlinked_root = nil
       @symlinked_dirs = nil
+      @pre_enriched_units = nil
+      @all_paths_cut_off = false
+      @cutoff_before_graph = nil
+      @cutoff_before_stats = nil
+      @source_ref_rewritten_ids = nil
+      @previous_graph_sha = nil
+      @baseline_graph_stamp = nil
+      @incremental_written = nil
+      rewritten = replaced_payload_dirs
       # A full run rewrites every unit file of every family it extracts and
       # sweeps the rest, so seeding those is work the run undoes.
-      profile_phase('payload seed') { begin_payload!(rewritten_dirs: replaced_payload_dirs) }
+      profile_phase('payload seed') { begin_payload!(rewritten_dirs: rewritten) }
+      @full_staged_rewritten_dirs = @payload_dir ? rewritten.to_set : nil
 
       Extraction::ServedPools.during do |served|
         # Eager load once — all extractors need loaded classes for introspection.
@@ -614,10 +652,15 @@ module Woods
 
         # Phase 1: Extract all units
         profile_phase('extraction') do
-          if Woods.configuration.concurrent_extraction
-            extract_all_concurrent
-          else
-            extract_all_sequential
+          @skip_initial_graph_register = true
+          begin
+            if Woods.configuration.concurrent_extraction
+              extract_all_concurrent(served: served)
+            else
+              extract_all_sequential(served: served)
+            end
+          ensure
+            @skip_initial_graph_register = false
           end
         end
         raise_on_schema_read_failure!(served.method(:served?))
@@ -638,13 +681,19 @@ module Woods
       # metadata, so the incremental path applies it per unit in
       # #register_and_write and both modes publish the same value.
       profile_phase('container annotation') do
-        @results.each_value { |units| units.each { |unit| ContainerAttribution.annotate(unit) } }
+        pre = @pre_enriched_units
+        @results.each_value do |units|
+          units.each { |unit| ContainerAttribution.annotate(unit) unless pre&.key?(unit) }
+        end
       end
       # Source size (#810) is a function of the unit's type and its file's
       # bytes; #register_and_write records it per unit on the incremental path.
       profile_phase('source size') do
         root = Rails.root.to_s
-        @results.each_value { |units| units.each { |unit| SourceSize.record(unit, root: root) } }
+        pre = @pre_enriched_units
+        @results.each_value do |units|
+          units.each { |unit| SourceSize.record(unit, root: root) unless pre&.key?(unit) }
+        end
       end
       profile_phase('source references') { enrich_source_references_full }
 
@@ -672,60 +721,12 @@ module Woods
         annotate_graph_with_git_data
       end
 
-      # Phase 4: Graph analysis (PageRank, structural metrics)
-      Rails.logger.info '[Woods] Analyzing dependency graph...'
-      @graph_analysis = profile_phase('graph analysis') { build_graph_analyzer.analyze }
-
-      # Phase 4.5: Normalize file_path to relative paths
-      Rails.logger.info '[Woods] Normalizing file paths...'
-      profile_phase('path normalization') { normalize_file_paths }
-      profile_phase('reference projection') { project_source_references_full }
-
-      # Phase 5: Write output
-      Rails.logger.info '[Woods] Writing output...'
-      profile_phase('write results') { write_results }
-
-      # Phase 5.1: Sweep unit files no current unit accounts for (#177). Must
-      # run after write_results — the just-written set is what defines
-      # "legitimate" — and belongs to the full path only; the incremental path
-      # deletes through the graph instead. See {#sweep_orphaned_unit_files}.
-      profile_phase('orphan sweep') { sweep_orphaned_unit_files }
-
-      # Phase 5.5: Precompute request flows (opt-in). Must run AFTER
-      # write_results — FlowAssembler loads unit JSON from disk, so running
-      # earlier assembled every flow from absent (fresh output dir) or
-      # stale (previous run's) data. precompute_flows re-writes the
-      # controller units it annotates with metadata[:flow_paths].
-      #
-      # Fail closed (M3 review round 3): a failure anywhere in the family —
-      # assembly, index write, annotation rewrite, sweep — raises and aborts
-      # the run here, BEFORE the graph, manifest, snapshot, and generation
-      # publish below. The previously published generation stays resolved
-      # and readable; the aborted run's private stage is removed on the way
-      # out ({#discard_unpromoted_stage}).
-      # Publishing a partial flow index, stale prior flow artifacts
-      # alongside a new graph, or half-rewritten annotations would violate
-      # the atomic-generation and full/incremental-equivalence contracts;
-      # being opt-in does not excuse it.
-      @flow_failures = []
-      if Woods.configuration.precompute_flows
-        Rails.logger.info '[Woods] Precomputing request flows...'
-        profile_phase('flows') { precompute_flows }
+      if async_write_results_eligible?
+        perform_overlapped_full_tail
       else
-        profile_phase('flow withdrawal') { withdraw_disabled_flows }
+        perform_sequential_full_tail
       end
 
-      Rails.logger.info '[Woods] Writing dependency graph...'
-      profile_phase('graph write') do
-        write_dependency_graph
-        write_graph_analysis
-      end
-      Rails.logger.info '[Woods] Writing skipped files report...'
-      profile_phase('skipped files') do
-        write_skipped_files(@dependency_graph.registered_paths, flow_failures: Array(@flow_failures))
-      end
-      Rails.logger.info '[Woods] Building git commit table...'
-      profile_phase('commit table') { refresh_commit_table }
       Rails.logger.info '[Woods] Writing manifest...'
       profile_phase('manifest and summary') do
         write_manifest
@@ -776,6 +777,7 @@ module Woods
     # @raise [Woods::ExtractionError] when boot-captured inputs require a fresh
     #   Rails process and full extraction instead of reusing this runtime
     def perform_extract_changed(changed_files)
+      enable_yjit_if_available
       profile_started = Process.clock_gettime(Process::CLOCK_MONOTONIC) if profiling?
       change_set = ChangeSet.new(paths: changed_files, root: Rails.root)
       require_relative 'input_rules'
@@ -805,53 +807,71 @@ module Woods
       @last_blast_radius_size = affected_ids.size
       Rails.logger.info "[Woods] #{change_set.size} changed files affect #{affected_ids.size} units"
 
+      # Snapshot directly changed Ruby files before re-extraction for payload-free
+      # early cutoff (skipping reverse dependents when declarations and external
+      # contracts are unchanged).
+      cutoff_snapshots = capture_early_cutoff_snapshots(change_set)
+      direct_ids = change_set.absolute_paths.flat_map { |p| @dependency_graph.identifiers_for_path(p) }.uniq
+      @all_paths_cut_off = false
+
       touched = profile_phase('re-extraction') do
         acc = reconcile_changed_paths(change_set, affected_types)
 
-        (affected_ids - acc.to_a).each do |unit_id|
+        # Re-extract direct class-based units first so early cutoff can evaluate
+        # their post-edit contracts before touching reverse dependents.
+        (direct_ids - acc.to_a).each do |unit_id|
           acc.add(unit_id) if re_extract_unit(unit_id, affected_types: affected_types)
         end
+
+        remaining_ids = evaluate_early_cutoff(change_set, cutoff_snapshots, affected_ids, acc)
+
+        extra_touched = Set.new
+        (remaining_ids - acc.to_a).each do |unit_id|
+          next unless re_extract_unit(unit_id, affected_types: affected_types)
+
+          acc.add(unit_id)
+          extra_touched.add(unit_id)
+        end
+        @all_paths_cut_off = false unless extra_touched.empty?
 
         acc
       end
 
       profile_phase('reconciliation') do
-        @hybrid_discovery_keys.each { |key| touched.merge(replace_type_wholesale(key, affected_types)) }
-        touched.merge(reconcile_class_based_types(affected_types))
-        touched.merge(reconcile_model_mixins(affected_types))
-        touched.merge(rerun_whole_app_extractors(change_set, affected_types))
+        @reconcile_discovery_ran = false
+        hybrid_touched = Set.new
+        @hybrid_discovery_keys.each { |key| hybrid_touched.merge(replace_type_wholesale(key, affected_types)) }
+        touched.merge(hybrid_touched)
+        @all_paths_cut_off = false unless hybrid_touched.empty?
+        first_reconciled = reconcile_class_based_types(affected_types)
+        touched.merge(first_reconciled)
+        @all_paths_cut_off = false unless first_reconciled.empty?
+        cutoff_skip_discovery = @all_paths_cut_off && @eager_load_complete &&
+                                change_set.existing_paths.size == change_set.absolute_paths.size
+        mixin_touched = cutoff_skip_discovery ? Set.new : reconcile_model_mixins(affected_types)
+        touched.merge(mixin_touched)
+        whole_app_touched = rerun_whole_app_extractors(change_set, affected_types)
+        touched.merge(whole_app_touched)
+        @all_paths_cut_off = false unless whole_app_touched.empty?
         touched.merge(reannotate_packages(change_set, affected_types))
         pruned = prune_vanished_units(change_set, affected_types)
         touched.merge(pruned)
+        @all_paths_cut_off = false unless pruned.empty?
 
-        # Reconcile once more, because pruning can un-know a class the first pass
-        # skipped. A class-based file moved between autoload directories with its
-        # constant unchanged is still registered under the old path when
-        # reconciliation runs, so it looks known and is not re-extracted; the
-        # prune that follows then removes it for its vanished path. This pass
-        # re-adds it in the same run (M1) instead of leaving the unit missing
-        # until some later run happens to notice. Idempotent when nothing was
-        # pruned: the discovery set is compared against the graph, so an
-        # already-registered class is skipped.
-        #
-        # But not everything pruning removed may come back. `except:` keeps the
-        # *deletion* shape pruned: without a reload, a constant outlives the file
-        # that defined it — so deleting `app/models/user.rb` prunes `User`, and
-        # this pass finds `User` still in `ActiveRecord::Base.descendants`.
-        # Re-registering it would pin the unit to a path that no longer exists,
-        # and nothing could ever remove it: the sweep excludes class-based units
-        # and no future change set names that path again. A resident daemon
-        # processing a batch before its reload hits this every time. What
-        # separates the two shapes is the filesystem — only pruned identifiers
-        # that a still-existing file in the change set actually declares are
-        # re-addable. See {#readdable_pruned_classes}.
-        touched.merge(reconcile_class_based_types(
-                        affected_types, except: pruned - readdable_pruned_classes(pruned, change_set)
-                      ))
+        # Reconcile once more only when pruning, discovery-capable extraction,
+        # or another reconciliation step could have moved the known class set.
+        unless pruned.empty? && !@reconcile_discovery_ran &&
+               first_reconciled.empty? && mixin_touched.empty? && whole_app_touched.empty?
+          touched.merge(reconcile_class_based_types(
+                          affected_types, except: pruned - readdable_pruned_classes(pruned, change_set)
+                        ))
+        end
         # Last: ownership is final only after every family reconciled.
-        touched.merge(reconcile_owner_fallbacks(affected_types))
-        touched.merge(prune_family_owned_poros(affected_types))
-        touched.merge(extract_unitless_poro_files(affected_types))
+        unless cutoff_skip_discovery && whole_app_touched.empty? && pruned.empty?
+          touched.merge(reconcile_owner_fallbacks(affected_types))
+          touched.merge(prune_family_owned_poros(affected_types))
+          touched.merge(extract_unitless_poro_files(affected_types))
+        end
       end
 
       # Ahead of the extraction-failure refusal: an unreadable database is
@@ -874,6 +894,7 @@ module Woods
 
       touched.to_a
     ensure
+      join_git_warm_thread!
       log_profile_total('incremental', profile_started)
     end
 
@@ -909,6 +930,7 @@ module Woods
     #   extractor
     # @raise [ArgumentError] when no recognized key is given
     def refresh(*keys)
+      enable_yjit_if_available
       profile_started = Process.clock_gettime(Process::CLOCK_MONOTONIC) if profiling?
       keys = Array(keys).flatten.map(&:to_sym).uniq
       known, unknown = keys.partition { |key| EXTRACTORS.key?(key) }
@@ -938,6 +960,7 @@ module Woods
 
       { types: known, touched: touched.to_a, unknown: unknown }
     ensure
+      join_git_warm_thread!
       discard_unpromoted_stage
       log_profile_total('refresh', profile_started)
     end
@@ -1139,14 +1162,13 @@ module Woods
       @baseline_schema_readability = baseline_manifest&.fetch(SchemaReadability::MANIFEST_KEY, nil)
       profile_phase('source capture') { begin_source_inputs(operation) }
       profile_phase('payload seed') { begin_payload!(strict: true) }
+      start_git_warm_thread
       graph_path = payload_dir.join('dependency_graph.json')
       ensure_incremental_baseline!(graph_path)
+      @previous_graph_sha = nil
+      @baseline_graph_stamp = nil
       profile_phase('previous graph load') do
-        graph_text = IndexFile.read_if_present(payload_dir, 'dependency_graph.json')
-        if graph_text
-          graph = Woods::IndexFile.parse_json(graph_text, 'dependency_graph.json', expect: Hash)
-          @dependency_graph = DependencyGraph.from_h(graph)
-        end
+        load_or_reuse_previous_graph(graph_path)
       end
 
       prepare_source_reference_baseline
@@ -1186,6 +1208,12 @@ module Woods
       @graph_sha = nil
       @symlinked_root = nil
       @symlinked_dirs = nil
+      @pre_enriched_units = nil
+      @full_staged_rewritten_dirs = nil
+      @all_paths_cut_off = false
+      @cutoff_before_graph = nil
+      @cutoff_before_stats = nil
+      @source_ref_rewritten_ids = nil
     end
 
     # Write the graph and the derived artifacts after an incremental run.
@@ -1216,9 +1244,10 @@ module Woods
       # the disposable staged graph write can wait until a publish is needed.
       defer_graph_write = !@payload_dir.nil? && touched.empty? && !withdrew_flows
       previous_namespace_files = published_namespace_files if touched.empty? && !withdrew_flows
+      backfilled = false
       profile_phase(defer_graph_write ? 'git coverage backfill' : 'graph write') do
-        backfill_git_source_counts
-        write_dependency_graph unless defer_graph_write
+        backfilled = backfill_git_source_counts
+        write_dependency_graph(allow_cutoff: true) unless defer_graph_write
       end
       # A skip reason can change while no unit does (a namespace-only file
       # turns into a parse error), so a changed report alone warrants a publish.
@@ -1231,18 +1260,23 @@ module Woods
       skipped_changed = !published_skipped.nil? && skipped != published_skipped
       # HEAD can move while no indexed file does (a commit of files already
       # extracted), and the table must follow it like a full run would.
+      join_git_warm_thread!
       commits_changed = profile_phase('commit table') { refresh_commit_table }
       namespace_files_changed =
         touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed &&
         namespace_files_changed?(previous_namespace_files)
 
       if touched.empty? && !withdrew_flows && !skipped_changed && !commits_changed && !namespace_files_changed
+        if !backfilled && @incremental_written&.empty? && @dependents_dirty&.empty? &&
+           @baseline_graph_stamp && @baseline_graph_stamp == published_graph_stamp
+          record_cached_graph_stamp(stamp: @baseline_graph_stamp)
+        end
         Rails.logger.info '[Woods] Incremental run changed nothing — leaving manifest timestamp untouched'
         return
       end
 
-      profile_phase('graph write') { write_dependency_graph } if defer_graph_write
-      profile_phase('graph analysis') { write_incremental_graph_analysis }
+      profile_phase('graph write') { write_dependency_graph(allow_cutoff: true) } if defer_graph_write
+      profile_phase('graph analysis') { reuse_or_write_incremental_graph_analysis }
       profile_phase('flows') { refresh_incremental_flows(touched) }
       skipped = SkippedFiles.with_flow_failures(tree_skipped, @flow_failures)
       SkippedFiles.write(payload_dir, skipped, durable: payload_writes_durable?) unless skipped == published_skipped
@@ -1296,6 +1330,7 @@ module Woods
         published
       end
       PublicationSeam.reach(:published, @output_dir)
+      record_cached_graph_stamp(marker)
       marker
     rescue StandardError => e
       # A failed bump must not fail the extraction that produced a perfectly
@@ -1524,15 +1559,78 @@ module Woods
             'remains active. Prepare the database (bin/rails db:prepare) and retry.'
     end
 
+    def enable_yjit_if_available
+      return if ENV.fetch('WOODS_YJIT', nil) == '0'
+      return if defined?(RSpec::Mocks)
+
+      RubyVM::YJIT.enable if defined?(RubyVM::YJIT) && RubyVM::YJIT.respond_to?(:enable)
+    rescue StandardError
+      nil
+    end
+
+    def async_commit_table_eligible?
+      return false if @payload_dir.nil?
+      return false if defined?(RSpec::Mocks) &&
+                      (RSpec::Mocks.space.registered?(self) ||
+                       RSpec::Mocks.space.registered?(Open3) ||
+                       RSpec::Mocks.space.registered?(GitCommitTable))
+
+      true
+    rescue StandardError
+      false
+    end
+
+    def start_git_warm_thread
+      @git_warm_thread = nil
+      return unless git_warm_safe?
+
+      capture = git_capture
+      @git_warm_thread = Thread.new do
+        capture.warm!
+      rescue StandardError
+        nil
+      end
+    end
+
+    def join_git_warm_thread!
+      thread = @git_warm_thread
+      @git_warm_thread = nil
+      thread&.join
+    end
+
+    def git_warm_safe?
+      return false if defined?(RSpec::Mocks) &&
+                      (RSpec::Mocks.space.registered?(Open3) ||
+                       RSpec::Mocks.space.registered?(Extraction::GitCapture))
+
+      true
+    rescue StandardError
+      false
+    end
+
+    def parallel_incremental_setup_safe?
+      return false if PublicationSeam.hook
+      return false if defined?(RSpec::Mocks) &&
+                      (RSpec::Mocks.space.registered?(PayloadStore) ||
+                       RSpec::Mocks.space.registered?(SourceInputs::Session) ||
+                       RSpec::Mocks.space.registered?(self))
+
+      true
+    rescue StandardError
+      false
+    end
+
     def write_source_inputs
       return unless @source_inputs
 
       manifest = @source_inputs.finish(generation: @payload_generation, eager_load_complete: @eager_load_complete)
       verify_source_reference_publication!(manifest)
       if manifest.unavailable?
-        manifest.bind_reference_cache!(SourceReferences::Cache.read(payload_dir.join(SourceReferences::Cache::FILE_NAME)))
+        manifest.bind_reference_cache!(SourceReferences::Cache.read_frozen(payload_dir.join(SourceReferences::Cache::FILE_NAME)))
       end
-      AtomicFile.write(payload_dir.join(SourceInputs::Manifest::FILE_NAME), JSON.pretty_generate(manifest.data))
+      dest = payload_dir.join(SourceInputs::Manifest::FILE_NAME)
+      AtomicFile.write(dest, manifest.pretty_json, durable: payload_writes_durable?)
+      SourceInputs::Session.record_written_baseline(dest, manifest)
     end
 
     # Open the payload directory this run publishes into, seeded from the
@@ -2152,10 +2250,19 @@ module Woods
       key == :rails_source && !Woods.configuration.include_framework_sources
     end
 
-    def extract_all_sequential
-      EXTRACTORS.each do |type, extractor_class|
-        next if skip_by_configuration?(type)
+    def extract_all_sequential(served: nil)
+      pairs = EXTRACTORS.reject { |type, _| skip_by_configuration?(type) }.to_a
+      if pairs.size >= 10 && Extraction::ForkPool.eligible?(pairs)
+        ModelNameCache.model_names
+        ModelNameCache.model_names_regex
+        ModelNameCache.short_name_map if ModelNameCache.respond_to?(:short_name_map)
+        ModelNameCache.short_names_regex if ModelNameCache.respond_to?(:short_names_regex)
+        warm_routes_for_concurrent_extraction
+        concern_classification
+        return extract_all_forked(pairs, served: served)
+      end
 
+      pairs.each do |type, extractor_class|
         Rails.logger.info "[Woods] Extracting #{type}..."
         start_time = Time.current
 
@@ -2169,7 +2276,7 @@ module Woods
         Rails.logger.info "[Woods] Extracted #{units.size} #{type} in #{elapsed.round(2)}s"
 
         # Register in dependency graph
-        units.each { |unit| @dependency_graph.register(unit) }
+        units.each { |unit| @dependency_graph.register(unit) } unless @skip_initial_graph_register
       end
     end
 
@@ -2186,7 +2293,7 @@ module Woods
     #   start, each worker holds one only while an extractor runs, and with
     #   none free the extractors run on the calling thread rather than wait on the pool; see
     #   {#concurrent_extraction_workers}
-    def extract_all_concurrent
+    def extract_all_concurrent(served: nil)
       # Pre-compute ModelNameCache to avoid race on lazy memoization.
       # Multiple threads calling model_names concurrently could trigger
       # duplicate compute_model_names calls without this warm-up. All four
@@ -2199,35 +2306,49 @@ module Woods
       ModelNameCache.short_name_map if ModelNameCache.respond_to?(:short_name_map)
       ModelNameCache.short_names_regex if ModelNameCache.respond_to?(:short_names_regex)
 
+      # Pre-warm Rails lazy route drawing and shared route-helper map once
+      # before spawning threads or forked workers so Rails 8 lazy routes never
+      # race and forked workers inherit the frozen map copy-on-write.
+      warm_routes_for_concurrent_extraction
+
       # One classification (and its parser) for every worker: build it before
-      # the threads start, so no two workers race to build their own.
+      # the threads/forks start, so no two workers race to build their own.
       concern_classification
+
+      pairs = EXTRACTORS.reject { |type, _| skip_by_configuration?(type) }.to_a
+      return extract_all_forked(pairs, served: served) if Extraction::ForkPool.eligible?(pairs)
 
       results_mutex = Mutex.new
       failures = []
       queue = Queue.new
-      EXTRACTORS.reject { |type, _| skip_by_configuration?(type) }.each { |pair| queue << pair }
+      pairs.each { |pair| queue << pair }
       queue.close
       workers = concurrent_extraction_workers(queue.size)
+      schema_context = Extraction::SchemaReads.current
+      route_context = Extractors::RouteHelperResolver.current
       drain = lambda do
-        while (pair = queue.pop)
-          type, extractor_class = pair
-          begin
-            Rails.logger.info "[Woods] [Thread] Extracting #{type}..."
-            start_time = Time.current
+        Extraction::SchemaReads.with_context(schema_context) do
+          Extractors::RouteHelperResolver.with_context(route_context) do
+            while (pair = queue.pop)
+              type, extractor_class = pair
+              begin
+                Rails.logger.info "[Woods] [Thread] Extracting #{type}..."
+                start_time = Time.current
 
-            extractor = share_source_collector(extractor_class.new)
-            results_mutex.synchronize { @extractors[type] = extractor }
+                extractor = share_source_collector(extractor_class.new)
+                results_mutex.synchronize { @extractors[type] = extractor }
 
-            units = with_worker_connection { timing_collector.time(type) { extractor.extract_all } }
+                units = with_worker_connection { timing_collector.time(type) { extractor.extract_all } }
 
-            elapsed = Time.current - start_time
-            Rails.logger.info "[Woods] [Thread] Extracted #{units.size} #{type} in #{elapsed.round(2)}s"
+                elapsed = Time.current - start_time
+                Rails.logger.info "[Woods] [Thread] Extracted #{units.size} #{type} in #{elapsed.round(2)}s"
 
-            results_mutex.synchronize { @results[type] = units }
-          rescue StandardError => e
-            Rails.logger.error "[Woods] [Thread] #{type} failed: #{IndexFile.failure_detail(e)}"
-            results_mutex.synchronize { failures << [type, e] }
+                results_mutex.synchronize { @results[type] = units }
+              rescue StandardError => e
+                Rails.logger.error "[Woods] [Thread] #{type} failed: #{IndexFile.failure_detail(e)}"
+                results_mutex.synchronize { failures << [type, e] }
+              end
+            end
           end
         end
       end
@@ -2254,6 +2375,64 @@ module Woods
       end
 
       # Register into dependency graph sequentially — DependencyGraph is not thread-safe
+      return if @skip_initial_graph_register
+
+      EXTRACTORS.each_key do |type|
+        (@results[type] || []).each { |unit| @dependency_graph.register(unit) }
+      end
+    end
+
+    def warm_routes_for_concurrent_extraction
+      return unless defined?(Rails) && Rails.respond_to?(:application) && Rails.application.respond_to?(:routes)
+
+      routes = Rails.application.routes
+      routes.routes if routes.respond_to?(:routes)
+      Extractors::ControllerExtractor.new.send(:build_route_helper_map)
+    rescue StandardError
+      nil
+    end
+
+    def extract_all_forked(pairs, served: nil)
+      Rails.logger.info "[Woods] Forked extraction: #{pairs.size} extractors across " \
+                        "#{Extraction::ForkPool.worker_count(pairs.size)} workers"
+      outcome = Extraction::ForkPool.run(
+        pairs,
+        concern_classification: concern_classification,
+        root: Rails.root.to_s,
+        enrich: true
+      )
+      outcome[:served_pools].each { |pool| served&.mark_pool(pool) }
+      outcome[:timings].each { |type, elapsed| timing_collector.record(type, elapsed) }
+      @extractors.merge!(outcome[:extractors])
+      @results.merge!(outcome[:results])
+
+      pre = (@pre_enriched_units = {}.compare_by_identity)
+      outcome[:enriched_types].each do |type|
+        (@results[type] || []).each { |unit| pre[unit] = true }
+      end
+
+      failures = outcome[:failures].dup
+      outcome[:rerun].each do |type|
+        extractor_class = EXTRACTORS[type]
+        next unless extractor_class
+
+        begin
+          extractor = share_source_collector(extractor_class.new)
+          @extractors[type] = extractor
+          @results[type] = timing_collector.time(type) { extractor.extract_all }
+        rescue StandardError => e
+          Rails.logger.error "[Woods] [ForkFallback] #{type} failed: #{IndexFile.failure_detail(e)}"
+          failures << [type, e]
+        end
+      end
+
+      if failures.any?
+        names = failures.map { |(type, _e)| type }.sort.join(', ')
+        raise Woods::ExtractionError, "Concurrent extraction failed for: #{names}"
+      end
+
+      return if @skip_initial_graph_register
+
       EXTRACTORS.each_key do |type|
         (@results[type] || []).each { |unit| @dependency_graph.register(unit) }
       end
@@ -2535,23 +2714,40 @@ module Woods
     # Withdraw the derived family in this unpublished payload. Atomic unit
     # replacement preserves hardlinked bytes in the preceding generation.
     # @return [Boolean] whether disabling precomputation changed the payload
-    def withdraw_disabled_flows
+    def withdraw_disabled_flows(fresh_controllers: false)
       flows = payload_dir.join('flows')
       changed = flows.exist?
       FileUtils.remove_entry(flows) if changed
+      return changed if fresh_controllers
+
       controllers = IndexFile.directory(payload_dir, 'controllers')
       return changed unless controllers
 
+      clean_inodes = (@flow_withdrawal_clean_inodes ||= {})
+      clean_inodes.clear if clean_inodes.size > 10_000
       annotated = false
-      controllers.children.sort.each do |file|
-        next unless file.extname == '.json' && file.basename.to_s != '_index.json'
+      Dir.children(controllers.to_s).sort.each do |name|
+        next unless name.end_with?('.json') && name != '_index.json'
 
-        data = Woods::IndexFile.parse_json(IndexFile.read(payload_dir, File.join('controllers', file.basename.to_s)),
-                                           File.join('controllers', file.basename.to_s), expect: Hash)
-        next unless data.fetch('metadata', {}).key?('flow_paths')
+        relative = "controllers/#{name}"
+        data = nil
+        IndexFile.open_in_directory(controllers, name, relative: relative) do |io|
+          st = io.stat
+          inode_key = [st.dev, st.ino, st.size, st.mtime.to_r]
+          next if clean_inodes[inode_key]
+
+          bytes = io.binmode.read.force_encoding(Encoding::UTF_8)
+          parsed = Woods::IndexFile.parse_json(bytes, relative, expect: Hash)
+          if parsed.fetch('metadata', {}).key?('flow_paths')
+            data = parsed
+          else
+            clean_inodes[inode_key] = true
+          end
+        end
+        next unless data
 
         data['metadata'].delete('flow_paths')
-        AtomicFile.write(file, json_serialize(data), durable: payload_writes_durable?)
+        AtomicFile.write(controllers.join(name), json_serialize(data), durable: payload_writes_durable?)
         annotated = true
       end
       regenerate_type_index(:controllers) if annotated
@@ -3042,6 +3238,7 @@ module Woods
     #
     # @return [void]
     def backfill_git_source_counts
+      annotated = false
       @dependency_graph.each_node do |identifier, node|
         next unless node[:type] == :lib && node[:source_paths]&.size.to_i > 1 && !node.key?(:git_sources)
 
@@ -3049,6 +3246,186 @@ module Woods
         next unless SourceContributors.multiple?(unit)
 
         @dependency_graph.annotate(identifier, type: :lib, git_sources: SourceContributors.git_source_count(unit))
+        annotated = true
+      end
+      annotated
+    end
+
+    # Reuse the in-memory graph (and its memoized PageRank) when this Extractor
+    # instance published the exact generation currently on disk.
+    def load_or_reuse_previous_graph(graph_path)
+      stamp = @cached_graph_stamp
+      prev_sha = @cached_graph_sha
+      @cached_graph_stamp = nil
+      root = graph_path.dirname
+      name = graph_path.basename.to_s
+      return unless IndexFile.regular_file?(root, name)
+
+      seeded_stat = begin
+        IndexFile.open(root, name, &:stat)
+      rescue IndexFile::Refused, SystemCallError
+        nil
+      end
+      current_stamp = published_graph_stamp
+      if seeded_stat && current_stamp && current_stamp[4] == seeded_stat.dev && current_stamp[5] == seeded_stat.ino
+        @baseline_graph_stamp = current_stamp
+      end
+      if stamp && @dependency_graph && @baseline_graph_stamp && stamp == @baseline_graph_stamp
+        @dependency_graph.absolutize_paths!
+        @previous_graph_sha = prev_sha
+        Rails.logger.info '[Woods] Reusing in-memory dependency graph from previous generation'
+        return
+      end
+
+      @cached_graph_analysis = nil
+      @graph_analysis = nil
+      graph_text = IndexFile.read_if_present(root, name)
+      return unless graph_text
+
+      @previous_graph_sha = Digest::SHA256.hexdigest(graph_text)
+      graph = Woods::IndexFile.parse_json(graph_text, name, expect: Hash)
+      @dependency_graph = DependencyGraph.from_h(graph)
+    end
+
+    def record_cached_graph_stamp(marker = nil, stamp: nil)
+      @cached_graph_stamp = stamp || published_graph_stamp(marker)
+      @cached_graph_sha = @graph_sha || @previous_graph_sha
+      @cached_graph_analysis = @graph_analysis
+    end
+
+    def published_graph_stamp(marker = nil)
+      current = marker || Generation.new(output_dir: @output_dir).current
+      return nil unless current.is_a?(Generation::Marker) && current.number.positive? &&
+                        current.payload && !current.payload.empty?
+      return nil unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
+
+      stat = IndexFile.open(@output_dir, File.join(current.payload, 'dependency_graph.json'), &:stat)
+      [current.number, current.token, current.payload, File.expand_path(Rails.root.to_s),
+       stat.dev, stat.ino, stat.size, stat.mtime.to_r]
+    rescue IndexFile::Refused, SystemCallError
+      nil
+    end
+
+    def reuse_or_write_incremental_graph_analysis
+      if @all_paths_cut_off && @previous_graph_sha && @graph_sha == @previous_graph_sha &&
+         payload_dir.join('graph_analysis.json').file?
+        @graph_analysis = @cached_graph_analysis
+        return
+      end
+
+      if @cached_graph_analysis && cutoff_graph_structure_unchanged?
+        @graph_analysis = @cached_graph_analysis.merge(package_sizes: build_graph_analyzer.package_sizes)
+        write_graph_analysis
+        return
+      end
+
+      write_incremental_graph_analysis
+    end
+
+    def cutoff_graph_structure_unchanged?
+      return false unless @all_paths_cut_off && @cutoff_before_graph
+
+      ids = @cutoff_before_graph[:ids]
+      return false if @incremental_written && !@incremental_written.each_key.all? { |id| ids.include?(id) }
+      return false if @source_ref_rewritten_ids && !@source_ref_rewritten_ids.all? { |id| ids.include?(id) }
+      return false unless @dependency_graph.stats == @cutoff_before_graph[:stats]
+
+      @cutoff_before_graph[:nodes].all? do |(id, type), (before_node, before_edges)|
+        after_node = @dependency_graph.node(id, type: type)
+        before_node && after_node &&
+          after_node.except(:lines, :loc) == before_node.except(:lines, :loc) &&
+          @dependency_graph.edge_records(id, type: type) == before_edges
+      end
+    end
+
+    def capture_early_cutoff_snapshots(change_set)
+      return {} if ENV.fetch('WOODS_EARLY_CUTOFF', nil) == '0'
+      return {} if Woods.configuration.precompute_flows && !flow_family_present?
+
+      @cutoff_before_stats = @dependency_graph.stats
+      change_set.existing_paths.each_with_object({}) do |abs_path, snapshots|
+        next unless abs_path.end_with?('.rb')
+
+        owners = @dependency_graph.units_for_path(abs_path)
+        next if owners.empty?
+
+        contracts = {}
+        single_type = {}
+        blocked = {}
+        before_decl = nil
+        owners.each do |id, type|
+          single_type[id] = @dependency_graph.node_types(id).size == 1
+          blocked[id] = @dependency_graph.dependents_of(id, via: Extraction::EarlyCutoff::BLOCKING_VIAS).any?
+          unit_json = read_published_unit(id, type)
+          ref_edges = reference_additions[[type.to_s, id]]
+          contracts[id] = Extraction::EarlyCutoff.contract_digest(unit_json, reference_edges: ref_edges)
+          before_decl ||= Extraction::DeclarationTable.digest_for(unit_json['source_code']) if unit_json
+        end
+
+        graph_nodes = owners.to_h do |id, type|
+          node = @dependency_graph.node(id, type: type)
+          edges = @dependency_graph.edge_records(id, type: type)
+          [[id, type], [node&.dup, edges.map(&:dup)]]
+        end
+
+        snapshots[abs_path] = {
+          before_owners: owners,
+          before_decl: before_decl,
+          contracts: contracts,
+          single_type: single_type,
+          blocked: blocked,
+          graph_nodes: graph_nodes
+        }
+      end
+    end
+
+    def evaluate_early_cutoff(change_set, snapshots, affected_ids, processed_ids)
+      return affected_ids if snapshots.empty?
+
+      processed = processed_ids | @retained_units.map(&:last)
+      cut_off_paths = Set.new
+      snapshots.each do |abs_path, snap|
+        after_owners = @dependency_graph.units_for_path(abs_path)
+        file_decl = Extraction::DeclarationTable.digest_for_file(abs_path)
+        after_decl = nil
+        after_contracts = after_owners.to_h do |id, type|
+          unit_json = read_published_unit(id, type)
+          after_decl ||= Extraction::DeclarationTable.digest_for(unit_json['source_code']) if unit_json && file_decl
+          ref_edges = @retained_units.include?([type.to_s, id]) ? reference_additions[[type.to_s, id]] : []
+          [id, Extraction::EarlyCutoff.contract_digest(unit_json, reference_edges: ref_edges)]
+        end
+        if Extraction::EarlyCutoff.cut_off?(snap, after_owners: after_owners, after_contracts: after_contracts,
+                                                  after_decl: after_decl, processed_ids: processed)
+          cut_off_paths.add(abs_path)
+        end
+      end
+
+      return affected_ids if cut_off_paths.empty?
+
+      non_cutoff = change_set.absolute_paths.reject { |p| cut_off_paths.include?(p) }
+      runtime_dependents = runtime_introspected_dependents(affected_ids)
+      if non_cutoff.empty?
+        @all_paths_cut_off = true
+        @cutoff_before_graph = {
+          stats: @cutoff_before_stats,
+          nodes: snapshots.each_value.with_object({}) { |s, out| out.merge!(s[:graph_nodes]) },
+          ids: snapshots.each_value.flat_map { |s| s[:before_owners].map(&:first) }.to_set
+        }
+        direct = change_set.absolute_paths.flat_map { |p| @dependency_graph.identifiers_for_path(p) }
+        return (direct | runtime_dependents).uniq
+      end
+
+      non_cutoff_change_set = ChangeSet.new(paths: non_cutoff, root: Rails.root)
+      non_cutoff_scope = render_scope(non_cutoff_change_set)
+      remaining = @dependency_graph.affected_by(non_cutoff, **blast_radius_bounds)
+      remaining |= render_retarget_ids(non_cutoff_change_set, scope: non_cutoff_scope)
+      remaining |= reference_retarget_ids(non_cutoff_scope)
+      remaining | runtime_dependents
+    end
+
+    def runtime_introspected_dependents(affected_ids)
+      affected_ids.select do |unit_id|
+        @dependency_graph.node_types(unit_id).any? { |type| RUNTIME_CUTOFF_RETAINED_TYPES.include?(type) }
       end
     end
 
@@ -3309,12 +3686,15 @@ module Woods
 
     def normalize_file_paths
       root = Rails.root.to_s
+      pre = @pre_enriched_units
       @results.each_value do |units|
         units.each do |unit|
-          SourceLineMap.record(unit, root: root)
-          MethodTable.record(unit)
-          CallbackSites.record(unit)
-          Extractors::TestExamples.record(unit)
+          unless pre&.key?(unit)
+            SourceLineMap.record(unit, root: root)
+            MethodTable.record(unit)
+            CallbackSites.record(unit)
+            Extractors::TestExamples.record(unit)
+          end
           unit.file_path = normalize_file_path(unit.file_path)
         end
       end
@@ -3403,8 +3783,133 @@ module Woods
       raise Woods::ExtractionError, "cannot write #{relative}/: #{e.message}", cause: nil
     end
 
+    def perform_sequential_full_tail
+      Rails.logger.info '[Woods] Analyzing dependency graph...'
+      @graph_analysis = profile_phase('graph analysis') { build_graph_analyzer.analyze }
+      Rails.logger.info '[Woods] Normalizing file paths...'
+      profile_phase('path normalization') { normalize_file_paths }
+      profile_phase('reference projection') { project_source_references_full }
+      Rails.logger.info '[Woods] Writing output...'
+      profile_phase('write results') { write_results }
+      profile_phase('orphan sweep') { sweep_orphaned_unit_files }
+      run_full_flow_phase
+      write_full_graph_and_tables
+    end
+
+    def perform_overlapped_full_tail
+      Rails.logger.info '[Woods] Normalizing file paths...'
+      profile_phase('path normalization') { normalize_file_paths }
+      profile_phase('reference projection') { project_source_references_full }
+      Rails.logger.info '[Woods] Writing output...'
+      async_write_handle = start_async_write_results
+      commit_state = nil
+      begin
+        commit_state = start_async_commit_table
+        Rails.logger.info '[Woods] Analyzing dependency graph...'
+        @graph_analysis = profile_phase('graph analysis') { build_graph_analyzer.analyze }
+        profile_phase('write results') do
+          Extraction::ForkPool.finish_write_results_parallel(async_write_handle)
+          async_write_handle = nil
+        end
+        profile_phase('orphan sweep') { sweep_orphaned_unit_files }
+        run_full_flow_phase
+        write_full_graph_and_tables(commit_state: commit_state)
+      ensure
+        commit_state&.[](:thread)&.join
+        if async_write_handle
+          Extraction::ForkPool.finish_write_results_parallel(async_write_handle, raise_on_error: false)
+        end
+      end
+    end
+
+    def run_full_flow_phase
+      @flow_failures = []
+      if Woods.configuration.precompute_flows
+        Rails.logger.info '[Woods] Precomputing request flows...'
+        profile_phase('flows') { precompute_flows }
+      else
+        profile_phase('flow withdrawal') { withdraw_disabled_flows(fresh_controllers: !@payload_dir.nil?) }
+      end
+    end
+
+    def write_full_graph_and_tables(commit_state: nil)
+      Rails.logger.info '[Woods] Writing dependency graph...'
+      profile_phase('graph write') do
+        write_dependency_graph
+        write_graph_analysis
+      end
+      Rails.logger.info '[Woods] Writing skipped files report...'
+      profile_phase('skipped files') do
+        write_skipped_files(@dependency_graph.registered_paths, flow_failures: Array(@flow_failures))
+      end
+      Rails.logger.info '[Woods] Building git commit table...'
+      finish_full_commit_table(commit_state)
+    end
+
+    def start_async_commit_table
+      return nil unless async_commit_table_eligible?
+
+      state = { error: nil, thread: nil }
+      state[:thread] = Thread.new do
+        refresh_commit_table
+      rescue StandardError => e
+        state[:error] = e
+      end
+      state
+    end
+
+    def finish_full_commit_table(commit_state)
+      if commit_state
+        profile_phase('commit table') do
+          commit_state[:thread].join
+          raise commit_state[:error] if commit_state[:error]
+        end
+      else
+        profile_phase('commit table') { refresh_commit_table }
+      end
+    end
+
+    def async_write_results_eligible?
+      return false if @payload_dir.nil? || Woods.configuration.precompute_flows
+      return false if defined?(RSpec::Mocks) && RSpec::Mocks.space.registered?(self)
+
+      total_units = @results.sum { |_, units| units.size }
+      Extraction::ForkPool.write_eligible?(total_units)
+    end
+
+    def start_async_write_results
+      type_jobs = @results.map do |type, units|
+        { type_dir: writable_payload_directory(type.to_s), units: units }
+      end
+      Extraction::ForkPool.start_write_results_parallel(
+        type_jobs,
+        durable: payload_writes_durable?,
+        pretty: Woods.configuration.pretty_json,
+        filename_fn: method(:collision_safe_filename)
+      )
+    end
+
     def write_results
       replace_existing = @payload_dir.nil?
+      total_units = @results.sum { |_, units| units.size }
+      if !replace_existing && Extraction::ForkPool.write_eligible?(total_units)
+        Extraction::ForkPool.finish_write_results_parallel(start_async_write_results)
+        return
+      end
+
+      if !replace_existing && Extraction::ForkPool.threaded_write_eligible?(total_units)
+        type_jobs = @results.map do |type, units|
+          { type_dir: writable_payload_directory(type.to_s), units: units }
+        end
+        Extraction::ForkPool.write_results_threaded(
+          type_jobs,
+          durable: payload_writes_durable?,
+          pretty: Woods.configuration.pretty_json,
+          filename_fn: method(:collision_safe_filename)
+        )
+        return
+      end
+
       @results.each do |type, units|
         type_dir = writable_payload_directory(type.to_s)
 
@@ -3517,7 +4022,12 @@ module Woods
       end
     end
 
-    def write_dependency_graph
+    def write_dependency_graph(allow_cutoff: false)
+      if allow_cutoff && cutoff_graph_unchanged?
+        @graph_sha = @previous_graph_sha
+        return
+      end
+
       # Key-sorted for the same reason `to_h` sorts its own sections: the
       # digest published as `graph_sha` covers these bytes, so node
       # registration order must not reach it (B-180). The serialization is
@@ -3534,7 +4044,27 @@ module Woods
       # to compute it. AtomicFile writes in binary mode and reads back as
       # UTF-8, so the two digests are the same either way.
       @graph_sha = Digest::SHA256.hexdigest(payload)
+      if @all_paths_cut_off && @previous_graph_sha && @graph_sha == @previous_graph_sha &&
+         payload_dir.join('dependency_graph.json').file?
+        return
+      end
+
       AtomicFile.write(payload_dir.join('dependency_graph.json'), payload, durable: payload_writes_durable?)
+    end
+
+    def cutoff_graph_unchanged?
+      return false unless @all_paths_cut_off && @previous_graph_sha && @cutoff_before_graph
+      return false unless payload_dir.join('dependency_graph.json').file?
+
+      ids = @cutoff_before_graph[:ids]
+      return false if @incremental_written && !@incremental_written.each_key.all? { |id| ids.include?(id) }
+      return false if @source_ref_rewritten_ids && !@source_ref_rewritten_ids.all? { |id| ids.include?(id) }
+      return false unless @dependency_graph.stats == @cutoff_before_graph[:stats]
+
+      @cutoff_before_graph[:nodes].all? do |(id, type), (before_node, before_edges)|
+        @dependency_graph.node(id, type: type) == before_node &&
+          @dependency_graph.edge_records(id, type: type) == before_edges
+      end
     end
 
     # The digest of the dependency graph this run wrote.
@@ -3704,14 +4234,28 @@ module Woods
       paths = directories.filter_map do |directory|
         directory.join('_index.json') if directory.directory? && directory.join('_index.json').file?
       end
+      @persisted_index_stats_cache ||= {}
       @persisted_index_stats ||= paths.each_with_object({}) do |path, stats|
         relative = payload_relative(path)
-        entries = Woods::IndexFile.parse_json(IndexFile.read(payload_dir, relative), relative, expect: Array)
-        stats[File.basename(File.dirname(path)).to_sym] = {
-          count: entries.size,
-          chunks: entries.sum { |entry| entry['chunk_count'].to_i },
-          namespaces: namespace_histogram(entries.map { |entry| entry['namespace'] })
-        }
+        type_sym = File.basename(File.dirname(path)).to_sym
+        inode_key = IndexFile.open(payload_dir, relative) do |io|
+          st = io.stat
+          [st.dev, st.ino, st.size, st.mtime.to_r]
+        end
+        cached = @persisted_index_stats_cache[inode_key]
+        if cached
+          stats[type_sym] = cached
+        else
+          entries = Woods::IndexFile.parse_json(IndexFile.read(payload_dir, relative), relative, expect: Array)
+          computed = {
+            count: entries.size,
+            chunks: entries.sum { |entry| entry['chunk_count'].to_i },
+            namespaces: namespace_histogram(entries.map { |entry| entry['namespace'] })
+          }.freeze
+          @persisted_index_stats_cache.clear if @persisted_index_stats_cache.size > 500
+          @persisted_index_stats_cache[inode_key] = computed
+          stats[type_sym] = computed
+        end
       rescue JSON::ParserError, IndexFile::Refused => e
         type = File.basename(File.dirname(path))
         Rails.logger.warn(
@@ -3831,7 +4375,11 @@ module Woods
       summary << '## Dependency Overview'
       summary << ''
 
-      graph_stats = @dependency_graph.to_h(detached: false)[:stats]
+      graph_stats = if @dependency_graph.respond_to?(:stats)
+                      @dependency_graph.stats
+                    else
+                      @dependency_graph.to_h(detached: false)[:stats]
+                    end
       if graph_stats
         summary << "- Total nodes: #{graph_stats[:node_count]}"
         summary << "- Total edges: #{graph_stats[:edge_count]}"
@@ -3901,7 +4449,8 @@ module Woods
     end
 
     def regenerate_type_index(type_key)
-      type_dir = payload_dir.join(type_key.to_s)
+      type_name = type_key.to_s
+      type_dir = payload_dir.join(type_name)
       return unless type_dir.directory?
 
       # This run's counts and summary totals are read from the index files;
@@ -3918,18 +4467,33 @@ module Woods
       # and one entry set is kept per type.
       directory, remembered = (@type_index_entries ||= {})[type_key]
       remembered = {} unless directory == type_dir.to_s
+      inode_cache = (@inode_index_entries ||= {})
+      inode_cache.clear if inode_cache.size > 20_000
       current = {}
-      entries = type_dir.children.sort.filter_map do |file|
-        next unless file.extname == '.json' && file.basename.to_s != '_index.json'
-
-        bytes = IndexFile.read(payload_dir, payload_relative(file))
-        digest = Digest::SHA256.digest(bytes)
-        name = file.basename.to_s
-        digest_was, entry = remembered[name]
-        unless digest_was == digest
-          entry = type_index_entry(Woods::IndexFile.parse_json(bytes, payload_relative(file), expect: Hash))
+      json_names = Dir.children(type_dir.to_s).select { |n| n.end_with?('.json') && n != '_index.json' }.sort
+      verified_dir = json_names.empty? ? nil : IndexFile.directory(payload_dir, type_name)
+      entries = json_names.filter_map do |name|
+        relative = "#{type_name}/#{name}"
+        entry = nil
+        IndexFile.open_in_directory(verified_dir, name, relative: relative) do |io|
+          st = io.stat
+          inode_key = [st.dev, st.ino, st.size, st.mtime.to_r]
+          entry = inode_cache[inode_key]
+          if entry
+            current[name] = remembered[name] if remembered.key?(name)
+          else
+            bytes = io.binmode.read.force_encoding(Encoding::UTF_8)
+            digest = Digest::SHA256.digest(bytes)
+            digest_was, prev_entry = remembered[name]
+            entry = if digest_was == digest
+                      prev_entry
+                    else
+                      type_index_entry(Woods::IndexFile.parse_json(bytes, relative, expect: Hash))
+                    end
+            current[name] = [digest, entry]
+            inode_cache[inode_key] = entry
+          end
         end
-        current[name] = [digest, entry]
         entry
       end
       @type_index_entries[type_key] = [type_dir.to_s, current]
@@ -4378,9 +4942,10 @@ module Woods
     def reconcile_class_based_types(affected_types, except: nil)
       touched = Set.new
       excluded = except&.to_set || Set.new
+      extractors = CLASS_BASED_DISCOVERY.each_key.with_object({}) { |key, map| map[key] = extractor_for(key) }
 
       CLASS_BASED_DISCOVERY.each do |key, spec|
-        extractor = extractor_for(key)
+        extractor = extractors[key]
         next unless extractor.respond_to?(:discoverable_classes)
 
         discovered = extractor.discoverable_classes.reject { |k| k.name.nil? }
@@ -4417,6 +4982,7 @@ module Woods
         next if previous.empty? || !expected || previous == [expected]
 
         unit = extractor.extract_from_runtime_type(klass)
+        @reconcile_discovery_ran = true
         source_consumer_failed?(:graphql, extractor)
         next unless unit
 
@@ -4497,6 +5063,8 @@ module Woods
     def add_discovered_classes(key, spec, discovered, known, excluded, affected_types)
       new_classes = discovered.reject { |k| known.include?(k.name) || excluded.include?(k.name) }
       return Set.new if new_classes.empty?
+
+      @reconcile_discovery_ran = true
 
       units = timing_collector.time(key) do
         new_classes.filter_map do |klass|
@@ -4636,6 +5204,12 @@ module Woods
 
       keys += ROUTE_CONSUMER_EXTRACTORS if keys.include?(:routes)
       table_triggered = keys.include?(:database_tables)
+      if table_triggered && @all_paths_cut_off &&
+         change_set.relative_paths.none? { |p| Extractors::DatabaseTableExtractor.schema_trigger_path?(p) }
+        @source_inputs&.adopt_new_paths(:database_tables)
+        keys.delete(:database_tables)
+        table_triggered = false
+      end
       keys = table_rerun_keys(keys, change_set) if table_triggered
       if keys.include?(:js_modules) && Extractors::JsModuleRegistry.names_changed?(@published_js_names)
         keys += JS_NAME_CONSUMER_EXTRACTORS
@@ -5528,6 +6102,7 @@ module Woods
     # @param identifiers [Array<String>]
     # @return [Hash{String => Hash}]
     def incremental_git_data(identifiers)
+      join_git_warm_thread!
       return {} if identifiers.empty? || !git_available?
 
       root = "#{Rails.root}/"

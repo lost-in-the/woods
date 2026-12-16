@@ -3,6 +3,7 @@
 require 'monitor'
 require 'pathname'
 require 'set'
+require_relative '../parse_cache'
 require_relative '../source_file'
 require_relative '../source_references/collector'
 require_relative '../source_references/runtime_lookup'
@@ -44,6 +45,101 @@ module Woods
       CORE_INCLUDE = Module.instance_method(:include?)
       CORE_NAME = Module.instance_method(:name)
       CORE_SOURCE = Module.instance_method(:const_source_location)
+
+      # Process-local stat-keyed cache of declared non-singleton module names
+      # per file so consecutive incremental runs avoid re-reading and
+      # re-parsing unchanged files while still checking runtime concern status
+      # live on every run.
+      @declared_modules_cache = {}
+      @declared_modules_lock = Mutex.new
+
+      class << self
+        def file_stamp(path)
+          st = File.stat(path)
+          [st.dev, st.ino, st.size, st.mtime.to_r, st.ctime.to_r]
+        rescue SystemCallError
+          nil
+        end
+
+        def cached_declared_modules(path)
+          key = file_stamp(path)
+          return nil unless key
+
+          @declared_modules_lock.synchronize do
+            return @declared_modules_cache[key] if @declared_modules_cache.key?(key)
+          end
+          nil
+        end
+
+        def store_declared_modules(path, modules, expected_stamp:, started:)
+          return unless expected_stamp && expected_stamp == file_stamp(path)
+          return unless expected_stamp[3] < started - 1 && expected_stamp[4] < started - 1
+
+          @declared_modules_lock.synchronize do
+            @declared_modules_cache.clear if @declared_modules_cache.size > 10_000
+            @declared_modules_cache[expected_stamp] = modules.freeze
+          end
+        end
+      end
+
+      # Lightweight Prism visitor collecting only non-singleton module names
+      # (skipping constant-reference, method, and macro analysis).
+      class ModuleNameVisitor < Prism::Visitor
+        attr_reader :modules
+
+        def initialize
+          super
+          @modules = []
+          @nesting = []
+          @singleton_depth = 0
+        end
+
+        def visit_module_node(node)
+          name = constant_name(node.constant_path)
+          return super unless name
+
+          full = name.start_with?('::') ? name.delete_prefix('::') : (@nesting + [name]).join('::')
+          @modules << full if @singleton_depth.zero?
+          with_nesting(full) { super }
+        end
+
+        def visit_class_node(node)
+          name = constant_name(node.constant_path)
+          return super unless name
+
+          full = name.start_with?('::') ? name.delete_prefix('::') : (@nesting + [name]).join('::')
+          with_nesting(full) { super }
+        end
+
+        def with_nesting(full)
+          previous = @nesting
+          @nesting = [full]
+          yield
+        ensure
+          @nesting = previous
+        end
+
+        def visit_singleton_class_node(node)
+          @singleton_depth += 1
+          super
+        ensure
+          @singleton_depth -= 1
+        end
+
+        private
+
+        def constant_name(node)
+          case node
+          when Prism::ConstantReadNode
+            node.name.to_s
+          when Prism::ConstantPathNode
+            parent = node.parent ? constant_name(node.parent) : ''
+            return nil if parent.nil?
+
+            "#{parent}::#{node.name}"
+          end
+        end
+      end
 
       # @return [Array<Pathname>] concern directories the directory rule covers
       attr_reader :directories
@@ -146,21 +242,48 @@ module Woods
       def discover_promoted
         return {} unless defined?(ActiveSupport::Concern)
 
+        concern_cache = {}
+        canonical_cache = {}
         candidate_files.each_with_object({}) do |path, found|
           @stats[:candidate_files] += 1
-          source = SourceFile.read(path)
-          next unless source.match?(MODULE_KEYWORD)
+          names = declared_modules_for_path(path)
+          next if names.empty?
 
-          @stats[:parsed_files] += 1
-          modules = declared_modules(source).filter_map do |identifier|
-            mod = loaded_module(identifier)
-            mod if mod && active_support_concern?(mod) && canonical_file(identifier) == File.realpath(path)
+          real_path = nil
+          modules = names.filter_map do |identifier|
+            mod = concern_cache.fetch(identifier) do
+              loaded = loaded_module(identifier)
+              concern_cache[identifier] = loaded && active_support_concern?(loaded) ? loaded : false
+            end
+            next unless mod
+
+            canonical = canonical_cache.fetch(identifier) { canonical_cache[identifier] = canonical_file(identifier) }
+            real_path ||= File.realpath(path)
+            mod if canonical == real_path
           end
           found[path] = modules unless modules.empty?
         rescue StandardError
           # An unreadable file gives no runtime answer; its modules keep their type.
           next
         end
+      end
+
+      def declared_modules_for_path(path)
+        cached = self.class.cached_declared_modules(path)
+        return cached if cached
+
+        started = Time.now.to_r
+        before_stamp = self.class.file_stamp(path)
+        source = SourceFile.read(path)
+        unless source.match?(MODULE_KEYWORD)
+          self.class.store_declared_modules(path, [], expected_stamp: before_stamp, started: started)
+          return []
+        end
+
+        @stats[:parsed_files] += 1
+        names = declared_modules(source)
+        self.class.store_declared_modules(path, names, expected_stamp: before_stamp, started: started)
+        names
       end
 
       def candidate_files
@@ -172,6 +295,15 @@ module Woods
       end
 
       def declared_modules(source)
+        if @collector.instance_of?(SourceReferences::Collector)
+          parsed = Woods::ParseCache.parse(source)
+          return [] unless parsed && parsed.errors.empty?
+
+          visitor = ModuleNameVisitor.new
+          parsed.value.accept(visitor)
+          return visitor.modules.uniq
+        end
+
         @collector.call(source).fetch('declarations', []).filter_map do |declaration|
           next unless declaration['kind'] == 'module' && declaration.fetch('singleton_depth', 0).zero?
 

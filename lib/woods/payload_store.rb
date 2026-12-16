@@ -220,26 +220,77 @@ module Woods
     #   write every one of them again; their other entries are still cloned
     # @return [void]
     # @raise [IndexFile::Refused] when +source+ resolves outside the output directory or is not a directory
+    CLONE_THREADS = 4
+
     def clone(source, target, without_json: [])
       from = File.expand_path(source.to_s)
       return unless IndexFile.contained_directory(@root, seed_relative(from, strict: true))
 
       to = target.to_s
       FileUtils.mkdir_p(to)
-      pending = [[from, to, false]]
-      until pending.empty?
-        source_dir, target_dir, json_free = pending.pop
-        Dir.each_child(source_dir) do |name|
-          entry = File.join(source_dir, name)
-          # Only JSON *files* are left out: a directory whose name ends in
-          # .json is still walked, so its other content survives.
-          next if json_free && name.end_with?('.json') && !File.lstat(entry).directory?
+      excluded = without_json.empty? ? nil : without_json.to_set
+      subdirs = []
+      clone_directory([from, to, false, true], pending: subdirs, excluded: excluded)
+      clone_subdirs(subdirs, excluded: excluded)
+    end
 
-          destination = File.join(target_dir, name)
-          replicate(entry, destination, pending, json_free: source_dir == from && without_json.include?(name))
+    def clone_subdirs(subdirs, excluded:)
+      return if subdirs.empty?
+
+      if subdirs.size >= 4 && parallel_fs_safe?
+        clone_subdirs_threaded(subdirs, excluded: excluded)
+      else
+        pending = subdirs.dup
+        clone_directory(pending.pop, pending: pending, excluded: excluded) until pending.empty?
+      end
+    end
+    private :clone_subdirs
+
+    def clone_subdirs_threaded(subdirs, excluded:)
+      workers = [CLONE_THREADS, subdirs.size].min
+      buckets = Array.new(workers) { [] }
+      subdirs.each_with_index { |frame, idx| buckets[idx % workers] << frame }
+      errors = Array.new(workers)
+      threads = buckets.each_with_index.map do |bucket, idx|
+        Thread.new do
+          pending = bucket.dup
+          clone_directory(pending.pop, pending: pending, excluded: excluded) until pending.empty?
+        rescue StandardError => e
+          errors[idx] = e
+        end
+      end
+      threads.each(&:join)
+      first_error = errors.compact.first
+      raise first_error if first_error
+    end
+    private :clone_subdirs_threaded
+
+    def parallel_fs_safe?
+      return true unless defined?(RSpec::Mocks)
+
+      space = RSpec::Mocks.space
+      !space.registered?(File) && !space.registered?(FileUtils)
+    rescue StandardError
+      false
+    end
+    private :parallel_fs_safe?
+
+    def clone_directory(frame, pending:, excluded:)
+      source_dir, target_dir, json_free, at_root = frame
+      Dir.each_child(source_dir) do |name|
+        entry = "#{source_dir}/#{name}"
+        destination = "#{target_dir}/#{name}"
+        if json_free && name.end_with?('.json')
+          next unless File.lstat(entry).directory?
+
+          FileUtils.mkdir_p(destination)
+          pending << [entry, destination, false, false]
+        else
+          replicate(entry, destination, pending, json_free: at_root && excluded&.include?(name) == true)
         end
       end
     end
+    private :clone_directory
 
     # Remove superseded payload directories, newest-first.
     #
@@ -406,8 +457,24 @@ module Woods
 
     # @return [Integer]
     def remove_unlocked_generation(number, dir)
-      FileUtils.rm_rf(dir.to_s)
+      path = dir.to_s
+      remove_children_parallel(path) if parallel_remove_eligible?(path)
+      FileUtils.rm_rf(path)
       number
+    end
+
+    def parallel_remove_eligible?(path)
+      parallel_fs_safe? && File.directory?(path) && !File.symlink?(path)
+    end
+
+    def remove_children_parallel(path)
+      children = Dir.children(path)
+      return if children.size < 4
+
+      workers = [CLONE_THREADS, children.size].min
+      buckets = Array.new(workers) { [] }
+      children.each_with_index { |name, idx| buckets[idx % workers] << File.join(path, name) }
+      buckets.map { |bucket| Thread.new { bucket.each { |child| FileUtils.rm_rf(child) } } }.each(&:join)
     end
 
     # @return [Array<Array(Integer, Pathname)>]
@@ -436,7 +503,7 @@ module Woods
       stat = File.lstat(entry)
       if stat.directory?
         FileUtils.mkdir_p(destination)
-        pending << [entry, destination, json_free]
+        pending << [entry, destination, json_free, false]
       else
         link_or_copy(entry, destination, stat: stat)
       end

@@ -125,15 +125,29 @@ module Woods
       # Bind only an already validated, generation-local reference cache. This
       # preserves its consumed-source proof without publishing the large ledger.
       def bind_reference_cache!(cache)
-        @data['reference_cache_sha256'] = Digest::SHA256.hexdigest(JSON.generate(cache)) if unavailable? && cache
+        return unless unavailable? && cache
+
+        @pretty_json = nil
+        @data['reference_cache_sha256'] = Digest::SHA256.hexdigest(JSON.generate(cache))
+      end
+
+      # Cached pretty JSON bytes produced during {#bound_publication!}, avoiding
+      # a redundant multi-MB serialization when writing `source_inputs.json`.
+      def pretty_json
+        @pretty_json || JSON.pretty_generate(@data)
       end
 
       # Source evidence is advisory. Its size limit must not withhold a valid
       # code index. Keep errors so final publication still refuses unstable input.
       def bound_publication!(snapshot:, unavailable: nil)
-        size = JSON.pretty_generate(@data).bytesize
-        return unless unavailable || size > MAX_BYTES
+        pretty = JSON.pretty_generate(@data)
+        size = pretty.bytesize
+        unless unavailable || size > MAX_BYTES
+          @pretty_json = pretty
+          return
+        end
 
+        @pretty_json = nil
         diagnostic = unavailable || { 'reason' => 'source_manifest_too_large',
                                       'size_bytes' => size, 'limit_bytes' => MAX_BYTES }
         @data['capture_sha256'] = self.class.capture_digest(snapshot.fetch('files')) if snapshot['complete']
@@ -175,6 +189,10 @@ module Woods
         !@data['complete'] && !@data['comparison_complete'] && @data['scopes'].empty? && @data['identities'].empty?
       end
 
+      INVALID_PATH_SEGMENT = %r{(?:\A|/)\.\.?(?:/|\z)}
+      DIGEST_PATTERN = /\A[0-9a-f]{64}\z/
+      private_constant :INVALID_PATH_SEGMENT, :DIGEST_PATTERN
+
       def validate_tables!
         identities = @data['identities']
         scopes = @data['scopes']
@@ -182,13 +200,15 @@ module Woods
           raise Invalid, 'invalid_source_identity_table'
         end
 
-        scopes.each { |scope, paths| validate_scope!(scope, paths, identities) }
+        checked_paths = {}
+        limit = identities.size
+        scopes.each { |scope, paths| validate_scope!(scope, paths, limit, checked_paths) }
         raise Invalid, 'invalid_source_manifest_coverage' unless valid_coverage?
       end
 
-      def validate_scope!(scope, paths, identities)
+      def validate_scope!(scope, paths, limit, checked_paths)
         return if scope.is_a?(String) && paths.is_a?(Hash) &&
-                  paths.all? { |path, index| valid_entry?(path, index, identities) }
+                  paths.all? { |path, index| valid_entry?(path, index, limit, checked_paths) }
 
         raise Invalid, 'invalid_source_scope'
       end
@@ -230,17 +250,21 @@ module Woods
           (error['path'].nil? || error['path'].is_a?(String))
       end
 
-      def valid_entry?(path, index, identities)
-        valid_path?(path) && index.is_a?(Integer) && index >= 0 && index < identities.size
+      def valid_entry?(path, index, limit, checked_paths)
+        return false unless index.is_a?(Integer) && index >= 0 && index < limit
+        return true if checked_paths[path]
+        return false unless valid_path?(path)
+
+        checked_paths[path] = true
       end
 
       def valid_path?(path)
-        path.is_a?(String) && !path.empty? && !path.start_with?('/') && !path.include?("\0") &&
-          path.split('/', -1).none? { |part| ['', '.', '..'].include?(part) }
+        path.is_a?(String) && !path.empty? && !path.start_with?('/') && !path.end_with?('/') &&
+          !path.include?("\0") && !path.include?('//') && !INVALID_PATH_SEGMENT.match?(path)
       end
 
       def digest?(value)
-        value.is_a?(String) && value.match?(/\A[0-9a-f]{64}\z/)
+        value.is_a?(String) && DIGEST_PATTERN.match?(value)
       end
     end
   end

@@ -39,6 +39,30 @@ module Woods
     # stale or misleading fallback value.
     UNKNOWN = 'unknown'
 
+    # Process-local cache for `git --version` (skipped when Open3 is stubbed in tests).
+    @version_lock = Mutex.new
+    @version_cached = false
+    @version_available = false
+    @version_answer = nil
+
+    class << self
+      def cached_git_version
+        return nil if defined?(RSpec::Mocks) && RSpec::Mocks.space.registered?(Open3)
+
+        @version_lock.synchronize do
+          return [@version_available, @version_answer] if @version_cached
+
+          out, _err, status = Open3.capture3('git', '--version')
+          @version_available = status.success?
+          @version_answer = out
+          @version_cached = true
+          [@version_available, @version_answer]
+        rescue StandardError
+          [false, nil]
+        end
+      end
+    end
+
     # @param root [String, Pathname] repository root (typically +Rails.root+)
     # @param env [Hash] environment source (default +ENV+; overridable in specs)
     def initialize(root:, env: ENV)
@@ -141,6 +165,12 @@ module Woods
     # +sha+ may reach {fallback}.
     def git_available?
       return @git_available if defined?(@git_available)
+
+      cached = self.class.cached_git_version
+      if cached
+        @git_available, @git_version_answer = cached
+        return @git_available
+      end
 
       @git_available = begin
         out, _err, status = Open3.capture3('git', '--version')

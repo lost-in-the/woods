@@ -118,9 +118,34 @@ module Woods
     # @yieldparam file [File] opened with {OPEN_FLAGS}, checked as a regular file
     # @return [Object] the block's value
     # @raise [Refused]
-    def open(root, relative)
+    def open(root, relative, &block)
       clean = relative_path(relative)
-      path = checked_path(root, clean)
+      open_regular_file(checked_path(root, clean), clean, &block)
+    rescue Errno::ENOENT, Errno::ENOTDIR
+      raise Refused.new(:missing, clean), cause: nil
+    rescue SystemCallError => e
+      raise Refused.new(:unreadable, named_part(clean, e), e.class.name), cause: nil
+    end
+
+    # Open a direct child of an already-verified directory (from {.directory})
+    # using {OPEN_FLAGS} and verifying the opened descriptor is a regular file.
+    # Avoids repeating ancestor `lstat` traversals when scanning hundreds of
+    # unit files in one type directory while preserving leaf symlink/non-regular
+    # refusal semantics.
+    #
+    # @param verified_dir [Pathname, String] directory already verified by {.directory}
+    # @param name [String] direct child basename (must not contain `/` or be `.`/`..`)
+    # @param relative [String] relative path for refusal diagnostics
+    # @yieldparam file [File] opened with {OPEN_FLAGS}, checked as a regular file
+    # @return [Object] the block's value
+    # @raise [Refused]
+    def open_in_directory(verified_dir, name, relative:, &block)
+      raise Refused, :invalid if invalid_child_name?(name)
+
+      open_regular_file(File.join(verified_dir.to_s, name), relative, &block)
+    end
+
+    def open_regular_file(path, clean)
       File.open(path, OPEN_FLAGS) do |file|
         raise Refused.new(:non_regular, clean) unless file.stat.file?
 
@@ -133,6 +158,11 @@ module Woods
     rescue SystemCallError => e
       raise Refused.new(:unreadable, named_part(clean, e), e.class.name), cause: nil
     end
+
+    def invalid_child_name?(name)
+      name.empty? || name == '.' || name == '..' || name.include?('/') || name.include?("\0")
+    end
+    private_class_method :open_regular_file, :invalid_child_name?
 
     # Whether a regular file is at the path, for a caller that opens it by
     # name itself (a SQLite database): nothing there is fine, a symlink or
