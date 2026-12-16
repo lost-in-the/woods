@@ -395,7 +395,7 @@ module Woods
       pending = seed_package_clusters(clusters, pending, nodes, membership)
       pending = seed_top_level_domains(clusters, pending, nodes, membership)
       assign_orphaned_units(clusters, pending, nodes, membership)
-      merge_small_clusters(clusters, min_size, nodes)
+      merge_small_clusters(clusters, min_size, nodes, membership)
 
       pagerank_scores = self.pagerank_scores
       enrich_clusters(clusters, nodes, pagerank_scores)
@@ -860,50 +860,61 @@ module Woods
     # Merge clusters smaller than min_size into their most-connected neighbor.
     # Package and top-level domain seeds stay: their boundary is declared, and
     # merging one would hand its models to whichever namespace references them most.
-    def merge_small_clusters(clusters, min_size, nodes)
-      unmergeable = clusters.select { |_, cluster| cluster[:seeded] }.keys.to_set
+    def merge_small_clusters(clusters, min_size, nodes, membership)
+      buckets = []
+      clusters.each { |name, cluster| queue_small_cluster(buckets, name, cluster, min_size) }
+      return if buckets.empty?
 
-      loop do
-        small = clusters.select { |n, c| c[:members].size < min_size && !unmergeable.include?(n) }
-        break if small.empty?
+      unmergeable = Set.new
 
-        # Merge the smallest cluster first
-        name, cluster = small.min_by { |cluster_name, c| [c[:members].size, cluster_name] }
+      # Visit sizes in order. A successful merge grows a nonempty target into
+      # a later bucket, which may extend the array. Only actual candidate sizes
+      # extend it, so even a very large min_size does not set the scan length.
+      buckets.each_with_index do |names, size|
+        next unless names
 
-        # Find which other cluster this one connects to most
-        target = find_merge_target(cluster, clusters, name, nodes)
+        names.sort!.each do |name|
+          cluster = clusters[name]
+          next unless cluster && cluster[:members].size == size # Skip outdated entries.
 
-        unless target
-          unmergeable << name
-          next
+          target = find_merge_target(cluster, clusters, membership, nodes)
+          unless target
+            unmergeable.add(name)
+            next
+          end
+
+          destination = clusters.fetch(target)
+          clusters.delete(name)
+          destination[:members].concat(cluster[:members])
+          cluster[:members].each do |id|
+            destination[:member_set].add(id)
+            membership[id] = target
+          end
+          queue_small_cluster(buckets, target, destination, min_size) unless unmergeable.include?(target)
         end
-
-        clusters[target][:members].concat(cluster[:members])
-        cluster[:members].each { |id| clusters[target][:member_set].add(id) }
-        clusters.delete(name)
       end
     end
 
-    # Find the best cluster to merge into (most cross-cluster edges).
-    def find_merge_target(cluster, all_clusters, exclude_name, nodes)
+    def queue_small_cluster(buckets, name, cluster, min_size)
+      return if cluster[:seeded]
+
+      size = cluster[:members].size
+      (buckets[size] ||= []) << name if size < min_size
+    end
+
+    # Seeding and orphan assignment give each identifier at most one owner.
+    # A moved member must override its original namespace for subsequent votes.
+    def find_merge_target(cluster, clusters, membership, nodes)
       connections = Hash.new(0)
 
       cluster[:members].each do |id|
         domain_neighbors(id, nodes).each do |connected|
-          all_clusters.each do |name, other|
-            next if name == exclude_name
-
-            connections[name] += 1 if other[:member_set].include?(connected)
-          end
+          name = cluster_owner(connected, clusters, membership)
+          connections[name] += 1 if name && name != cluster[:name]
         end
       end
 
-      return nil if connections.empty?
-
-      # Tie-break on cluster name. `max_by` alone returns whichever equal-count
-      # cluster the hash happened to enumerate first, which is registration
-      # order — the one determinism hole left in this class.
-      connections.max_by { |name, count| [count, name] }.first
+      connections.max_by { |name, count| [count, name] }&.first
     end
 
     # Enrich clusters with hub, entry points, boundary edges, and type breakdown.
