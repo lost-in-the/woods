@@ -68,3 +68,8 @@ MCP envelope. Linux also reports the process high-water RSS in KiB through
 each phase, including boot and previous phases. A source read means a
 `Woods::SourceFile.read` or `read_contained` call. Several reads of the same
 path may be intentional verification or use different containment rules.
+
+Normal runs also report manifest timings for models, controllers, database
+tables and caching when those families ran. Their times can overlap during
+concurrent extraction. They exclude work such as writing and publishing the
+index, so their sum cannot be used as total time.
