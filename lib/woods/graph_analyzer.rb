@@ -1339,102 +1339,9 @@ module Woods
       sha.hexdigest
     end
 
-    # Record the cycle closed by a back-edge to +cycle_start+.
-    #
-    # Skips a cycle longer than the length cap and one already recorded under
-    # another rotation. Throws +:cycle_limit+ once the count cap is full,
-    # which ends the whole scan in {#detect_cycles}.
-    #
-    # @param path [Array<String>] Current DFS path
-    # @param cycle_start [String] The node that closes the cycle
-    # @param found_cycles [Array<Array<String>>] Accumulator
-    # @param seen [Set<String>] Signatures already recorded
-    # @return [void]
-    def collect_cycle(path, cycle_start, found_cycles, seen)
-      cycle = extract_cycle_from_path(path, cycle_start, max_length: @cycle_max_length)
-      if cycle == :too_long
-        @cycle_limit_reached = true
-        return
-      end
-      return unless cycle
-
-      signature = normalize_cycle_signature(cycle)
-      return if seen.include?(signature)
-
-      seen.add(signature)
-      found_cycles << cycle
-      return unless @cycle_limit && found_cycles.size >= @cycle_limit
-
-      @cycle_limit_reached = true
-      throw :cycle_limit
-    end
-
-    # Extracts a cycle from the current DFS path when a back-edge to
-    # +cycle_start+ is found.
-    #
-    # The length check runs on indexes, before the slice: an over-long cycle
-    # costs nothing beyond the +index+ lookup that found it.
-    #
-    # @param path [Array<String>] Current DFS path
-    # @param cycle_start [String] The node that closes the cycle
-    # @param max_length [Integer, nil] Longest cycle to build, in distinct nodes
-    # @return [Array<String>, Symbol, nil] The cycle path ending with cycle_start
-    #   repeated; +:too_long+ when it exceeds +max_length+; nil when cycle_start
-    #   is not in the path
-    def extract_cycle_from_path(path, cycle_start, max_length: nil)
-      start_index = path.index(cycle_start)
-      return nil unless start_index
-      return :too_long if max_length && (path.size - start_index) > max_length
-
-      path[start_index..] + [cycle_start]
-    end
-
-    # Normalize a cycle so that duplicate rotations are treated as the same cycle.
-    # For example, [A, B, C, A] and [B, C, A, B] are the same cycle.
-    #
-    # Keyed by digest rather than by the joined path: the set holds one
-    # 64-byte key per cycle instead of a string as long as the cycle, so
-    # membership stays constant-cost however deep the DFS went.
-    #
-    # @param cycle [Array<String>] Cycle path with repeated last element
-    # @return [String] Canonical hex digest of the rotated loop
-    def normalize_cycle_signature(cycle)
-      # Remove the trailing repeated element to get the raw loop
-      loop_nodes = cycle[0..-2]
-      return Digest::SHA256.hexdigest('') if loop_nodes.empty?
-
-      # Rotate so the lexicographically smallest element is first
-      min_index = loop_nodes.each_with_index.min_by { |node, _i| node }.last
-      Digest::SHA256.hexdigest(loop_nodes.rotate(min_index).join('->'))
-    end
-
     # ──────────────────────────────────────────────────────────────────────
     # Bridge Detection (Sampled Betweenness Centrality)
     # ──────────────────────────────────────────────────────────────────────
-
-    # Generate random pairs of distinct nodes for betweenness sampling.
-    #
-    # @param node_ids [Array<String>] All node identifiers
-    # @param sample_size [Integer] Number of pairs to generate
-    # @param rng [Random] Random number generator for reproducibility
-    # @return [Array<Array<String>>] Pairs of [source, target]
-    def generate_sample_pairs(node_ids, sample_size, rng)
-      max_possible = node_ids.size * (node_ids.size - 1)
-      effective_sample = [sample_size, max_possible].min
-
-      pairs = Set.new
-      attempts = 0
-      max_attempts = effective_sample * 3
-
-      while pairs.size < effective_sample && attempts < max_attempts
-        a = node_ids[rng.rand(node_ids.size)]
-        b = node_ids[rng.rand(node_ids.size)]
-        pairs.add([a, b]) unless a == b
-        attempts += 1
-      end
-
-      pairs.to_a
-    end
 
     def sorted_node_ids
       @sorted_node_ids ||= graph_nodes.keys.sort
@@ -1548,54 +1455,6 @@ module Woods
     # @return [Hash{String => Array<String>}]
     def adjacency
       @adjacency ||= Hash.new { |cache, identifier| cache[identifier] = @graph.dependencies_of(identifier) }
-    end
-
-    # BFS shortest path between two nodes, following forward edges.
-    #
-    # Carries parent pointers rather than a path per queue entry. The old form
-    # allocated a copy of the path so far for every node it enqueued, which on
-    # a large graph is a full array per node per traversal; the path is now
-    # built once, for the one node that matched.
-    #
-    # @param source [String] Starting node identifier
-    # @param target [String] Target node identifier
-    # @return [Array<String>, nil] Shortest path or nil if unreachable
-    def bfs_shortest_path(source, target)
-      return [source] if source == target
-
-      parents = { source => nil }
-      queue = [source]
-      head = 0
-
-      while head < queue.size
-        current = queue[head]
-        head += 1
-
-        adjacency[current].each do |neighbor|
-          next if parents.key?(neighbor)
-
-          parents[neighbor] = current
-          return path_to(parents, neighbor) if neighbor == target
-
-          queue.push(neighbor)
-        end
-      end
-
-      nil
-    end
-
-    # Walk parent pointers back to the source and reverse.
-    #
-    # @param parents [Hash{String => String, nil}] node => the node it was reached from
-    # @param node [String] the end of the path
-    # @return [Array<String>] source-first path ending at +node+
-    def path_to(parents, node)
-      path = []
-      while node
-        path << node
-        node = parents[node]
-      end
-      path.reverse
     end
   end
 end
