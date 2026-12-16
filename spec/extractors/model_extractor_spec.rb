@@ -1882,6 +1882,81 @@ RSpec.describe Woods::Extractors::ModelExtractor do
     end
   end
 
+  describe '#extract_model association reflection' do
+    let(:extractor) { described_class.new(table_catalog: double('TableCatalog', for_model: nil)) }
+    let(:model) { stub_bare_model('Comment') }
+    let(:presence_validator_class) { Struct.new(:attributes, :options) }
+
+    before do
+      stub_const('Rails', double('Rails', root: Pathname.new('/app'), logger: double(error: nil)))
+      stub_const('ActiveRecord::Validations::PresenceValidator', presence_validator_class)
+      allow(extractor).to receive(:source_file_for).and_return(nil)
+      allow(model).to receive_messages(included_modules: [], connection_pool: nil)
+    end
+
+    def association(name, macro:, target:, options: {})
+      double("Reflection(#{name})", name: name, macro: macro, class_name: target, options: options,
+                                    foreign_key: "#{name}_id", inverse_of: nil, polymorphic?: false, klass: nil)
+    end
+
+    it 'reads once for association metadata, interfaces, validators and edges' do
+      author = association(:author, macro: :belongs_to, target: 'User')
+      tags = association(:tags, macro: :has_many, target: 'Tag', options: { through: :taggings, as: :subject })
+      link = double('Reflection', active_record: double(name: 'Tagging'), klass: double(name: 'Tag'))
+      allow(tags).to receive_messages(chain: [link], through_reflection: link)
+      allow(model).to receive(:reflect_on_all_associations).with(no_args).and_return([author, tags].freeze)
+      allow(model).to receive(:reflect_on_all_associations).with(:belongs_to).and_return([author])
+      allow(model).to receive(:_validators).and_return(
+        author: [presence_validator_class.new([:author], {})], tags: [presence_validator_class.new([:tags], {})]
+      )
+
+      unit = extractor.extract_model(model)
+
+      expect(unit.metadata).to include(association_count: 2, polymorphic_interfaces: ['subject'])
+      expect(unit.metadata[:associations].map { |entry| entry[:name] }).to eq(%i[author tags])
+      expect(unit.metadata[:validations].map { |entry| entry[:implicit_belongs_to] }).to eq([true, nil])
+      expect(unit.dependencies).to include(
+        { type: :model, target: 'User', via: :belongs_to },
+        { type: :model, target: 'Tag', via: :has_many, through: 'taggings' },
+        { type: :model, target: 'Tagging', via: :through_chain }
+      )
+      expect(model).to have_received(:reflect_on_all_associations).once
+    end
+
+    it 'keeps reflection reads separate for overlapping and subsequent calls on the same model' do
+      author = association(:author, macro: :belongs_to, target: 'User')
+      allow(model).to receive(:reflect_on_all_associations).and_return([author], [])
+      nested_unit = nil
+      allow(author).to receive(:foreign_key) do
+        nested_unit = extractor.extract_model(model)
+        'author_id'
+      end
+
+      outer_unit = extractor.extract_model(model)
+      later_unit = extractor.extract_model(model)
+
+      expect(outer_unit.metadata[:association_count]).to eq(1)
+      expect(outer_unit.dependencies).to include(type: :model, target: 'User', via: :belongs_to)
+      expect(nested_unit.metadata[:association_count]).to eq(0)
+      expect(later_unit.metadata[:association_count]).to eq(0)
+      expect(model).to have_received(:reflect_on_all_associations).exactly(3).times
+    end
+
+    it 'warns and retries on the next extraction when reading the association list raises' do
+      calls = 0
+      allow(model).to receive(:reflect_on_all_associations) do
+        calls += 1
+        raise 'invalid association registry' if calls == 1
+
+        []
+      end
+
+      expect(extractor.extract_model(model)).to be_nil
+      expect(extractor.warnings).to eq(['Failed to extract model Comment: invalid association registry'])
+      expect(extractor.extract_model(model).metadata[:association_count]).to eq(0)
+    end
+  end
+
   # ── warnings ─────────────────────────────────────────────────────
 
   describe '#warnings' do
