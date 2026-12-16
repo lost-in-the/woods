@@ -41,6 +41,7 @@ flowchart TD
 |---|---|---|---|---|
 | `@results` | `extract_all` phases, `register_and_write` (incremental) | `extract_all`; `prepare_incremental_run` | all three entry points | per-run |
 | `@extractors` | `extract_all` | `extract_all` | `extract_all` (full path PORO fallback only) | per-run |
+| `@model_unit_memo` | `extract_all` (`load_model_unit_memo`) | `extract_all`; `prepare_incremental_run` | `build_full_extractor` (WDS-269) | per-run |
 | `@package_resolver` | `package_resolver` (lazy) | `extract_all`; `prepare_incremental_run` | all three | per-run |
 | `@incremental_extractors` | `extractor_for` (lazy) | `extract_all`; `prepare_incremental_run` | all three (`package_resolver` goes through it) | per-run |
 | `@source_collector` | `source_collector` (lazy) | `extract_all`; `prepare_incremental_run` | all three | per-run |
