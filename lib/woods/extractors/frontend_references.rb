@@ -122,8 +122,8 @@ module Woods
           end
         end
 
-        # The value with ERB tags and Ruby interpolations blanked, so a word
-        # inside `<%= name %>` is not read as a controller name.
+        # Replace each expression with a character that invalidates its
+        # entire token without adding a whitespace boundary.
         def literal_text(value)
           return value unless value.include?('<%') || value.include?('#{')
 
@@ -133,14 +133,35 @@ module Woods
             if dynamic.skip(/<%/)
               dynamic.skip_until(/%>/) || dynamic.terminate
             elsif dynamic.skip(/#\{/)
-              dynamic.skip_until(/\}/) || dynamic.terminate
+              skip_ruby_interpolation(dynamic)
             else
               text << dynamic.scan(/[^<#]++|[<#]/)
               next
             end
-            text << ' '
+            text << '!'
           end
           text
+        end
+
+        def skip_ruby_interpolation(scanner)
+          depth = 1
+          quote = nil
+          while scanner.skip_until(/\\.|[{}'"`]/m)
+            token = scanner.matched
+            if quote
+              quote = nil if token == quote
+              next
+            end
+
+            case token
+            when '{' then depth += 1
+            when '}'
+              depth -= 1
+              return if depth.zero?
+            when "'", '"', '`' then quote = token
+            end
+          end
+          scanner.terminate
         end
 
         # `controller: "name"` directly inside a `data: { ... }` hash.

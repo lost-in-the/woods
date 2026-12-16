@@ -2297,6 +2297,21 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       expect(dependents.map { |d| d['identifier'] }).to include('BadgeComponent', 'posts/panel.html.erb')
     end
 
+    it 'withdraws a literal Stimulus edge when the template makes its name dynamic' do
+      write_file('app/javascript/controllers/admin_controller.ts', stimulus)
+      write_file('app/javascript/controllers/clipboard_controller.js', stimulus)
+      path = write_file('app/views/posts/panel.html.erb', '<div data-controller="admin clipboard"></div>')
+
+      index = run_sequence([
+                             -> { write_file(path, '<div data-controller="admin<%= suffix %> clipboard"></div>') }
+                           ])
+
+      expect(js_edges(index, 'view_templates', 'posts/panel.html.erb'))
+        .to eq([['app/javascript/controllers/clipboard_controller.js', 'stimulus_controller']])
+      panel = unit_json(index, 'view_templates', 'posts/panel.html.erb')
+      expect(panel.fetch('metadata')).not_to have_key('unresolved_frontend_references')
+    end
+
     it 'drops every edge and unit when the last module is deleted' do
       write_consumers
       write_file('app/javascript/controllers/clipboard_controller.js', stimulus)
