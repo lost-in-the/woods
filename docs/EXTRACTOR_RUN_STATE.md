@@ -46,6 +46,7 @@ flowchart TD
 | `@source_collector` | `source_collector` (lazy) | `extract_all`; `prepare_incremental_run` | all three | per-run |
 | `@persisted_index_stats` | `persisted_index_stats` (lazy) | `extract_all`; `prepare_incremental_run` | manifest and summary writers | per-run |
 | `@graph_sha` | graph write | `extract_all`; `prepare_incremental_run` | manifest writer | per-run |
+| `@schema_reads` | `begin_source_inputs` (new `SchemaReads`) | `begin_source_inputs` | model and database table extractors (successful raw index and foreign key reads by pool and table) | per-run |
 | `@failed_consumers` | `checked_extraction`, `replace_type_wholesale` | `begin_source_inputs` | `raise_on_handled_extraction_failure!`, identity checks | per-run |
 | `@source_reference_refreshed` | source reference passes | `begin_source_inputs` | incremental reference pass, PORO reconciliation | per-run |
 | `@source_reference_paths` | `write_source_reference_cache` | `begin_source_inputs` | `verify_source_reference_publication!` | per-run |

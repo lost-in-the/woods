@@ -1432,6 +1432,7 @@ module Woods
     def begin_source_inputs(operation)
       @failed_consumers = Set.new
       @source_reference_refreshed = Set.new
+      @schema_reads = Extractors::SchemaReads.new
       @source_reference_paths = nil
       @source_reference_occurrences = nil
       @source_reference_baseline = nil
@@ -2159,7 +2160,7 @@ module Woods
         Rails.logger.info "[Woods] Extracting #{type}..."
         start_time = Time.current
 
-        extractor = share_source_collector(extractor_class.new)
+        extractor = configure_extractor(extractor_class.new)
         @extractors[type] = extractor
         units = timing_collector.time(type) { extractor.extract_all }
 
@@ -2216,7 +2217,7 @@ module Woods
             Rails.logger.info "[Woods] [Thread] Extracting #{type}..."
             start_time = Time.current
 
-            extractor = share_source_collector(extractor_class.new)
+            extractor = configure_extractor(extractor_class.new)
             results_mutex.synchronize { @extractors[type] = extractor }
 
             units = with_worker_connection { timing_collector.time(type) { extractor.extract_all } }
@@ -4049,7 +4050,7 @@ module Woods
       @incremental_extractors ||= {}
       return @incremental_extractors[key] if @incremental_extractors.key?(key)
 
-      @incremental_extractors[key] = EXTRACTORS[key]&.new&.then { |extractor| share_source_collector(extractor) }
+      @incremental_extractors[key] = EXTRACTORS[key]&.new&.then { |extractor| configure_extractor(extractor) }
     rescue StandardError => e
       (@failed_consumers ||= Set.new).add(key)
       @source_inputs&.unverified("extractor:#{key}")
@@ -4065,7 +4066,8 @@ module Woods
       @source_collector ||= SourceReferences::MemoCollector.new
     end
 
-    def share_source_collector(extractor)
+    def configure_extractor(extractor)
+      extractor.schema_reads = @schema_reads if @schema_reads && extractor.respond_to?(:schema_reads=)
       extractor.collector = source_collector if extractor.respond_to?(:collector=)
       extractor.concern_classification = concern_classification if extractor.respond_to?(:concern_classification=)
       extractor

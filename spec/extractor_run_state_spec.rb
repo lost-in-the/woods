@@ -16,6 +16,7 @@ RSpec.describe 'Extractor run state across reused entry points' do
   end
 
   shared_resets = {
+    schema_reads: :scalar,
     failed_consumers: :set, source_reference_refreshed: :set, source_reference_paths: :set,
     source_reference_occurrences: :hash, source_reference_baseline: :hash,
     publication_error: :scalar, payload_generation: :scalar, payload_dir: :scalar, git_capture: :scalar

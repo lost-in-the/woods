@@ -10,6 +10,7 @@ require_relative 'shared_dependency_scanner'
 require_relative 'callback_analyzer'
 require_relative 'constant_paths'
 require_relative 'table_catalog'
+require_relative 'schema_reads'
 require_relative 'method_effects'
 
 module Woods
@@ -65,11 +66,12 @@ module Woods
 
       # Warnings collected during extraction (skipped associations, failed models)
       attr_reader :warnings
+      attr_writer :schema_reads
 
       # @param table_catalog [TableCatalog, nil] defaults to the running application's tables
       def initialize(table_catalog: nil)
         @concern_cache = {}
-        @table_schema_cache = {}.compare_by_identity
+        @schema_reads = SchemaReads.new
         @non_app_const_cache = {}
         @defined_in_app_cache = {}
         @builtin_singleton_modules = nil
@@ -382,31 +384,30 @@ module Woods
         nil
       end
 
-      # Read both indexes and foreign keys in one connection-pool checkout and
-      # cache per +[connection_pool, table_name]+ for this extractor instance.
-      # Independent rescues keep one failing section from hiding the other, and
-      # failed reads are recorded via {#log_schema_read_failure} and not cached.
+      # Read both sections in one checkout on a cold table, leaving either
+      # successful section available when the other fails.
       def table_schema(model)
         pool = model.connection_pool
         table_name = model.table_name
-        pool_cache = ((@table_schema_cache ||= {}.compare_by_identity)[pool] ||= {})
-        return pool_cache[table_name] if pool_cache.key?(table_name)
+        reads = @schema_reads.for_table(pool, table_name)
+        cached = reads.snapshot
+        return cached if cached.key?(:indexes) && cached.key?(:foreign_keys)
 
-        result = pool.with_connection do |connection|
-          {
-            indexes: safe_schema_read(model, connection, :indexes, table_name, pool: pool),
-            foreign_keys: safe_schema_read(model, connection, :foreign_keys, table_name, pool: pool)
-          }
+        pool.with_connection do |connection|
+          %i[indexes foreign_keys].to_h do |kind|
+            value = safe_schema_read(model, pool, kind) do
+              reads.fetch(kind) { connection.public_send(kind, table_name) }
+            end
+            [kind, value]
+          end
         end
-        pool_cache[table_name] = result unless result[:indexes].nil? || result[:foreign_keys].nil?
-        result
       rescue StandardError => e
         log_schema_read_failure(model, "Failed to read schema for #{model.name}: #{e.message}", pool: pool)
         { indexes: nil, foreign_keys: nil }
       end
 
-      def safe_schema_read(model, connection, kind, table_name, pool: nil)
-        connection.public_send(kind, table_name)
+      def safe_schema_read(model, pool, kind)
+        yield
       rescue StandardError => e
         log_schema_read_failure(model, "Failed to read #{kind} for #{model.name}: #{e.message}", pool: pool)
         nil
