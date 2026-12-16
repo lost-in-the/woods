@@ -166,6 +166,8 @@ module Woods
         end
       end
 
+      attr_writer :js_registry_snapshot
+
       # Add a `js_module` edge for each frontend name +source+ references and
       # record the names no module registers. A component's sidecar template
       # (`metadata[:sidecar_template]`, root-relative) is scanned too.
@@ -187,10 +189,9 @@ module Woods
 
       private
 
-      # One registry per extractor instance: built from the files on disk
-      # when first needed, so every unit of a run resolves against one map.
+      # Standalone extractors load their own registry on first use.
       def frontend_registry
-        @frontend_registry ||= JsModuleRegistry.current
+        @frontend_registry ||= @js_registry_snapshot&.registry || JsModuleRegistry.current
       end
 
       # @return [String, nil] the sidecar template's contents, comments blanked,

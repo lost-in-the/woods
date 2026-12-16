@@ -2255,6 +2255,66 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
 
     stimulus = "import { Controller } from \"@hotwired/stimulus\"\nexport default class extends Controller {}\n"
 
+    it 'reads each JavaScript module once per run and sees edits on reuse' do
+      write_consumers
+      path = write_file('app/javascript/application.js', 'application.register("clipboard", class {})')
+      source_file = Woods::SourceFile
+      allow(source_file).to receive(:read_contained).and_call_original
+      module_reads = lambda do
+        have_received(:read_contained).with(app_path(path), root: @app_root, max_bytes: anything)
+      end
+
+      Dir.mktmpdir('woods_js_snapshot') do |index|
+        extractor = Woods::Extractor.new(output_dir: index)
+        panel_edges = -> { js_edges(index, 'view_templates', 'posts/panel.html.erb') }
+
+        extractor.extract_all
+        expect(source_file).to module_reads.call.once
+        expect(panel_edges.call).to eq([[path, 'stimulus_controller']])
+
+        write_file(path, 'application.register("copier", class {})')
+        extractor.extract_changed([path])
+        expect(source_file).to module_reads.call.twice
+        expect(panel_edges.call).to be_empty
+
+        write_file(path, 'application.register("clipboard", class {})')
+        extractor.refresh(:js_modules)
+        expect(source_file).to module_reads.call.exactly(3).times
+        expect(panel_edges.call).to eq([[path, 'stimulus_controller']])
+      end
+    end
+
+    it 'refuses to publish when a module disappears after the registration scan' do
+      write_consumers
+      controller = write_file('app/javascript/controllers/clipboard_controller.js', stimulus)
+      path = write_file('app/javascript/other.js', 'export default 1')
+      index = full_extraction
+      generation = Woods::Generation.new(output_dir: index)
+      before = generation.current.number
+
+      write_file(path, 'application.register("other", Other)')
+      allow(Woods::Extractors::JsModuleRegistry).to receive(:current).and_wrap_original do |load, *args, &block|
+        load.call(*args, &block).tap { FileUtils.rm_f(app_path(controller)) }
+      end
+      writer = Woods::Extractor.new(output_dir: index)
+      expect do
+        writer.extract_changed([path])
+        writer.raise_on_publication_failure!
+      end.to raise_error(Woods::ExtractionError, /JavaScript module disappeared/)
+      expect(generation.current.number).to eq(before)
+    end
+
+    it 'does not retain module bodies for a template-only refresh' do
+      write_consumers
+      write_file('app/javascript/controllers/clipboard_controller.js', stimulus)
+      index = full_extraction
+
+      expect(Woods::Extractors::JsModuleRegistry::Snapshot).not_to receive(:new)
+      Woods::Extractor.new(output_dir: index).refresh(:view_templates)
+      expect(js_edges(index, 'view_templates', 'posts/panel.html.erb'))
+        .to eq([['app/javascript/controllers/clipboard_controller.js', 'stimulus_controller']])
+    end
+
     it 'links unchanged templates and components as modules appear, move, and disappear' do
       write_consumers
 

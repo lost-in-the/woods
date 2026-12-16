@@ -289,6 +289,82 @@ RSpec.describe Woods::Extractors::JsModuleRegistry do
     end
   end
 
+  describe 'a run snapshot' do
+    it 'captures bounded source on a cache hit and releases it independently of the registry' do
+      Dir.mktmpdir do |root|
+        path = 'app/javascript/app.js'
+        FileUtils.mkdir_p(File.dirname(File.join(root, path)))
+        File.write(File.join(root, path), 'export default 1')
+        cached = described_class.current(root)
+        small = described_class::Snapshot.new(root, source_limit: 8)
+        large = described_class::Snapshot.new(root, source_limit: 16)
+
+        expect(small.registry).to equal(cached)
+        expect { small.source(path) }.to raise_error(KeyError)
+        expect(large.registry).to equal(cached)
+        expect(large.source(path)).to eq('export default 1')
+        large.release_sources
+        expect { large.source(path) }.to raise_error(KeyError)
+        expect(cached.paths).to eq([path])
+      end
+    end
+
+    it 'retries a transient I/O error before sharing an incomplete registry' do
+      Dir.mktmpdir do |root|
+        path = 'app/javascript/app.js'
+        FileUtils.mkdir_p(File.dirname(File.join(root, path)))
+        File.write(File.join(root, path), 'export default 1')
+        reads = 0
+        allow(Woods::SourceFile).to receive(:read_contained).and_wrap_original do |read, *args, **kwargs|
+          reads += 1
+          raise Errno::EIO if reads == 1
+
+          read.call(*args, **kwargs)
+        end
+
+        snapshot = described_class::Snapshot.new(root, source_limit: 100)
+        expect(snapshot.registry.paths).to eq([path])
+        expect(reads).to eq(2)
+      end
+    end
+
+    it 'refuses to verify a snapshot when a persistent I/O failure exhausts the retry' do
+      Dir.mktmpdir do |root|
+        FileUtils.mkdir_p(File.join(root, 'app/javascript'))
+        File.write(File.join(root, 'app/javascript/app.js'), 'export default 1')
+        allow(Woods::SourceFile).to receive(:read_contained).and_raise(Errno::EIO)
+        snapshot = described_class::Snapshot.new(root, source_limit: 100)
+
+        expect { snapshot.registry }.to raise_error(Errno::EIO)
+        expect(Woods::SourceFile).to have_received(:read_contained).twice
+        expect { snapshot.verify! }.to raise_error(Woods::ExtractionError)
+      end
+    end
+
+    it 'loads lazily and shares one registry across concurrent consumers' do
+      Dir.mktmpdir do |root|
+        allow(described_class).to receive(:current).and_call_original
+        snapshot = described_class::Snapshot.new(root, source_limit: 100)
+        expect(described_class).not_to have_received(:current)
+
+        start = Queue.new
+        workers = nil
+        wait_for_threads do
+          workers = Array.new(4) do
+            Thread.new do
+              start.pop
+              snapshot.registry
+            end
+          end
+          workers.size.times { start << true }
+        end
+
+        expect(workers.map(&:value)).to all(equal(snapshot.registry))
+        expect(described_class).to have_received(:current).with(root).once
+      end
+    end
+  end
+
   describe '.current' do
     it 'reads the configured tree and reuses the registry until a file changes' do
       Dir.mktmpdir do |root|

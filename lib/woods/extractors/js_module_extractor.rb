@@ -31,6 +31,8 @@ module Woods
 
       TYPESCRIPT_EXTENSIONS = %w[.ts .tsx].freeze
 
+      attr_writer :js_registry_snapshot
+
       def initialize
         @root = Rails.root.to_s
       end
@@ -56,7 +58,7 @@ module Woods
       private
 
       def registry
-        @registry ||= JsModuleRegistry.current(@root)
+        @registry ||= @js_registry_snapshot&.registry || JsModuleRegistry.current(@root)
       end
 
       def build_unit(relative)
@@ -76,6 +78,8 @@ module Woods
       # @return [String, nil] nil when the file is over {MAX_SOURCE_BYTES}
       def read_source(path, relative)
         return nil if registry.bytesize(relative).to_i > MAX_SOURCE_BYTES
+
+        return @js_registry_snapshot.source(relative) if @js_registry_snapshot
 
         SourceFile.read_contained(path, root: @root, max_bytes: MAX_SOURCE_BYTES)
       end

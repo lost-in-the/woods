@@ -52,6 +52,7 @@ flowchart TD
 | `@source_reference_occurrences` | `enrich_source_references_full` | `begin_source_inputs` | `project_source_references_full` | per-run |
 | `@source_reference_baseline` | `prepare_source_reference_baseline` | `begin_source_inputs` | incremental reference pass | per-run |
 | `@source_inputs` | `begin_source_inputs` (new `Session`) | `begin_source_inputs` | `write_source_inputs`, `source_consumer_failed?`, module reconciliation | per-run |
+| `@js_registry_snapshot` | `new_js_snapshot` for runs indexing modules | `begin_source_inputs` | JavaScript modules, frontend references, incremental name comparison | per-run |
 | `@publication_error` | `publish_generation` (on failure) | `begin_payload!`; `initialize` | `raise_on_publication_failure!` | per-run |
 | `@payload_generation` | `begin_payload!` | `begin_payload!` (nil when it degrades to flat); `initialize` | `write_source_inputs`, `publish_generation` | per-run |
 | `@payload_dir` | `begin_payload!` | `begin_payload!`; `initialize` | `payload_dir` and every writer | per-run |

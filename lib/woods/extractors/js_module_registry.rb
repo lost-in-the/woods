@@ -65,6 +65,7 @@ module Woods
         # extractors of one run share a single tokenizing pass.
         #
         # @param root [String, Pathname] application root
+        # @yield [relative, source] the same contained bytes used to build the registry
         # @return [JsModuleRegistry]
         def current(root = Rails.root)
           root = root.to_s
@@ -72,13 +73,17 @@ module Woods
           entries = JavascriptPaths.files(root).filter_map { |relative| read_entry(root, relative) }
           key = Digest::SHA256.hexdigest(JSON.generate([root, directories, entries.map { |e| e.values_at(0, 1) }]))
 
-          MUTEX.synchronize do
+          result = MUTEX.synchronize do
             next @current if @current_key == key
 
             registry = new(cached_facts(entries), directories: directories, sizes: entries.to_h { |e| [e[0], e[2]] })
             @current_key = key
             @current = registry
           end
+          if block_given?
+            entries.each { |relative, _, _, source| yield relative, source if source }
+          end
+          result
         end
 
         # Build a registry from in-memory sources.
@@ -120,9 +125,13 @@ module Woods
         #
         # @param published [Hash, nil] a {published_name_map}; nil when unknown
         # @param root [String, Pathname] application root
+        # @yieldreturn [JsModuleRegistry] the run's registry, when provided
         # @return [Boolean] true when the maps differ or the published one is unknown
         def names_changed?(published, root = Rails.root)
-          published.nil? || published != current(root).name_map
+          return true if published.nil?
+
+          registry = block_given? ? yield : current(root)
+          published != registry.name_map
         end
 
         # @param pairs [Array<Array(String, String, String)>] kind, name, module path
@@ -135,7 +144,7 @@ module Woods
         private
 
         # @return [Array(String, String, Integer, String), nil] path, digest, bytes, source
-        def read_entry(root, relative)
+        def read_entry(root, relative, retried: false)
           path = File.join(root, relative)
           source = SourceFile.read_contained(path, root: root, max_bytes: MAX_ANALYZED_BYTES)
           [relative, Digest::SHA256.hexdigest(source), source.bytesize, source]
@@ -144,6 +153,10 @@ module Woods
           return [relative, "omitted:#{size}", size, nil] if size && size > MAX_ANALYZED_BYTES
 
           nil
+        rescue Errno::EIO, Errno::EINTR
+          raise if retried
+
+          read_entry(root, relative, retried: true)
         rescue SystemCallError
           nil
         end
@@ -168,6 +181,45 @@ module Woods
           Array(unit.dig('metadata', 'registered_names')).filter_map do |entry|
             [entry['kind'], entry['name'], unit['identifier']] if entry.is_a?(Hash)
           end
+        end
+      end
+
+      # The run's shared view, loaded by whichever consumer needs it first.
+      class Snapshot
+        def initialize(root, source_limit:)
+          @root = root.to_s
+          @source_limit = source_limit
+          @sources = {}
+          @mutex = Mutex.new
+        end
+
+        def registry
+          @mutex.synchronize do
+            @attempted = true
+            @registry ||= JsModuleRegistry.current(@root) do |path, source|
+              @sources[path] = source if source.bytesize <= @source_limit
+            end
+          end
+        end
+
+        # Only the run owns source text. The process-wide registry retains facts.
+        def source(relative)
+          registry
+          @sources.fetch(relative)
+        end
+
+        # A live deletion sweep may have removed a captured module after its
+        # consumers linked to it. Leave the last generation in place on drift.
+        def verify!
+          return unless @attempted
+          raise Woods::ExtractionError, 'JavaScript registry could not be loaded' unless @registry
+          return if @registry.paths.all? { |path| File.file?(File.join(@root, path)) }
+
+          raise Woods::ExtractionError, 'JavaScript module disappeared during extraction. Retry the complete batch.'
+        end
+
+        def release_sources
+          @sources.clear
         end
       end
 
