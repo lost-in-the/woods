@@ -127,6 +127,20 @@ RSpec.describe Woods::Extractors::JsModuleFacts do
       )
     end
 
+    it 'checks the imports once for a batch of controller registrations' do
+      result = facts(<<~JS)
+        import A from "./a"
+        import B from "./b"
+        application.register("first", A)
+        application.register("second", B)
+        registry.register("unrelated", B)
+      JS
+      allow(result).to receive(:stimulus_import?).and_call_original
+
+      expect(result.stimulus_registrations.map { |entry| entry[:name] }).to eq(%w[first second])
+      expect(result).to have_received(:stimulus_import?).once
+    end
+
     it 'accepts another receiver only when the file imports Stimulus' do
       with_import = facts(%(import { Application } from "@hotwired/stimulus"\nwindow.Hub.register("a", A)\n))
       without = facts('registry.register("a", A)')
