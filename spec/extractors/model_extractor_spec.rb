@@ -1899,6 +1899,20 @@ RSpec.describe Woods::Extractors::ModelExtractor do
                                     foreign_key: "#{name}_id", inverse_of: nil, polymorphic?: false, klass: nil)
     end
 
+    it 'indexes association names once per validation pass and refreshes them on the next pass' do
+      author = association(:author, macro: :belongs_to, target: 'User')
+      allow(model).to receive(:_validators).and_return(
+        author: [presence_validator_class.new([:author], {})],
+        tags: [presence_validator_class.new(%i[author tags], {})]
+      )
+      expect(author).to receive(:macro).once.and_return(:belongs_to)
+      first = extractor.send(:extract_validations, model, reflections: [author])
+      second = extractor.send(:extract_validations, model, reflections: [])
+
+      expect(first.map { |entry| entry[:implicit_belongs_to] }).to eq([true, nil])
+      expect(second.map { |entry| entry[:implicit_belongs_to] }).to eq([nil, nil])
+    end
+
     it 'reads once for association metadata, interfaces, validators and edges' do
       author = association(:author, macro: :belongs_to, target: 'User')
       tags = association(:tags, macro: :has_many, target: 'Tag', options: { through: :taggings, as: :subject })

@@ -4,6 +4,7 @@ require_relative '../source_file'
 require_relative '../source_inputs/consumer_errors'
 
 require 'digest'
+require 'set'
 require_relative '../ast/parser'
 require_relative 'shared_utility_methods'
 require_relative 'shared_dependency_scanner'
@@ -867,6 +868,7 @@ module Woods
 
       # Extract all validations
       def extract_validations(model, reflections: nil)
+        names = nil
         model._validators.flat_map do |attribute, validators|
           validators.map do |v|
             entry = {
@@ -875,7 +877,10 @@ module Woods
               options: v.options.except(:if, :unless, :on).transform_values { |value| stable_filter(value) },
               conditions: format_validation_conditions(v)
             }
-            entry[:implicit_belongs_to] = true if implicit_belongs_to_validator?(model, v, reflections: reflections)
+            implicit = implicit_belongs_to_validator?(model, v) do
+              names ||= belongs_to_names(model, reflections)
+            end
+            entry[:implicit_belongs_to] = true if implicit
             entry
           end
         end
@@ -1712,22 +1717,25 @@ module Woods
       # @param model [Class] The ActiveRecord model class
       # @param validator [ActiveModel::Validator]
       # @return [Boolean]
-      def implicit_belongs_to_validator?(model, validator, reflections: nil)
+      def implicit_belongs_to_validator?(model, validator)
         return false unless defined?(ActiveRecord::Validations::PresenceValidator)
         return false unless validator.is_a?(ActiveRecord::Validations::PresenceValidator)
 
-        belongs_to = if reflections
-                       reflections.select { |assoc| assoc.macro == :belongs_to }
-                     else
-                       model.reflect_on_all_associations(:belongs_to)
-                     end
-        belongs_to_names = belongs_to.map { |assoc| assoc.name.to_sym }
-        return false if belongs_to_names.empty?
+        names = block_given? ? yield : belongs_to_names(model, nil)
+        return false if names.empty?
 
         attributes = validator.respond_to?(:attributes) ? Array(validator.attributes) : []
-        attributes.any? && attributes.all? { |a| belongs_to_names.include?(a.to_sym) }
+        attributes.any? && attributes.all? { |a| names.include?(a.to_sym) }
       rescue StandardError
         false
+      end
+
+      def belongs_to_names(model, reflections)
+        return model.reflect_on_all_associations(:belongs_to).to_set { |assoc| assoc.name.to_sym } unless reflections
+
+        reflections.each_with_object(Set.new) do |assoc, names|
+          names.add(assoc.name.to_sym) if assoc.macro == :belongs_to
+        end
       end
 
       # Every attribute an instance accepts through a public writer, by name
