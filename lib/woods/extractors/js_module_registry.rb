@@ -75,8 +75,9 @@ module Woods
           MUTEX.synchronize do
             next @current if @current_key == key
 
+            registry = new(cached_facts(entries), directories: directories, sizes: entries.to_h { |e| [e[0], e[2]] })
             @current_key = key
-            @current = new(cached_facts(entries), directories: directories, sizes: entries.to_h { |e| [e[0], e[2]] })
+            @current = registry
           end
         end
 
