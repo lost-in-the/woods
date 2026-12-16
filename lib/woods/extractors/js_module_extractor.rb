@@ -74,8 +74,9 @@ module Woods
         unit = ExtractedUnit.new(type: :js_module, identifier: relative, file_path: path)
         unit.namespace = File.dirname(relative)
         unit.source_code = source || ''
-        unit.metadata = build_metadata(relative, source)
-        unit.dependencies = build_dependencies(relative)
+        imports = registry.resolved_imports(relative)
+        unit.metadata = build_metadata(relative, source, imports)
+        unit.dependencies = build_dependencies(relative, imports)
         unit
       rescue StandardError => e
         SourceInputs::ConsumerErrors.log(self, "Failed to extract JavaScript module #{relative}: #{e.message}")
@@ -91,7 +92,7 @@ module Woods
         SourceFile.read_contained(path, root: @root, max_bytes: MAX_SOURCE_BYTES)
       end
 
-      def build_metadata(relative, source)
+      def build_metadata(relative, source, imports)
         facts = registry.facts(relative)
         metadata = {
           kind: registry.kind(relative),
@@ -99,7 +100,7 @@ module Woods
           default_export: facts.default_export,
           has_default_export: facts.default_export?,
           named_exports: facts.named_exports,
-          imports: registry.resolved_imports(relative),
+          imports: imports,
           registered_names: registry.registered_names(relative),
           source_bytes: registry.bytesize(relative)
         }
@@ -116,10 +117,10 @@ module Woods
         metadata
       end
 
-      def build_dependencies(relative)
-        registry.resolved_imports(relative).filter_map { |entry| entry[:resolved] }
-                .reject { |target| target == relative }.uniq.sort
-                .map { |target| { type: :js_module, target: target, via: :import } }
+      def build_dependencies(relative, imports)
+        imports.filter_map { |entry| entry[:resolved] }
+               .reject { |target| target == relative }.uniq.sort
+               .map { |target| { type: :js_module, target: target.dup, via: :import } }
       end
     end
   end

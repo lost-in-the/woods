@@ -35,6 +35,15 @@ RSpec.describe Woods::Extractors::JsModuleRegistry do
       )
     end
 
+    it 'prefers exact paths, then appended extensions, directory indexes and finally extension swaps' do
+      choices = %w[thing.js thing.js.js thing.js.ts thing.js/index.js thing.js/index.ts thing.ts]
+      until choices.empty?
+        sources = choices.reverse.to_h { |file| ["app/javascript/#{file}", ''] }
+        result = registry(sources).resolve_specifier('app/javascript/main.ts', './thing.js')
+        expect(result).to eq("app/javascript/#{choices.shift}")
+      end
+    end
+
     it 'resolves relative, index, extension-swapped, aliased and root-relative specifiers to module paths' do
       resolved = built.resolved_imports('app/javascript/application.js').to_h { |i| [i[:specifier], i[:resolved]] }
 
@@ -200,6 +209,63 @@ RSpec.describe Woods::Extractors::JsModuleRegistry do
         [{ kind: 'alpine_data', name: 'dropdown', modules: %w[app/javascript/a.js app/javascript/b.js] }]
       )
       expect(built.registered_names('app/javascript/a.js')).to eq([])
+    end
+  end
+
+  describe 'registrations by path' do
+    let(:setup_path) { 'app/javascript/setup.js' }
+    let(:a_path) { 'app/javascript/a.js' }
+    let(:z_path) { 'app/javascript/z.js' }
+    let(:built) do
+      registry(
+        setup_path => <<~JS,
+          import A from "./a"
+          import Z from "./z"
+          application.register("first", A)
+          Alpine.data("shared", Z)
+          Alpine.data("shared", Z)
+          Alpine.data("shared", A)
+          Alpine.data("zeta", A)
+          Alpine.data("alpha", A)
+          Alpine.data("local", () => ({}))
+        JS
+        a_path => '',
+        z_path => ''
+      )
+    end
+
+    it 'returns only the winning names for the owning module, sorted by kind and name' do
+      expected = [
+        { kind: 'alpine_data', name: 'alpha', source: 'registration' },
+        { kind: 'alpine_data', name: 'zeta', source: 'registration' },
+        { kind: 'stimulus_controller', name: 'first', source: 'registration' }
+      ]
+      expect(built.registered_names(a_path)).to eq(expected)
+      expect(built.registered_names(z_path)).to be_empty
+    end
+
+    it 'returns distinct cross-module claims in order, including both owners of an ambiguous name' do
+      expected = [
+        { kind: 'alpine_data', name: 'alpha', module: a_path },
+        { kind: 'alpine_data', name: 'shared', module: a_path },
+        { kind: 'alpine_data', name: 'shared', module: z_path },
+        { kind: 'alpine_data', name: 'zeta', module: a_path },
+        { kind: 'stimulus_controller', name: 'first', module: a_path }
+      ]
+      expect(built.registrations_in(setup_path)).to eq(expected)
+    end
+
+    it 'returns fresh mutable arrays and entry hashes for both lookups' do
+      names = built.registered_names(a_path)
+      registrations = built.registrations_in(setup_path)
+      expected_names = names.map(&:dup)
+      expected_registrations = registrations.map(&:dup)
+
+      names.shift.clear
+      registrations.shift.clear
+
+      expect(built.registered_names(a_path)).to eq(expected_names)
+      expect(built.registrations_in(setup_path)).to eq(expected_registrations)
     end
   end
 

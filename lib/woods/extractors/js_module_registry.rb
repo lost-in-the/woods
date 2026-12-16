@@ -270,8 +270,10 @@ module Woods
         @known = @facts.keys.to_set
         @directories = directories.sort
         @sizes = sizes
-        @candidates = collect_candidates
-        @winners, @ambiguous = pick_winners
+        candidates = collect_candidates
+        @winners, @ambiguous = pick_winners(candidates)
+        @registered_names_by_path = index_registered_names
+        @registrations_by_path = index_registrations(candidates)
       end
 
       # @return [Array<String>] module paths, sorted
@@ -320,9 +322,7 @@ module Woods
       # @param path [String]
       # @return [Array<Hash>] +{ kind:, name:, source: }+ sorted
       def registered_names(path)
-        @winners.select { |_key, winner| winner[:path] == path }
-                .map { |(kind, name), winner| { kind: kind, name: name, source: winner[:source] } }
-                .sort_by { |entry| entry.values_at(:kind, :name) }
+        @registered_names_by_path[path]&.map(&:dup) || []
       end
 
       # Names this file registers for a different module.
@@ -330,15 +330,13 @@ module Woods
       # @param path [String]
       # @return [Array<Hash>] +{ kind:, name:, module: }+ sorted
       def registrations_in(path)
-        @candidates.select { |candidate| candidate[:from] == path && candidate[:path] != path }
-                   .map { |candidate| { kind: candidate[:kind], name: candidate[:name], module: candidate[:path] } }
-                   .uniq.sort_by { |entry| entry.values_at(:kind, :name, :module) }
+        @registrations_by_path[path]&.map(&:dup) || []
       end
 
       # @param path [String]
       # @return [String] stencil_component, custom_element, stimulus_controller, alpine_data or module
       def kind(path)
-        names = registered_names(path)
+        names = @registered_names_by_path.fetch(path, [])
         sources = names.map { |entry| entry[:source] }
         kinds = names.map { |entry| entry[:kind] }
         return 'stencil_component' if sources.include?('stencil') || stencil?(path)
@@ -377,11 +375,22 @@ module Woods
       private
 
       def existing(base)
-        candidates = [base] + RESOLUTION_EXTENSIONS.map { |ext| "#{base}#{ext}" } +
-                     RESOLUTION_EXTENSIONS.map { |ext| "#{base}/index#{ext}" }
-        stem = RESOLUTION_EXTENSIONS.find { |ext| base.end_with?(ext) }
-        candidates += RESOLUTION_EXTENSIONS.map { |ext| "#{base.delete_suffix(stem)}#{ext}" } if stem
-        candidates.find { |candidate| @known.include?(candidate) }
+        return base if @known.include?(base)
+
+        with_extension(base) || with_extension("#{base}/index") || swapped_extension(base)
+      end
+
+      def with_extension(stem)
+        RESOLUTION_EXTENSIONS.each do |extension|
+          path = "#{stem}#{extension}"
+          return path if @known.include?(path)
+        end
+        nil
+      end
+
+      def swapped_extension(base)
+        extension = RESOLUTION_EXTENSIONS.find { |ext| base.end_with?(ext) }
+        with_extension(base.delete_suffix(extension)) if extension
       end
 
       # Every claim on a name: +{ kind:, name:, tier:, path:, from:, source: }+.
@@ -467,11 +476,12 @@ module Woods
       end
 
       # @return [Array(Hash, Hash)] winners and ambiguous claims, keyed by [kind, name]
-      def pick_winners
+      def pick_winners(candidates)
         winners = {}
         ambiguous = {}
-        @candidates.group_by { |c| c.values_at(:kind, :name) }.each do |key, claims|
-          best = claims.select { |claim| claim[:tier] == claims.map { |c| c[:tier] }.min }
+        candidates.group_by { |claim| claim.values_at(:kind, :name) }.each do |key, claims|
+          tier = claims.map { |claim| claim[:tier] }.min
+          best = claims.select { |claim| claim[:tier] == tier }
           owners = best.map { |claim| claim[:path] }.uniq.sort
           if owners.size == 1
             winners[key] = { path: owners.first, source: best.map { |claim| claim[:source] }.min }
@@ -480,6 +490,25 @@ module Woods
           end
         end
         [winners, ambiguous]
+      end
+
+      def index_registered_names
+        names = @winners.each_with_object({}) do |((kind, name), winner), by_path|
+          (by_path[winner[:path]] ||= []) << { kind: kind, name: name, source: winner[:source] }
+        end
+        names.transform_values! { |entries| entries.sort_by { |entry| entry.values_at(:kind, :name) } }
+      end
+
+      def index_registrations(candidates)
+        registrations = candidates.each_with_object({}) do |claim, by_path|
+          from, path = claim.values_at(:from, :path)
+          next if from.nil? || from == path
+
+          (by_path[from] ||= []) << { kind: claim[:kind], name: claim[:name], module: path }
+        end
+        registrations.transform_values! do |entries|
+          entries.uniq.sort_by { |entry| entry.values_at(:kind, :name, :module) }
+        end
       end
 
       def stencil?(path)
