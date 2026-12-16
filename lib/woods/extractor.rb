@@ -552,12 +552,14 @@ module Woods
     def extract_all
       with_parse_cache { perform_extract_all }
     ensure
+      @js_registry_snapshot&.release_sources
       discard_unpromoted_stage
     end
 
     def extract_changed(changed_files)
       with_parse_cache { perform_extract_changed(changed_files) }
     ensure
+      @js_registry_snapshot&.release_sources
       discard_unpromoted_stage
     end
 
@@ -733,6 +735,7 @@ module Woods
       end
       profile_phase('source accounting') { @source_inputs.full_units(@results, consumers: @extractors) }
       Rails.logger.info '[Woods] Publishing generation...'
+      @js_registry_snapshot&.verify!
       published = publish_generation('full')
       # After the publish, and only when it succeeded: an obsolete writer
       # (lock taken over) never reaches the snapshot store.
@@ -790,6 +793,8 @@ module Woods
       affected_types = Set.new
       # Read before any unit is rewritten: the map the published units resolved against.
       @published_js_names = Extractors::JsModuleRegistry.published_names_for(payload_dir, change_set.relative_paths)
+
+      @js_registry_snapshot = new_js_snapshot if @published_js_names
 
       # Blast radius from the pre-change graph, bounded by
       # `incremental_blast_radius_depth` (nil = the unbounded closure).
@@ -920,6 +925,7 @@ module Woods
       known += TABLE_CONSUMER_EXTRACTORS if known.include?(:database_tables)
       known += JS_NAME_CONSUMER_EXTRACTORS if known.include?(:js_modules)
       known.uniq!
+      @js_registry_snapshot = new_js_snapshot if known.include?(:js_modules)
 
       raise_on_unreadable_schema!(known)
       affected_types = Set.new
@@ -938,6 +944,7 @@ module Woods
 
       { types: known, touched: touched.to_a, unknown: unknown }
     ensure
+      @js_registry_snapshot&.release_sources
       discard_unpromoted_stage
       log_profile_total('refresh', profile_started)
     end
@@ -1250,6 +1257,7 @@ module Woods
         write_manifest(incremental: true)
         write_structural_summary
       end
+      @js_registry_snapshot&.verify!
       publish_generation(reason)
 
       return unless Woods.configuration.enable_snapshots
@@ -1427,9 +1435,14 @@ module Woods
       Rails.logger.warn "[Woods] Could not remove unpublished stage #{@payload_dir}: #{e.message}"
     end
 
+    def new_js_snapshot
+      Extractors::JsModuleRegistry::Snapshot.new(Rails.root, source_limit: Extractors::JsModuleExtractor::MAX_SOURCE_BYTES)
+    end
+
     # Capture before eager loading or extraction; only an explicit fresh-launch
     # handoff can additionally establish the pre-Bundler/Rails boot boundary.
     def begin_source_inputs(operation)
+      @js_registry_snapshot = operation == 'full' ? new_js_snapshot : nil
       @failed_consumers = Set.new
       @source_reference_refreshed = Set.new
       @source_reference_paths = nil
@@ -2180,6 +2193,7 @@ module Woods
     # - ModelNameCache is pre-computed before threads start (avoids ||= race)
     # - Each extractor type gets its own extractor instance
     # - The one shared parser, {#source_collector}, serializes its own calls
+    # - The shared JavaScript registry snapshot serializes its initial load
     # - Results collected via Mutex-protected Hash
     # - DependencyGraph registration is sequential (post-join)
     # - The pool is no wider than the ActiveRecord connections free at
@@ -4068,6 +4082,7 @@ module Woods
     def share_source_collector(extractor)
       extractor.collector = source_collector if extractor.respond_to?(:collector=)
       extractor.concern_classification = concern_classification if extractor.respond_to?(:concern_classification=)
+      extractor.js_registry_snapshot = @js_registry_snapshot if extractor.respond_to?(:js_registry_snapshot=)
       extractor
     end
 
@@ -4637,8 +4652,11 @@ module Woods
       keys += ROUTE_CONSUMER_EXTRACTORS if keys.include?(:routes)
       table_triggered = keys.include?(:database_tables)
       keys = table_rerun_keys(keys, change_set) if table_triggered
-      if keys.include?(:js_modules) && Extractors::JsModuleRegistry.names_changed?(@published_js_names)
-        keys += JS_NAME_CONSUMER_EXTRACTORS
+      if keys.include?(:js_modules)
+        names_changed = Extractors::JsModuleRegistry.names_changed?(@published_js_names) do
+          @js_registry_snapshot.registry
+        end
+        keys += JS_NAME_CONSUMER_EXTRACTORS if names_changed
       end
       # A routes re-run replaces every controller, and a flow document
       # carries the route itself, which no dependency edge connects to the
