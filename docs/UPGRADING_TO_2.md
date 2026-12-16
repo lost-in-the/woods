@@ -192,6 +192,21 @@ bundle exec ruby -rwoods/version -e 'puts Woods::VERSION'
 
 Confirm the result is 2.0.0 and the lockfile resolves `mcp` at `>= 1.2, < 2.0`.
 
+The development revision containing the Tasks compatibility fix instead requires
+`mcp >= 1.2, < 1.14`: SDK 1.14 native task dispatch bypasses Woods's durable Tasks handlers.
+That later cap does not change the dependency range of published Woods 2.0.0.
+For another Woods version or Git revision, check its own gemspec and resolved lockfile.
+
+If you use durable `pipeline_extract` or `pipeline_embed` tasks with published Woods 2.0.0,
+constrain MCP in the application Gemfile before updating the bundle:
+
+```ruby
+gem 'mcp', '>= 1.2', '< 1.14'
+```
+
+Published Woods 2.0.0 includes the same durable Tasks handlers but cannot acquire a revised gemspec.
+Without this application constraint, its declared range can select MCP 1.14 and task polling can fail.
+
 ### 2. Review configuration
 
 Generate the v2 template only when you can inspect conflicts safely. Do not overwrite an existing initializer blindly. Compare your initializer with the v2 [Configuration reference](CONFIGURATION_REFERENCE.md).
