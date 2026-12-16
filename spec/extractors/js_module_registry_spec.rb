@@ -305,6 +305,60 @@ RSpec.describe Woods::Extractors::JsModuleRegistry do
       end
     end
 
+    context 'when building fails' do
+      let(:registry_class) { Class.new(described_class) }
+      let(:relative_path) { 'app/javascript/application.js' }
+      let(:path) { File.join(@root, relative_path) }
+      let(:before_source) { 'application.register("before", BeforeController)' }
+      let(:after_source) { 'application.register("after", AfterController)' }
+      let(:after_names) { { 'stimulus_controller' => { 'after' => relative_path } } }
+
+      around do |example|
+        Dir.mktmpdir { |dir| (@root = dir) && example.run }
+      end
+
+      before { FileUtils.mkdir_p(File.dirname(path)) }
+
+      it 'retries parsing the changed file and replaces its old registration' do
+        File.write(path, before_source)
+        registry_class.current(@root)
+        File.write(path, after_source)
+
+        facts = Woods::Extractors::JsModuleFacts
+        allow(facts).to receive(:parse).with(after_source).and_raise(IOError, 'parse failed')
+        expect { registry_class.current(@root) }.to raise_error(IOError, 'parse failed')
+        allow(facts).to receive(:parse).with(after_source).and_call_original
+
+        expect(registry_class.current(@root).name_map).to eq(after_names)
+      end
+
+      it 'keeps the previous registry cached when a replacement fails to construct' do
+        File.write(path, before_source)
+        previous = registry_class.current(@root)
+        File.write(path, after_source)
+
+        allow(registry_class).to receive(:new).and_raise(IOError, 'construction failed')
+        expect { registry_class.current(@root) }.to raise_error(IOError, 'construction failed')
+        allow(registry_class).to receive(:new).and_call_original
+
+        File.write(path, before_source)
+        expect(registry_class.current(@root)).to equal(previous)
+
+        File.write(path, after_source)
+        expect(registry_class.current(@root).name_map).to eq(after_names)
+      end
+
+      it 'retries construction after a failed first build' do
+        File.write(path, after_source)
+
+        allow(registry_class).to receive(:new).and_raise(IOError, 'construction failed')
+        expect { registry_class.current(@root) }.to raise_error(IOError, 'construction failed')
+        allow(registry_class).to receive(:new).and_call_original
+
+        expect(registry_class.current(@root)).to have_attributes(name_map: after_names)
+      end
+    end
+
     it 'skips analysis of a file over the analysis ceiling but still lists it' do
       Dir.mktmpdir do |root|
         path = File.join(root, 'app/javascript/huge.js')

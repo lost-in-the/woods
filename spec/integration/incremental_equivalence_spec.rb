@@ -2401,6 +2401,33 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       expect(differences(index, full_extraction)).to be_empty
     end
 
+    it 'publishes the new registration on retry after a failed JavaScript parse' do
+      write_file('app/views/posts/panel.html.erb', '<div data-controller="clipboard"></div>')
+      path = write_file('app/javascript/application.js', 'application.register("clipboard", class {})')
+      index = full_extraction
+      panel_edges = -> { js_edges(index, 'view_templates', 'posts/panel.html.erb') }
+      expect(panel_edges.call).to eq([[path, 'stimulus_controller']])
+
+      write_file(path, 'application.register("copier", class {})')
+      fail_once = true
+      allow(Woods::Extractors::JsModuleFacts).to receive(:parse).and_wrap_original do |parse, source|
+        if fail_once
+          fail_once = false
+          raise IOError, 'interrupted JavaScript parse'
+        end
+        parse.call(source)
+      end
+      expect { Woods::Extractor.new(output_dir: index).extract_changed([path]) }.to raise_error(Woods::ExtractionError)
+      expect(panel_edges.call).to eq([[path, 'stimulus_controller']])
+
+      Woods::Extractor.new(output_dir: index).extract_changed([path])
+      expect(panel_edges.call).to be_empty
+
+      # Force the full rebuild to start without the registry used by the retry.
+      Dir.mktmpdir { |root| Woods::Extractors::JsModuleRegistry.current(root) }
+      expect(differences(index, full_extraction)).to be_empty
+    end
+
     it 'refreshes js_modules by name and re-resolves the consumers' do
       write_consumers
       index = full_extraction
