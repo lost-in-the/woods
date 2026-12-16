@@ -212,6 +212,63 @@ RSpec.describe Woods::Extractors::JsModuleRegistry do
     end
   end
 
+  describe 'registrations by path' do
+    let(:setup_path) { 'app/javascript/setup.js' }
+    let(:a_path) { 'app/javascript/a.js' }
+    let(:z_path) { 'app/javascript/z.js' }
+    let(:built) do
+      registry(
+        setup_path => <<~JS,
+          import A from "./a"
+          import Z from "./z"
+          application.register("first", A)
+          Alpine.data("shared", Z)
+          Alpine.data("shared", Z)
+          Alpine.data("shared", A)
+          Alpine.data("zeta", A)
+          Alpine.data("alpha", A)
+          Alpine.data("local", () => ({}))
+        JS
+        a_path => '',
+        z_path => ''
+      )
+    end
+
+    it 'returns only the winning names for the owning module, sorted by kind and name' do
+      expected = [
+        { kind: 'alpine_data', name: 'alpha', source: 'registration' },
+        { kind: 'alpine_data', name: 'zeta', source: 'registration' },
+        { kind: 'stimulus_controller', name: 'first', source: 'registration' }
+      ]
+      expect(built.registered_names(a_path)).to eq(expected)
+      expect(built.registered_names(z_path)).to be_empty
+    end
+
+    it 'returns distinct cross-module claims in order, including both owners of an ambiguous name' do
+      expected = [
+        { kind: 'alpine_data', name: 'alpha', module: a_path },
+        { kind: 'alpine_data', name: 'shared', module: a_path },
+        { kind: 'alpine_data', name: 'shared', module: z_path },
+        { kind: 'alpine_data', name: 'zeta', module: a_path },
+        { kind: 'stimulus_controller', name: 'first', module: a_path }
+      ]
+      expect(built.registrations_in(setup_path)).to eq(expected)
+    end
+
+    it 'returns fresh mutable arrays and entry hashes for both lookups' do
+      names = built.registered_names(a_path)
+      registrations = built.registrations_in(setup_path)
+      expected_names = names.map(&:dup)
+      expected_registrations = registrations.map(&:dup)
+
+      names.shift.clear
+      registrations.shift.clear
+
+      expect(built.registered_names(a_path)).to eq(expected_names)
+      expect(built.registrations_in(setup_path)).to eq(expected_registrations)
+    end
+  end
+
   describe '#name_map' do
     it 'is sorted, holds only the kinds templates reference, and is equal for equal trees' do
       sources = {
