@@ -31,6 +31,13 @@ module Woods
 
       TYPESCRIPT_EXTENSIONS = %w[.ts .tsx].freeze
 
+      # Shared run snapshot supplying the {JsModuleRegistry} and retained module
+      # sources. Assign before the first consumer use ({#extract_all} or
+      # {#extract_js_module_file}); leaving it unset or `nil` falls back to
+      # standalone {JsModuleRegistry.current} and direct file reads.
+      #
+      # @param value [JsModuleRegistry::Snapshot, nil]
+      # @return [JsModuleRegistry::Snapshot, nil]
       attr_writer :js_registry_snapshot
 
       def initialize

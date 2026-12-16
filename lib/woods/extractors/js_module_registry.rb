@@ -184,8 +184,18 @@ module Woods
         end
       end
 
-      # The run's shared view, loaded by whichever consumer needs it first.
+      # Shared, lazily loaded {JsModuleRegistry} view for one extraction run.
+      #
+      # Loaded once by whichever consumer requests {#registry} or {#source}
+      # first, then reused across consumers in the same run. Retains per-file
+      # source bytes up to `source_limit` only for the run; the process-wide
+      # {JsModuleRegistry} retains parsed facts.
       class Snapshot
+        # @param root [String, Pathname] application root directory
+        # @param source_limit [Integer] per-file byte retention limit for
+        #   {#source}; files with `bytesize <= source_limit` are retained.
+        #   Distinct from {JsModuleRegistry::MAX_ANALYZED_BYTES}, which gates
+        #   whether {JsModuleRegistry.current} reads and tokenizes a file.
         def initialize(root, source_limit:)
           @root = root.to_s
           @source_limit = source_limit
@@ -193,6 +203,13 @@ module Woods
           @mutex = Mutex.new
         end
 
+        # Lazily load and memoize the run's shared registry under an internal
+        # mutex, retaining yielded source bytes within `source_limit`. Later
+        # calls return the loaded registry without re-reading disk or
+        # recapturing sources. Records the attempt before loading so {#verify!}
+        # detects a failed initial load.
+        #
+        # @return [JsModuleRegistry]
         def registry
           @mutex.synchronize do
             @attempted = true
@@ -202,14 +219,30 @@ module Woods
           end
         end
 
-        # Only the run owns source text. The process-wide registry retains facts.
+        # Retained source bytes for a captured module. Ensures {#registry} is
+        # loaded first, then reads from the run-owned source map (the
+        # process-wide registry retains facts only). After {#release_sources},
+        # lookups raise `KeyError` and do not recapture from disk.
+        #
+        # @param relative [String] root-relative module path
+        # @return [String] retained source bytes
+        # @raise [KeyError] when no source bytes are retained for `relative`
+        #   (unknown path, over `source_limit`, analysis omitted, or already
+        #   released)
         def source(relative)
           registry
           @sources.fetch(relative)
         end
 
-        # A live deletion sweep may have removed a captured module after its
-        # consumers linked to it. Leave the last generation in place on drift.
+        # Verify that an attempted load succeeded and every captured module
+        # path still exists as a file under `root`. No-op when {#registry} was
+        # never attempted. A live deletion sweep may have removed a captured
+        # module after its consumers linked to it; raising leaves the last
+        # generation in place on drift.
+        #
+        # @return [nil]
+        # @raise [Woods::ExtractionError] when loading was attempted without
+        #   producing a registry, or when a captured module file disappeared
         def verify!
           return unless @attempted
           raise Woods::ExtractionError, 'JavaScript registry could not be loaded' unless @registry
@@ -218,6 +251,11 @@ module Woods
           raise Woods::ExtractionError, 'JavaScript module disappeared during extraction. Retry the complete batch.'
         end
 
+        # Clear retained per-file source bytes while keeping the loaded
+        # {#registry}. Subsequent {#source} lookups raise `KeyError` and do not
+        # recapture source bytes.
+        #
+        # @return [Hash] the cleared source map
         def release_sources
           @sources.clear
         end

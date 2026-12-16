@@ -166,6 +166,13 @@ module Woods
         end
       end
 
+      # Shared run snapshot supplying the {JsModuleRegistry} used to resolve
+      # frontend references. Assign before the first consumer use
+      # ({#apply_frontend_references}); leaving it unset or `nil` falls back to
+      # standalone {JsModuleRegistry.current}.
+      #
+      # @param value [JsModuleRegistry::Snapshot, nil]
+      # @return [JsModuleRegistry::Snapshot, nil]
       attr_writer :js_registry_snapshot
 
       # Add a `js_module` edge for each frontend name +source+ references and
