@@ -44,10 +44,12 @@ The two numbers for each metric follow that order.
 Each run measures a full extraction and then an incremental comment edit to Post.
 Boot, fixture generation and validation are outside those timings.
 The edit changes source without requiring a class reload.
-The driver compares the updated index to an independent full extraction with the repository's [comparison rules](../../spec/support/index_comparison.rb).
+The driver compares the edited index with an independent full extraction.
+Both use the repository's [comparison rules](../../spec/support/index_comparison.rb).
 
-Across revisions, the comparator checks the graph file digest, unit count, normalized unit contents and flow documents before reporting costs.
-The driver replaces the temporary Rails root and recomputes the hash of source containing that root after validating the original hash.
+Before reporting costs, the comparator checks the graph digest, unit count, normalized units and flows.
+The driver validates the original hash of any source containing the temporary Rails root.
+It then replaces that path and recomputes the hash.
 It also checks the published typed edges and callback scopes via IndexReader.
 
 The route example follows a dispatch edge, a **controller-wide** model reference and the model's table.
@@ -60,7 +62,8 @@ If a fingerprint differs, compare the fixture versions, Rails and Ruby versions,
 Inspect the affected units or flow artifacts before interpreting any speed difference.
 This fixture does not exercise networked databases, production traffic or changes during extraction.
 
-The footprint sample sums regular file lengths in the active payload and measures the serialized Post returned by the typed reader, excluding the MCP envelope.
+The footprint sample sums regular file sizes in the active payload.
+It also measures the typed reader's serialized Post without the MCP envelope.
 Linux also reports the process high-water RSS in KiB through each phase, including boot and previous phases.
 A source read means a `Woods::SourceFile.read` or `read_contained` call.
 Several reads of the same path may be intentional verification or use different containment rules.
