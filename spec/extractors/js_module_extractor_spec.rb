@@ -135,6 +135,27 @@ RSpec.describe Woods::Extractors::JsModuleExtractor do
       expect(unit_for(units, 'app/javascript/alpine/dropdown.js').dependencies).to eq([])
     end
 
+    it 'resolves imports once for each extracted module' do
+      registry = Woods::Extractors::JsModuleRegistry.current(tmp_dir.to_s)
+      allow(registry).to receive(:resolved_imports).and_call_original
+
+      units.each do |unit|
+        expect(registry).to have_received(:resolved_imports).with(unit.identifier).once
+      end
+    end
+
+    it 'keeps dependency targets and resolved metadata paths independently mutable' do
+      app = unit_for(units, 'app/javascript/application.js')
+      target = app.dependencies.first.fetch(:target)
+      resolved = app.metadata[:imports].first.fetch(:resolved)
+
+      target.replace('changed dependency')
+      expect(resolved).to eq('app/javascript/alpine/dropdown.js')
+
+      resolved.replace('changed metadata')
+      expect(target).to eq('changed dependency')
+    end
+
     it 'is byte-identical across repeat runs' do
       again = described_class.new.extract_all
 
