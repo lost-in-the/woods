@@ -65,6 +65,7 @@ module Woods
         # extractors of one run share a single tokenizing pass.
         #
         # @param root [String, Pathname] application root
+        # @yield [relative, source] the same contained bytes used to build the registry
         # @return [JsModuleRegistry]
         def current(root = Rails.root)
           root = root.to_s
@@ -72,12 +73,17 @@ module Woods
           entries = JavascriptPaths.files(root).filter_map { |relative| read_entry(root, relative) }
           key = Digest::SHA256.hexdigest(JSON.generate([root, directories, entries.map { |e| e.values_at(0, 1) }]))
 
-          MUTEX.synchronize do
+          result = MUTEX.synchronize do
             next @current if @current_key == key
 
+            registry = new(cached_facts(entries), directories: directories, sizes: entries.to_h { |e| [e[0], e[2]] })
             @current_key = key
-            @current = new(cached_facts(entries), directories: directories, sizes: entries.to_h { |e| [e[0], e[2]] })
+            @current = registry
           end
+          if block_given?
+            entries.each { |relative, _, _, source| yield relative, source if source }
+          end
+          result
         end
 
         # Build a registry from in-memory sources.
@@ -119,9 +125,13 @@ module Woods
         #
         # @param published [Hash, nil] a {published_name_map}; nil when unknown
         # @param root [String, Pathname] application root
+        # @yieldreturn [JsModuleRegistry] the run's registry, when provided
         # @return [Boolean] true when the maps differ or the published one is unknown
         def names_changed?(published, root = Rails.root)
-          published.nil? || published != current(root).name_map
+          return true if published.nil?
+
+          registry = block_given? ? yield : current(root)
+          published != registry.name_map
         end
 
         # @param pairs [Array<Array(String, String, String)>] kind, name, module path
@@ -134,7 +144,7 @@ module Woods
         private
 
         # @return [Array(String, String, Integer, String), nil] path, digest, bytes, source
-        def read_entry(root, relative)
+        def read_entry(root, relative, retried: false)
           path = File.join(root, relative)
           source = SourceFile.read_contained(path, root: root, max_bytes: MAX_ANALYZED_BYTES)
           [relative, Digest::SHA256.hexdigest(source), source.bytesize, source]
@@ -143,6 +153,10 @@ module Woods
           return [relative, "omitted:#{size}", size, nil] if size && size > MAX_ANALYZED_BYTES
 
           nil
+        rescue Errno::EIO, Errno::EINTR
+          raise if retried
+
+          read_entry(root, relative, retried: true)
         rescue SystemCallError
           nil
         end
@@ -170,6 +184,83 @@ module Woods
         end
       end
 
+      # Shared, lazily loaded {JsModuleRegistry} view for one extraction run.
+      #
+      # Loaded once by whichever consumer requests {#registry} or {#source}
+      # first, then reused across consumers in the same run. Retains per-file
+      # source bytes up to `source_limit` only for the run; the process-wide
+      # {JsModuleRegistry} retains parsed facts.
+      class Snapshot
+        # @param root [String, Pathname] application root directory
+        # @param source_limit [Integer] per-file byte retention limit for
+        #   {#source}; files with `bytesize <= source_limit` are retained.
+        #   Distinct from {JsModuleRegistry::MAX_ANALYZED_BYTES}, which gates
+        #   whether {JsModuleRegistry.current} reads and tokenizes a file.
+        def initialize(root, source_limit:)
+          @root = root.to_s
+          @source_limit = source_limit
+          @sources = {}
+          @mutex = Mutex.new
+        end
+
+        # Lazily load and memoize the run's shared registry under an internal
+        # mutex, retaining yielded source bytes within `source_limit`. Later
+        # calls return the loaded registry without re-reading disk or
+        # recapturing sources. Records the attempt before loading so {#verify!}
+        # detects a failed initial load.
+        #
+        # @return [JsModuleRegistry]
+        def registry
+          @mutex.synchronize do
+            @attempted = true
+            @registry ||= JsModuleRegistry.current(@root) do |path, source|
+              @sources[path] = source if source.bytesize <= @source_limit
+            end
+          end
+        end
+
+        # Retained source bytes for a captured module. Ensures {#registry} is
+        # loaded first, then reads from the run-owned source map (the
+        # process-wide registry retains facts only). After {#release_sources},
+        # lookups raise `KeyError` and do not recapture from disk.
+        #
+        # @param relative [String] root-relative module path
+        # @return [String] retained source bytes
+        # @raise [KeyError] when no source bytes are retained for `relative`
+        #   (unknown path, over `source_limit`, analysis omitted, or already
+        #   released)
+        def source(relative)
+          registry
+          @sources.fetch(relative)
+        end
+
+        # Verify that an attempted load succeeded and every captured module
+        # path still exists as a file under `root`. No-op when {#registry} was
+        # never attempted. A live deletion sweep may have removed a captured
+        # module after its consumers linked to it; raising leaves the last
+        # generation in place on drift.
+        #
+        # @return [nil]
+        # @raise [Woods::ExtractionError] when loading was attempted without
+        #   producing a registry, or when a captured module file disappeared
+        def verify!
+          return unless @attempted
+          raise Woods::ExtractionError, 'JavaScript registry could not be loaded' unless @registry
+          return if @registry.paths.all? { |path| File.file?(File.join(@root, path)) }
+
+          raise Woods::ExtractionError, 'JavaScript module disappeared during extraction. Retry the complete batch.'
+        end
+
+        # Clear retained per-file source bytes while keeping the loaded
+        # {#registry}. Subsequent {#source} lookups raise `KeyError` and do not
+        # recapture source bytes.
+        #
+        # @return [Hash] the cleared source map
+        def release_sources
+          @sources.clear
+        end
+      end
+
       # @param facts [Hash{String => JsModuleFacts, nil}] per path; nil when analysis was skipped
       # @param directories [Array<String>] roots bare specifiers resolve against
       # @param sizes [Hash{String => Integer}] byte size per path
@@ -179,8 +270,10 @@ module Woods
         @known = @facts.keys.to_set
         @directories = directories.sort
         @sizes = sizes
-        @candidates = collect_candidates
-        @winners, @ambiguous = pick_winners
+        candidates = collect_candidates
+        @winners, @ambiguous = pick_winners(candidates)
+        @registered_names_by_path = index_registered_names
+        @registrations_by_path = index_registrations(candidates)
       end
 
       # @return [Array<String>] module paths, sorted
@@ -229,9 +322,7 @@ module Woods
       # @param path [String]
       # @return [Array<Hash>] +{ kind:, name:, source: }+ sorted
       def registered_names(path)
-        @winners.select { |_key, winner| winner[:path] == path }
-                .map { |(kind, name), winner| { kind: kind, name: name, source: winner[:source] } }
-                .sort_by { |entry| entry.values_at(:kind, :name) }
+        @registered_names_by_path[path]&.map(&:dup) || []
       end
 
       # Names this file registers for a different module.
@@ -239,15 +330,13 @@ module Woods
       # @param path [String]
       # @return [Array<Hash>] +{ kind:, name:, module: }+ sorted
       def registrations_in(path)
-        @candidates.select { |candidate| candidate[:from] == path && candidate[:path] != path }
-                   .map { |candidate| { kind: candidate[:kind], name: candidate[:name], module: candidate[:path] } }
-                   .uniq.sort_by { |entry| entry.values_at(:kind, :name, :module) }
+        @registrations_by_path[path]&.map(&:dup) || []
       end
 
       # @param path [String]
       # @return [String] stencil_component, custom_element, stimulus_controller, alpine_data or module
       def kind(path)
-        names = registered_names(path)
+        names = @registered_names_by_path.fetch(path, [])
         sources = names.map { |entry| entry[:source] }
         kinds = names.map { |entry| entry[:kind] }
         return 'stencil_component' if sources.include?('stencil') || stencil?(path)
@@ -286,11 +375,22 @@ module Woods
       private
 
       def existing(base)
-        candidates = [base] + RESOLUTION_EXTENSIONS.map { |ext| "#{base}#{ext}" } +
-                     RESOLUTION_EXTENSIONS.map { |ext| "#{base}/index#{ext}" }
-        stem = RESOLUTION_EXTENSIONS.find { |ext| base.end_with?(ext) }
-        candidates += RESOLUTION_EXTENSIONS.map { |ext| "#{base.delete_suffix(stem)}#{ext}" } if stem
-        candidates.find { |candidate| @known.include?(candidate) }
+        return base if @known.include?(base)
+
+        with_extension(base) || with_extension("#{base}/index") || swapped_extension(base)
+      end
+
+      def with_extension(stem)
+        RESOLUTION_EXTENSIONS.each do |extension|
+          path = "#{stem}#{extension}"
+          return path if @known.include?(path)
+        end
+        nil
+      end
+
+      def swapped_extension(base)
+        extension = RESOLUTION_EXTENSIONS.find { |ext| base.end_with?(ext) }
+        with_extension(base.delete_suffix(extension)) if extension
       end
 
       # Every claim on a name: +{ kind:, name:, tier:, path:, from:, source: }+.
@@ -376,11 +476,12 @@ module Woods
       end
 
       # @return [Array(Hash, Hash)] winners and ambiguous claims, keyed by [kind, name]
-      def pick_winners
+      def pick_winners(candidates)
         winners = {}
         ambiguous = {}
-        @candidates.group_by { |c| c.values_at(:kind, :name) }.each do |key, claims|
-          best = claims.select { |claim| claim[:tier] == claims.map { |c| c[:tier] }.min }
+        candidates.group_by { |claim| claim.values_at(:kind, :name) }.each do |key, claims|
+          tier = claims.map { |claim| claim[:tier] }.min
+          best = claims.select { |claim| claim[:tier] == tier }
           owners = best.map { |claim| claim[:path] }.uniq.sort
           if owners.size == 1
             winners[key] = { path: owners.first, source: best.map { |claim| claim[:source] }.min }
@@ -389,6 +490,25 @@ module Woods
           end
         end
         [winners, ambiguous]
+      end
+
+      def index_registered_names
+        names = @winners.each_with_object({}) do |((kind, name), winner), by_path|
+          (by_path[winner[:path]] ||= []) << { kind: kind, name: name, source: winner[:source] }
+        end
+        names.transform_values! { |entries| entries.sort_by { |entry| entry.values_at(:kind, :name) } }
+      end
+
+      def index_registrations(candidates)
+        registrations = candidates.each_with_object({}) do |claim, by_path|
+          from, path = claim.values_at(:from, :path)
+          next if from.nil? || from == path
+
+          (by_path[from] ||= []) << { kind: claim[:kind], name: claim[:name], module: path }
+        end
+        registrations.transform_values! do |entries|
+          entries.uniq.sort_by { |entry| entry.values_at(:kind, :name, :module) }
+        end
       end
 
       def stencil?(path)

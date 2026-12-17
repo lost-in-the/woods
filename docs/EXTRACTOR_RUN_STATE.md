@@ -46,12 +46,14 @@ flowchart TD
 | `@source_collector` | `source_collector` (lazy) | `extract_all`; `prepare_incremental_run` | all three | per-run |
 | `@persisted_index_stats` | `persisted_index_stats` (lazy) | `extract_all`; `prepare_incremental_run` | manifest and summary writers | per-run |
 | `@graph_sha` | graph write | `extract_all`; `prepare_incremental_run` | manifest writer | per-run |
+| `@schema_reads` | `begin_source_inputs` (new `SchemaReads`) | `begin_source_inputs` | model and database table extractors (successful raw index and foreign key reads by pool and table) | per-run |
 | `@failed_consumers` | `checked_extraction`, `replace_type_wholesale` | `begin_source_inputs` | `raise_on_handled_extraction_failure!`, identity checks | per-run |
 | `@source_reference_refreshed` | source reference passes | `begin_source_inputs` | incremental reference pass, PORO reconciliation | per-run |
 | `@source_reference_paths` | `write_source_reference_cache` | `begin_source_inputs` | `verify_source_reference_publication!` | per-run |
 | `@source_reference_occurrences` | `enrich_source_references_full` | `begin_source_inputs` | `project_source_references_full` | per-run |
 | `@source_reference_baseline` | `prepare_source_reference_baseline` | `begin_source_inputs` | incremental reference pass | per-run |
 | `@source_inputs` | `begin_source_inputs` (new `Session`) | `begin_source_inputs` | `write_source_inputs`, `source_consumer_failed?`, module reconciliation | per-run |
+| `@js_registry_snapshot` | `new_js_snapshot` for runs indexing modules | `begin_source_inputs` | JavaScript modules, frontend references, incremental name comparison | per-run |
 | `@publication_error` | `publish_generation` (on failure) | `begin_payload!`; `initialize` | `raise_on_publication_failure!` | per-run |
 | `@payload_generation` | `begin_payload!` | `begin_payload!` (nil when it degrades to flat); `initialize` | `write_source_inputs`, `publish_generation` | per-run |
 | `@payload_dir` | `begin_payload!` | `begin_payload!`; `initialize` | `payload_dir` and every writer | per-run |

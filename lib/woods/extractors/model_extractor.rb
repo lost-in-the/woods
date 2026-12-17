@@ -4,12 +4,14 @@ require_relative '../source_file'
 require_relative '../source_inputs/consumer_errors'
 
 require 'digest'
+require 'set'
 require_relative '../ast/parser'
 require_relative 'shared_utility_methods'
 require_relative 'shared_dependency_scanner'
 require_relative 'callback_analyzer'
 require_relative 'constant_paths'
 require_relative 'table_catalog'
+require_relative 'schema_reads'
 require_relative 'method_effects'
 
 module Woods
@@ -65,11 +67,12 @@ module Woods
 
       # Warnings collected during extraction (skipped associations, failed models)
       attr_reader :warnings
+      attr_writer :schema_reads
 
       # @param table_catalog [TableCatalog, nil] defaults to the running application's tables
       def initialize(table_catalog: nil)
         @concern_cache = {}
-        @table_schema_cache = {}.compare_by_identity
+        @schema_reads = SchemaReads.new
         @non_app_const_cache = {}
         @defined_in_app_cache = {}
         @builtin_singleton_modules = nil
@@ -128,13 +131,15 @@ module Woods
           table_exists: table_exists, columns: columns,
           indexes: schema[:indexes], foreign_keys: schema[:foreign_keys]
         )
+        reflections = model.reflect_on_all_associations
         unit.metadata = extract_metadata(
           model, source,
           inlined_concerns: inlined_concerns,
           table_exists: table_exists, columns: columns, foreign_keys: schema[:foreign_keys],
-          abstract: abstract
+          abstract: abstract, reflections: reflections
         )
-        unit.dependencies = extract_dependencies(model, source, included_modules: included_modules)
+        unit.dependencies = extract_dependencies(model, source, included_modules: included_modules,
+                                                                reflections: reflections)
 
         # Enrich callbacks with side-effect analysis. The analyzer parses real
         # Ruby, so it gets the raw analysis composite — the display composite
@@ -380,31 +385,30 @@ module Woods
         nil
       end
 
-      # Read both indexes and foreign keys in one connection-pool checkout and
-      # cache per +[connection_pool, table_name]+ for this extractor instance.
-      # Independent rescues keep one failing section from hiding the other, and
-      # failed reads are recorded via {#log_schema_read_failure} and not cached.
+      # Read both sections in one checkout on a cold table, leaving either
+      # successful section available when the other fails.
       def table_schema(model)
         pool = model.connection_pool
         table_name = model.table_name
-        pool_cache = ((@table_schema_cache ||= {}.compare_by_identity)[pool] ||= {})
-        return pool_cache[table_name] if pool_cache.key?(table_name)
+        reads = @schema_reads.for_table(pool, table_name)
+        cached = reads.snapshot
+        return cached if cached.key?(:indexes) && cached.key?(:foreign_keys)
 
-        result = pool.with_connection do |connection|
-          {
-            indexes: safe_schema_read(model, connection, :indexes, table_name, pool: pool),
-            foreign_keys: safe_schema_read(model, connection, :foreign_keys, table_name, pool: pool)
-          }
+        pool.with_connection do |connection|
+          %i[indexes foreign_keys].to_h do |kind|
+            value = safe_schema_read(model, pool, kind) do
+              reads.fetch(kind) { connection.public_send(kind, table_name) }
+            end
+            [kind, value]
+          end
         end
-        pool_cache[table_name] = result unless result[:indexes].nil? || result[:foreign_keys].nil?
-        result
       rescue StandardError => e
         log_schema_read_failure(model, "Failed to read schema for #{model.name}: #{e.message}", pool: pool)
         { indexes: nil, foreign_keys: nil }
       end
 
-      def safe_schema_read(model, connection, kind, table_name, pool: nil)
-        connection.public_send(kind, table_name)
+      def safe_schema_read(model, pool, kind)
+        yield
       rescue StandardError => e
         log_schema_read_failure(model, "Failed to read #{kind} for #{model.name}: #{e.message}", pool: pool)
         nil
@@ -621,9 +625,10 @@ module Woods
       #   composite source does not carry.
       # @param foreign_keys [Array, nil] the table's foreign keys, as the
       #   schema header saw them (see {#table_foreign_keys})
+      # @param reflections [Array, nil] the model's association reflections from this extraction
       # @return [Hash]
       def extract_metadata(model, source = nil, inlined_concerns: nil,
-                           table_exists: nil, columns: nil, foreign_keys: :unfetched, abstract: nil)
+                           table_exists: nil, columns: nil, foreign_keys: :unfetched, abstract: nil, reflections: nil)
         is_abstract = abstract.nil? ? abstract_class?(model) : abstract
         callbacks = extract_callbacks(model)
         exists = if is_abstract
@@ -656,9 +661,9 @@ module Woods
           origin: SourceOrigin.constant_origin(model),
 
           # Relationships and behaviors
-          associations: extract_associations(model),
-          polymorphic_interfaces: extract_polymorphic_interfaces(model),
-          validations: extract_validations(model),
+          associations: extract_associations(model, reflections: reflections),
+          polymorphic_interfaces: extract_polymorphic_interfaces(model, reflections: reflections),
+          validations: extract_validations(model, reflections: reflections),
           callbacks: callbacks,
           scopes: extract_scopes(model, source),
           enums: extract_enums(model),
@@ -673,7 +678,7 @@ module Woods
           # Metrics for retrieval ranking
           loc: count_loc(model, source),
           callback_count: callbacks.length,
-          association_count: model.reflect_on_all_associations.size,
+          association_count: (reflections || model.reflect_on_all_associations).size,
           validation_count: model._validators.values.flatten.size,
 
           # Schema info
@@ -813,9 +818,9 @@ module Woods
       # names the database a has_many :through join model resolves to (#280),
       # nil for a plain association.
       # `disable_joins` is the Rails 7.0+ option read from the reflection.
-      def extract_associations(model)
+      def extract_associations(model, reflections: nil)
         from_db = database_name_for(model)
-        model.reflect_on_all_associations.filter_map do |assoc|
+        (reflections || model.reflect_on_all_associations).filter_map do |assoc|
           {
             name: assoc.name,
             type: assoc.macro, # :belongs_to, :has_many, :has_one, :has_and_belongs_to_many
@@ -862,7 +867,8 @@ module Woods
       end
 
       # Extract all validations
-      def extract_validations(model)
+      def extract_validations(model, reflections: nil)
+        names = nil
         model._validators.flat_map do |attribute, validators|
           validators.map do |v|
             entry = {
@@ -871,7 +877,10 @@ module Woods
               options: v.options.except(:if, :unless, :on).transform_values { |value| stable_filter(value) },
               conditions: format_validation_conditions(v)
             }
-            entry[:implicit_belongs_to] = true if implicit_belongs_to_validator?(model, v)
+            implicit = implicit_belongs_to_validator?(model, v) do
+              names ||= belongs_to_names(model, reflections)
+            end
+            entry[:implicit_belongs_to] = true if implicit
             entry
           end
         end
@@ -1100,12 +1109,12 @@ module Woods
       # is emitted only when the application defines a constant of that name, and carries
       # +via: :polymorphic_interface+ instead of the macro so it stays
       # distinguishable from a resolvable model reference.
-      def extract_dependencies(model, source = nil, included_modules: nil)
+      def extract_dependencies(model, source = nil, included_modules: nil, reflections: nil)
         # Associations point to other models. `through`, `through_db`, and
         # `disable_joins` ride on the edge so the graph can report a
         # has_many :through that crosses databases without disable_joins,
         # or whose join model itself sits on a third database (#280).
-        deps = model.reflect_on_all_associations.filter_map do |assoc|
+        deps = (reflections || model.reflect_on_all_associations).filter_map do |assoc|
           polymorphic = polymorphic_reflection?(assoc)
           target = association_target(model, assoc)
           next if polymorphic && !application_constant?(target)
@@ -1123,7 +1132,7 @@ module Woods
           nil
         end
 
-        deps.concat(through_chain_dependencies(model, deps))
+        deps.concat(through_chain_dependencies(model, deps, reflections: reflections))
 
         # The table unit this model reads, when concrete and the live schema has it.
         unless abstract_class?(model)
@@ -1194,12 +1203,13 @@ module Woods
       # `:structural` blast radius) re-extract it when Link changes (#961).
       #
       # @return [Array<Hash>] `:through_chain` edges
-      def through_chain_dependencies(model, deps)
+      def through_chain_dependencies(model, deps, reflections: nil)
         reached = deps.to_set { |dep| dep[:target] }
-        model.reflect_on_all_associations.select { |assoc| assoc.options[:through] }
-             .flat_map { |assoc| through_chain_models(assoc) }.uniq
-             .reject { |name| name == model.name || reached.include?(name) }
-             .map { |name| { type: :model, target: name, via: :through_chain } }
+        reflections ||= model.reflect_on_all_associations
+        reflections.select { |assoc| assoc.options[:through] }
+                   .flat_map { |assoc| through_chain_models(assoc) }.uniq
+                   .reject { |name| name == model.name || reached.include?(name) }
+                   .map { |name| { type: :model, target: name, via: :through_chain } }
       end
 
       # @return [Array<String>] the owners and targets of a through
@@ -1233,8 +1243,8 @@ module Woods
       #
       # @param model [Class]
       # @return [Array<String>] sorted, unique
-      def extract_polymorphic_interfaces(model)
-        model.reflect_on_all_associations.flat_map do |assoc|
+      def extract_polymorphic_interfaces(model, reflections: nil)
+        (reflections || model.reflect_on_all_associations).flat_map do |assoc|
           [(assoc.name if polymorphic_reflection?(assoc)), assoc.options[:as]]
         end.compact.map(&:to_s).uniq.sort
       end
@@ -1711,13 +1721,21 @@ module Woods
         return false unless defined?(ActiveRecord::Validations::PresenceValidator)
         return false unless validator.is_a?(ActiveRecord::Validations::PresenceValidator)
 
-        belongs_to_names = model.reflect_on_all_associations(:belongs_to).map { |r| r.name.to_sym }
-        return false if belongs_to_names.empty?
+        names = block_given? ? yield : belongs_to_names(model, nil)
+        return false if names.empty?
 
         attributes = validator.respond_to?(:attributes) ? Array(validator.attributes) : []
-        attributes.any? && attributes.all? { |a| belongs_to_names.include?(a.to_sym) }
+        attributes.any? && attributes.all? { |a| names.include?(a.to_sym) }
       rescue StandardError
         false
+      end
+
+      def belongs_to_names(model, reflections)
+        return model.reflect_on_all_associations(:belongs_to).to_set { |assoc| assoc.name.to_sym } unless reflections
+
+        reflections.each_with_object(Set.new) do |assoc, names|
+          names.add(assoc.name.to_sym) if assoc.macro == :belongs_to
+        end
       end
 
       # Every attribute an instance accepts through a public writer, by name

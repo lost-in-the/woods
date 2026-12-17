@@ -29,6 +29,7 @@ RSpec.describe Woods::MCP::IndexReader, 'generation adoption concurrency' do
     File.write(File.join(dir, 'SUMMARY.md'), "# Summary #{sha}\n")
     write_json(File.join(dir, 'graph_analysis.json'), 'sha' => sha, 'hubs' => [], 'cycles' => [])
     write_json(File.join(dir, 'skipped_files.json'),
+               'total' => name == 'one' ? 1 : 2,
                'flow_failures' => [{ 'entry_point' => entry_point, 'reason' => 'flow_assembly_error' }])
     write_model_payload(dir, model)
   end
@@ -216,6 +217,38 @@ RSpec.describe Woods::MCP::IndexReader, 'generation adoption concurrency' do
   end
 
   context 'when an in-flight read parsed under the old epoch before adoption completes' do
+    it 'does not memoize a skipped-file count read from the previous payload' do
+      reader, gen = setup_two_payload_reader(Dir.mktmpdir('skipped-files-', root))
+      parsed = Queue.new
+      resume = Queue.new
+      allow(Woods::IndexFile).to receive(:parse_json).and_wrap_original do |original, text, file, **options|
+        report = original.call(text, file, **options)
+        if Thread.current[:old_skipped_files_read] && file == 'skipped_files.json'
+          parsed << report.fetch('total')
+          resume.pop
+        end
+        report
+      end
+
+      stale = Thread.new do
+        Thread.current[:old_skipped_files_read] = true
+        reader.skipped_files_count
+      end
+      begin
+        expect(Timeout.timeout(5) { parsed.pop }).to eq(1)
+        gen.bump!(payload: 'payloads/two')
+        reader.ensure_fresh!
+        expect(reader.loaded_generation).to eq(2)
+        resume << true
+        expect(Timeout.timeout(5) { stale.value }).to eq(1)
+        expect(described_class.new(File.dirname(gen.path)).skipped_files_count).to eq(2)
+        expect(reader.skipped_files_count).to eq(2)
+      ensure
+        resume << true
+        stale.kill unless stale.join(2)
+      end
+    end
+
     %i[manifest graph_analysis].each do |accessor|
       it "returns the old #{accessor} snapshot in flight without poisoning the adopted generation" do
         step_dir = Dir.mktmpdir("old-parse-#{accessor}-", root)

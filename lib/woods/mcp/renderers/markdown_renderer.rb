@@ -13,10 +13,11 @@ module Woods
 
         # @param data [Hash] a {LookupMember.answer}
         # @return [String] Markdown naming the member, its owner and its lines
-        def render_lookup_member(data, **)
+        def render_lookup_member(data, indexed_ref: nil, **)
           owner = data['member_of'] || {}
-          lines = ["## #{data['identifier']} (member of #{owner['type']} #{owner['identifier']})", '',
-                   data['statement']]
+          lines = ["## #{data['identifier']} (member of #{owner['type']} #{owner['identifier']})", '']
+          lines << "**Indexed ref:** `#{indexed_ref}`" << '' if indexed_ref
+          lines << data['statement']
           location = member_location_lines(data)
           lines.push('', *location.map { |line| "- #{line}" }) unless location.empty?
           lines.push('', '```ruby', data['source_code'].chomp, '```') if data['source_code']
@@ -30,7 +31,7 @@ module Woods
 
         # @param data [Hash] Unit data from IndexReader#find_unit
         # @return [String] Markdown-formatted unit
-        def render_lookup(data, **)
+        def render_lookup(data, indexed_ref: nil, **)
           return 'Unit not found' unless data.is_a?(Hash) && data['identifier']
 
           lines = []
@@ -42,6 +43,7 @@ module Woods
             lines << "**File:** `#{data['file_path']}`"
           end
           lines << "**Namespace:** #{data['namespace']}" if data['namespace']
+          lines << "**Indexed ref:** `#{indexed_ref}`" if indexed_ref
           lines << ''
 
           metadata = data['metadata']
@@ -397,9 +399,14 @@ module Woods
 
         # @param data [Hash] Serialized FlowDocument
         # @return [String] Markdown flow document with a step-by-step operations table
-        def render_trace_flow(data, **)
+        def render_trace_flow(data, indexed_ref: nil, **)
           require_relative '../../flow_document'
-          Woods::FlowDocument.from_h(data).to_markdown
+          markdown = Woods::FlowDocument.from_h(data).to_markdown
+          return markdown unless indexed_ref
+
+          ref_line = "_Indexed ref: `#{indexed_ref}`_"
+          header, rest = markdown.split("\n", 2)
+          rest ? "#{header}\n\n#{ref_line}\n#{rest}" : "#{header}\n\n#{ref_line}"
         end
 
         # ── Default fallback ────────────────────────────────────────

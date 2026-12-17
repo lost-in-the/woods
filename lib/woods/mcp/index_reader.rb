@@ -518,6 +518,23 @@ module Woods
         end
       end
 
+      # Total count of files skipped during extraction from `skipped_files.json`.
+      #
+      # Returns `0` when no files were skipped, the report is absent, or the
+      # report cannot be parsed.
+      #
+      # @return [Integer]
+      def skipped_files_count
+        ensure_fresh!
+        fetch_cached(:skipped_files_count) do
+          text = IndexFile.read_if_present(current_payload_dir, 'skipped_files.json')
+          report = text ? Woods::IndexFile.parse_json(text, 'skipped_files.json', expect: Hash) : {}
+          report['total'].to_i
+        rescue StandardError
+          0
+        end
+      end
+
       # Find a single unit by identifier.
       #
       # With +type:+ the read is guarded (symlinked directory or file refused,

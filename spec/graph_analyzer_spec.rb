@@ -127,17 +127,18 @@ RSpec.describe Woods::GraphAnalyzer do
       expect(analyzer.cycles).to eq([])
     end
 
-    it 'deduplicates rotated cycles' do
-      # A -> B -> C -> A is same cycle as B -> C -> A -> B
-      graph.register(make_unit(type: :model, identifier: 'A',
-                               dependencies: [{ type: :model, target: 'B' }]))
-      graph.register(make_unit(type: :model, identifier: 'B',
-                               dependencies: [{ type: :model, target: 'C' }]))
-      graph.register(make_unit(type: :model, identifier: 'C',
-                               dependencies: [{ type: :model, target: 'A' }]))
+    it 'reports one directed cycle when two back-edges close it from the same node' do
+      graph.register(make_unit(type: :model, identifier: 'Entry',
+                               dependencies: [{ type: :model, target: 'LoopB' }]))
+      graph.register(make_unit(type: :model, identifier: 'LoopB',
+                               dependencies: [{ type: :model, target: 'LoopC' }]))
+      graph.register(make_unit(type: :model, identifier: 'LoopC',
+                               dependencies: [{ type: :model, target: 'LoopA' }]))
+      graph.register(make_unit(type: :model, identifier: 'LoopA',
+                               dependencies: [{ type: :model, target: 'LoopB', via: :belongs_to },
+                                              { type: :model, target: 'LoopB', via: :has_one }]))
 
-      # Should only find one cycle, not three
-      expect(analyzer.cycles.size).to eq(1)
+      expect(analyzer.cycles).to eq([%w[LoopB LoopC LoopA LoopB]])
     end
   end
 
@@ -192,21 +193,6 @@ RSpec.describe Woods::GraphAnalyzer do
       expect(described_class.new(graph, cycle_limit: 4).analyze[:stats][:cycle_limit_reached]).to be(true)
     end
 
-    it 'rotates to the same signature regardless of where the cycle was entered' do
-      analyzer_a = described_class.new(graph)
-
-      expect(analyzer_a.send(:normalize_cycle_signature, %w[A B C A]))
-        .to eq(analyzer_a.send(:normalize_cycle_signature, %w[B C A B]))
-      expect(analyzer_a.send(:normalize_cycle_signature, %w[A B C A]))
-        .not_to eq(analyzer_a.send(:normalize_cycle_signature, %w[A C B A]))
-    end
-
-    it 'keys signatures by a fixed-width digest rather than the joined path' do
-      signature = described_class.new(graph).send(:normalize_cycle_signature, %w[Alpha Beta Gamma Alpha])
-
-      expect(signature).to match(/\A[0-9a-f]{64}\z/)
-    end
-
     it 'preserves exact cycle ordering, counts, and caps across overlapping cycles with external edges' do
       graph.register(make_unit(type: :model, identifier: 'A', dependencies: [
                                  { type: :model, target: 'B' },
@@ -238,50 +224,6 @@ RSpec.describe Woods::GraphAnalyzer do
     end
   end
 
-  describe '#bfs_shortest_path' do
-    def chain(*identifiers)
-      identifiers.each_cons(2) do |from, to|
-        graph.register(make_unit(type: :model, identifier: from,
-                                 dependencies: [{ type: :model, target: to }]))
-      end
-      graph.register(make_unit(type: :model, identifier: identifiers.last))
-    end
-
-    it 'returns the path through a chain, source first and target last' do
-      chain('A', 'B', 'C', 'D')
-
-      expect(analyzer.send(:bfs_shortest_path, 'A', 'D')).to eq(%w[A B C D])
-    end
-
-    it 'returns the source alone when source and target are the same node' do
-      chain('A', 'B')
-
-      expect(analyzer.send(:bfs_shortest_path, 'A', 'A')).to eq(['A'])
-    end
-
-    it 'returns nil when the target is unreachable' do
-      chain('A', 'B')
-      graph.register(make_unit(type: :model, identifier: 'Z'))
-
-      expect(analyzer.send(:bfs_shortest_path, 'A', 'Z')).to be_nil
-    end
-
-    it 'takes the shorter of two routes to the same target' do
-      graph.register(make_unit(type: :model, identifier: 'A',
-                               dependencies: [{ type: :model, target: 'Long1' },
-                                              { type: :model, target: 'Short' }]))
-      graph.register(make_unit(type: :model, identifier: 'Long1',
-                               dependencies: [{ type: :model, target: 'Long2' }]))
-      graph.register(make_unit(type: :model, identifier: 'Long2',
-                               dependencies: [{ type: :model, target: 'Target' }]))
-      graph.register(make_unit(type: :model, identifier: 'Short',
-                               dependencies: [{ type: :model, target: 'Target' }]))
-      graph.register(make_unit(type: :model, identifier: 'Target'))
-
-      expect(analyzer.send(:bfs_shortest_path, 'A', 'Target')).to eq(%w[A Short Target])
-    end
-  end
-
   describe '#bridges adjacency reuse' do
     it 'asks the graph for a node\'s dependencies at most once across the whole run' do
       12.times do |i|
@@ -304,8 +246,7 @@ RSpec.describe Woods::GraphAnalyzer do
   end
 
   describe '#bridges' do
-    it 'identifies nodes on many shortest paths' do
-      # A -> B -> C -> D (B and C are bridges)
+    it 'credits only intermediate nodes on reachable directed paths' do
       graph.register(make_unit(type: :model, identifier: 'A',
                                dependencies: [{ type: :model, target: 'B' }]))
       graph.register(make_unit(type: :model, identifier: 'B',
@@ -313,13 +254,32 @@ RSpec.describe Woods::GraphAnalyzer do
       graph.register(make_unit(type: :model, identifier: 'C',
                                dependencies: [{ type: :model, target: 'D' }]))
       graph.register(make_unit(type: :model, identifier: 'D'))
+      graph.register(make_unit(type: :model, identifier: 'Z'))
 
-      bridges = analyzer.bridges(limit: 5, sample_size: 50)
-      bridge_ids = bridges.map { |b| b[:identifier] }
+      expected = [
+        { identifier: 'B', type: :model, score: 2 },
+        { identifier: 'C', type: :model, score: 2 }
+      ]
+      expect(analyzer.bridges(sample_size: 50)).to eq(expected)
+    end
 
-      # B and C should be bridges (on the path between A and D)
-      expect(bridge_ids).to include('B')
-      expect(bridge_ids).to include('C')
+    it 'credits the shorter of two routes to the same target' do
+      graph.register(make_unit(type: :model, identifier: 'Source',
+                               dependencies: [{ type: :model, target: 'Long1' },
+                                              { type: :model, target: 'Via' }]))
+      graph.register(make_unit(type: :model, identifier: 'Long1',
+                               dependencies: [{ type: :model, target: 'Long2' }]))
+      graph.register(make_unit(type: :model, identifier: 'Long2',
+                               dependencies: [{ type: :model, target: 'Destination' }]))
+      graph.register(make_unit(type: :model, identifier: 'Via',
+                               dependencies: [{ type: :model, target: 'Destination' }]))
+      graph.register(make_unit(type: :model, identifier: 'Destination'))
+
+      expect(analyzer.bridges(sample_size: 50)).to contain_exactly(
+        { identifier: 'Long1', type: :model, score: 1 },
+        { identifier: 'Long2', type: :model, score: 1 },
+        { identifier: 'Via', type: :model, score: 1 }
+      )
     end
 
     it 'returns empty for small graph' do
