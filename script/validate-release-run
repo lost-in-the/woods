@@ -205,17 +205,14 @@ begin
     )
   end
 
-  # Fail closed rather than publish behind a gate that only looks locked: an
-  # environment with no protection rules approves every deployment the
-  # instant it is requested, and admin bypass lets one identity route around
-  # whatever rules do exist. Detection only - changing the live environment's
-  # settings is outside this script's authority.
+  # A wait timer or other protection cannot perform the private human review.
+  # Detection only; changing the live environment is outside release validation.
   release_environment = github_api("/repos/#{repository}/environments/#{RELEASE_ENVIRONMENT}")
-  if release_environment.fetch('protection_rules', []).empty?
+  protection_rules = Array(release_environment['protection_rules'])
+  unless protection_rules.any? { |rule| rule.is_a?(Hash) && rule['type'] == 'required_reviewers' }
     fail_validation(
-      "live '#{RELEASE_ENVIRONMENT}' environment has no protection rules configured; add a required " \
-      'reviewers rule (or another protection rule) in the environment settings and request approval ' \
-      'before publishing'
+      "live '#{RELEASE_ENVIRONMENT}' environment has no required reviewers configured; add a required " \
+      'reviewers rule in the environment settings and request approval before publishing'
     )
   end
   if release_environment.fetch('can_admins_bypass', false)

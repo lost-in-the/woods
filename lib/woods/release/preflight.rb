@@ -67,9 +67,10 @@ module Woods
       end
 
       def environment_protection_result(environment)
-        if environment.fetch('protection_rules', []).empty?
+        rules = Array(environment['protection_rules'])
+        if rules.none? { |rule| rule.is_a?(Hash) && rule['type'] == 'required_reviewers' }
           warning('release environment protection',
-                  "live '#{RELEASE_ENVIRONMENT}' environment has no protection rules configured")
+                  "live '#{RELEASE_ENVIRONMENT}' environment has no required reviewers configured")
         elsif environment.fetch('can_admins_bypass', false)
           warning('release environment protection',
                   "live '#{RELEASE_ENVIRONMENT}' environment allows administrators to bypass protection rules")

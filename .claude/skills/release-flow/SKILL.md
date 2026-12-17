@@ -88,7 +88,7 @@ working tree untouched. Never "finish" a refused prepare by hand.
 `release:prepare` also runs `release:preflight` and prints its report before
 the tag and dispatch commands: three advisory, no-write checks for the live
 prerequisites a dispatch cannot verify until it is already running (the
-`release` environment's protection rule and admin-bypass setting, via `gh
+`release` environment's required reviewers and admin-bypass setting, via `gh
 api`; whether `REQUIRED_CI_JOBS` in `script/validate-release-run` still
 matches `ci.yml`'s job names; whether both `download-artifact` steps in
 `release.yml` set `merge-multiple: true`). A `WARNING` does not block
@@ -116,6 +116,13 @@ commands the task printed.
 `gem push`, `rake release`, `rake release:rubygem_push`, or
 `rake release:source_control_push` (the Rake mutation tasks are blocked and abort); trigger the `repository_dispatch` release workflow. Tagging
 and dispatch are maintainer steps, always.
+
+Before handing off any tag or dispatch command, point the maintainer to
+[the pre-tag security review](../../../CONTRIBUTING.md#before-tagging-any-release-candidate).
+If the private inventory is inaccessible or any disposition is missing, stop for maintainer sign-off.
+Keep private details out of the checkout, dispatch payload, and logs.
+The release dispatch requires the sign-off's exact candidate SHA, in addition to green tag-push CI.
+Never infer sign-off from CI or copy the CI SHA to stand in for a missing review.
 
 ## 5. Checks to run after a transition
 
@@ -165,6 +172,7 @@ pushes the artifact CI built at that commit without rebuilding it.
 
 | What failed | Fix |
 |---|---|
+| Missing or mismatched reviewed SHA | stop and reconfirm the private review before re-dispatching |
 | `script/validate-release-run`, `script/validate-release`, `script/verify-release-tag`, `ci.yml`, `release.yml` | merge to main, re-dispatch at the same tag; the tag does not move |
 | The live `release` environment (protection rule, admin bypass) | fix the setting directly; no re-dispatch needed |
 | `CI run <id> tested ref is main, expected v<version>` | the dispatch named main's CI run; re-dispatch with the run the tag push started (its branch column reads the tag), nothing to merge |
