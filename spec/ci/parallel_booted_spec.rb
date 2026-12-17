@@ -230,8 +230,9 @@ RSpec.describe ParallelBooted do
   end
 
   describe 'ci.yml' do
-    it 'runs every booted file of the job through the runner, each shared group complete' do
-      run = step('Run booted-app extraction').fetch('run')
+    it 'runs every booted file and the harness together through the runner, each shared group complete' do
+      booted = step('Run booted-app extraction')
+      run = booted.fetch('run')
       files = run.split.grep(%r{\Aspec/})
 
       expect(run).to start_with('bundle exec ruby script/parallel-booted')
@@ -241,12 +242,24 @@ RSpec.describe ParallelBooted do
         expect(File.read(File.join(described_class::ROOT, file), encoding: 'UTF-8')).to include(':booted_app')
       end
       described_class::SHARED_GROUPS.each { |group| expect(files).to include(*group) }
-      expect(files).not_to include(described_class::HARNESS)
+      expect(files).to include(described_class::HARNESS, 'spec/integration/managed_watch_boot_inputs_spec.rb')
+      expect(booted.fetch('env')).to include('WOODS_DIFF_OPS', 'WOODS_DIFF_SEEDS')
     end
 
-    it 'runs the harness through the runner, which splits it per core and per seed' do
-      harness = step('Run incremental equivalence harness')
-      expect(harness.fetch('run')).to eq("bundle exec ruby script/parallel-booted #{described_class::HARNESS}")
+    it 'lists every :booted_app spec file in ci.yml so none is silently omitted' do
+      commands = %w[rails-matrix rails-required rails-fixtures].flat_map do |id|
+        ci.fetch('jobs').fetch(id).fetch('steps').filter_map { |entry| entry['run'] }
+      end
+      registered = commands.join("\n").scan(%r{spec/[A-Za-z0-9_./-]+_spec\.rb}).uniq
+      booted_declaration = /^\s*(?:RSpec\.)?(?:describe|context|it)\b[^\n]*:booted_app\b/
+      tagged = Dir[File.join(described_class::ROOT, 'spec/**/*_spec.rb')].filter_map do |path|
+        relative = path.delete_prefix("#{described_class::ROOT}/")
+        next if relative.start_with?('spec/ci/')
+
+        relative if File.read(path, encoding: 'UTF-8').match?(booted_declaration)
+      end
+
+      expect(registered).to include(*tagged)
     end
   end
 end

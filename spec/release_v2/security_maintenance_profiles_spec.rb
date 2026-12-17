@@ -74,6 +74,21 @@ RSpec.describe 'Approved 1.6.5 and 2.1.1 security maintenance profiles' do
     expect(ReleaseProfile.package_spec('v2.1.2')).to eq('spec/integration/packaged_gem_spec.rb')
   end
 
+  it 'preserves frozen historical v2 CI prefix contracts without requiring newer jobs' do
+    expect(ReleaseProfile.required_ci_jobs('v2.0.1')).to eq(ReleaseProfile::V2_MAINTENANCE_REQUIRED_CI_JOBS)
+    expect(ReleaseProfile.required_ci_jobs('v2.0.1').keys).not_to include('ci-gate', 'rails-fixtures')
+
+    %w[v2.1.1 v2.1.2].each do |tag|
+      expect(ReleaseProfile.required_ci_jobs(tag)).to eq(ReleaseProfile::V21_SECURITY_REQUIRED_CI_JOBS)
+      expect(ReleaseProfile.required_ci_jobs(tag).keys).to include('ci-gate')
+      expect(ReleaseProfile.required_ci_jobs(tag).keys).not_to include('rails-fixtures')
+    end
+
+    %w[v2.2.0 v2.3.0 v1.6.5].each do |tag|
+      expect(ReleaseProfile.required_ci_jobs(tag)).to be_nil
+    end
+  end
+
   it 'does not authorize alternate versions, prerelease spellings, or v2.0.2' do
     %w[v1.6.5.alpha v1.6.5.rc1 v1.6.6.alpha v2.0.2 v2.1.1.alpha v2.1.1.rc1 v2.1.2.alpha v1.6.7 v2.1.3].each do |tag|
       expect(ReleaseProfile.maintenance?(tag)).to be(false)

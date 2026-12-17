@@ -35,11 +35,12 @@ RSpec.describe 'release workflow contract' do
     rows = %w[rails-matrix rails-required].flat_map do |id|
       ci.fetch('jobs').fetch(id).dig('strategy', 'matrix', 'include')
     end
-    harness = steps(rails_job).find { |step| step['name'] == 'Run incremental equivalence harness' }
+    booted = steps(rails_job).find { |step| step['name'] == 'Run booted-app extraction' }
 
     expect(rows.length).to eq(9)
     expect(rows).to all(include('pr_diff_ops' => '8', 'pr_diff_seeds' => '1'))
-    expect(harness.fetch('env')).to eq(
+    expect(booted.fetch('run')).to include('spec/integration/incremental_equivalence_spec.rb')
+    expect(booted.fetch('env')).to eq(
       'WOODS_DIFF_OPS' => "${{ github.event_name == 'pull_request' && matrix.pr_diff_ops || '60' }}",
       'WOODS_DIFF_SEEDS' => "${{ github.event_name == 'pull_request' && matrix.pr_diff_seeds || '1,2,3' }}"
     )

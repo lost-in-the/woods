@@ -227,15 +227,17 @@ jobs:
           path: tmp/ci-local-reference/
           if-no-files-found: error
           retention-days: 7
-      # Every `:booted_app` file boots its own Rails application, so each keeps
-      # its own process (the file sets that shared one before still do, see
-      # script/parallel_booted.rb). script/parallel-booted runs those processes
-      # several at a time on the runner's cores; as fifteen serial single-process
-      # steps, this job left three of four cores idle for most of its run.
-      # The reopened-library contributor file runs on the Rails 7.2 row only;
-      # it joins this step there rather than run alone after it.
+      # Every `:booted_app` file runs in its own isolated process (compatible
+      # pairs share one, and the largest files split across balanced processes;
+      # see script/parallel_booted.rb). Combining regular booted files and the
+      # differential incremental-equivalence harness in one weighted pool keeps
+      # all four runner cores busy without a sequential barrier between them.
+      # The reopened-library contributor file runs on the Rails 7.2 row only.
       - name: Run booted-app extraction
         if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' }}
+        env:
+          WOODS_DIFF_OPS: ${{ github.event_name == 'pull_request' && matrix.pr_diff_ops || '60' }}
+          WOODS_DIFF_SEEDS: ${{ github.event_name == 'pull_request' && matrix.pr_diff_seeds || '1,2,3' }}
         run: >-
           bundle exec ruby script/parallel-booted
           spec/integration/booted_extraction_spec.rb
@@ -265,6 +267,7 @@ jobs:
           spec/generators/install_generator_spec.rb
           spec/integration/watch_startup_spec.rb
           spec/integration/managed_watch_spec.rb
+          spec/integration/managed_watch_boot_inputs_spec.rb
           spec/integration/pgvector_host_connection_spec.rb
           spec/integration/multi_worktree_spec.rb
           spec/integration/inflected_naming_spec.rb
@@ -273,69 +276,11 @@ jobs:
           spec/integration/lookup_member_rails_macros_spec.rb
           spec/integration/partial_run_source_scopes_spec.rb
           spec/integration/git_version_notice_spec.rb
+          spec/integration/incremental_equivalence_spec.rb
           ${{ matrix.rails == '7.2' && 'spec/integration/library_contributors_spec.rb' || '' }}
 
-      # Differential harness for incremental extraction (#164): random
-      # create/modify/delete/rename sequences, compared against a cold full
-      # extraction at every step. One 7,000-line file of booted examples: the
-      # runner splits its top-level groups across one process per core and
-      # runs the randomized sequences one seed per process, so the step takes
-      # about a quarter of its former single-process time.
-      - name: Run incremental equivalence harness
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' }}
-        env:
-          WOODS_DIFF_OPS: ${{ github.event_name == 'pull_request' && matrix.pr_diff_ops || '60' }}
-          WOODS_DIFF_SEEDS: ${{ github.event_name == 'pull_request' && matrix.pr_diff_seeds || '1,2,3' }}
-        run: bundle exec ruby script/parallel-booted spec/integration/incremental_equivalence_spec.rb
-
-      # Optional AMS stays outside the base bundle. This fixture boots fresh
-      # processes and performs no network I/O after dependency installation.
-      - name: Install optional serializer fixture bundle
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && (matrix.rails == '7.2') }}
-        uses: ruby/setup-ruby@de492cf36cbab201753d720ce4f4e336cd688c94 # v1
-        env:
-          BUNDLE_GEMFILE: gemfiles/serializers.gemfile
-        with:
-          ruby-version: ${{ matrix.ruby }}
-          bundler-cache: true
-      - name: Run hybrid runtime and fresh schema task equivalence
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && (matrix.rails == '7.2') }}
-        env:
-          BUNDLE_GEMFILE: gemfiles/serializers.gemfile
-        run: bundle exec rspec spec/integration/incremental_runtime_spec.rb
-
-      # Actual optional state-machine registries, kept out of the base bundle.
-      - name: Install optional state-machine fixture bundle
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && (matrix.rails == '7.2') }}
-        uses: ruby/setup-ruby@de492cf36cbab201753d720ce4f4e336cd688c94 # v1
-        env:
-          BUNDLE_GEMFILE: gemfiles/state_machines.gemfile
-        with:
-          ruby-version: ${{ matrix.ruby }}
-          bundler-cache: true
-      - name: Run literal state-machine forms against loaded registries
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && (matrix.rails == '7.2') }}
-        env:
-          BUNDLE_GEMFILE: gemfiles/state_machines.gemfile
-        run: >-
-          bundle exec rspec spec/integration/state_machine_forms_spec.rb
-          spec/integration/transition_callback_forms_spec.rb
-
-      - name: Install optional component fixture bundle
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && (matrix.rails == '7.2') }}
-        uses: ruby/setup-ruby@de492cf36cbab201753d720ce4f4e336cd688c94 # v1
-        env:
-          BUNDLE_GEMFILE: gemfiles/components.gemfile
-        with:
-          ruby-version: ${{ matrix.ruby }}
-          bundler-cache: true
-      - name: Run component ownership, mailer coverage and schedule identity contracts
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && (matrix.rails == '7.2') }}
-        env:
-          BUNDLE_GEMFILE: gemfiles/components.gemfile
-        run: bundle exec rspec spec/integration/component_ownership_spec.rb
-
-  # Optional fixture bundles must finish even if another Rails row fails.
+  # Required Rails 7.2 row (including library_contributors_spec.rb) must finish
+  # even if another Rails row fails.
   rails-required:
     name: Booted extraction (Ruby ${{ matrix.ruby }} / Rails ${{ matrix.rails }})
     runs-on: ubuntu-latest
@@ -351,6 +296,55 @@ jobs:
         ${{ github.event_name != 'pull_request' || matrix.pr ||
         contains(github.event.pull_request.labels.*.name, 'full-matrix') }}
     steps: *rails-steps
+
+  # Optional Rails 7.2 fixture bundles (AMS, AASM/state_machines, Phlex/ViewComponent)
+  # run in their own parallel job so they do not extend the critical-path booted
+  # extraction row. Each optional family keeps its isolated gemfile.
+  rails-fixtures:
+    name: Rails optional fixtures
+    runs-on: ubuntu-latest
+    env:
+      WOODS_RUN_BOOTED_APP: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Optional AMS stays outside the base bundle. This fixture boots fresh
+      # processes and performs no network I/O after dependency installation.
+      - name: Install optional serializer fixture bundle
+        uses: ruby/setup-ruby@de492cf36cbab201753d720ce4f4e336cd688c94 # v1
+        env:
+          BUNDLE_GEMFILE: gemfiles/serializers.gemfile
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+      - name: Run hybrid runtime and fresh schema task equivalence
+        env:
+          BUNDLE_GEMFILE: gemfiles/serializers.gemfile
+        run: bundle exec rspec spec/integration/incremental_runtime_spec.rb
+      # Actual optional state-machine registries, kept out of the base bundle.
+      - name: Install optional state-machine fixture bundle
+        uses: ruby/setup-ruby@de492cf36cbab201753d720ce4f4e336cd688c94 # v1
+        env:
+          BUNDLE_GEMFILE: gemfiles/state_machines.gemfile
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+      - name: Run literal state-machine forms against loaded registries
+        env:
+          BUNDLE_GEMFILE: gemfiles/state_machines.gemfile
+        run: >-
+          bundle exec rspec spec/integration/state_machine_forms_spec.rb
+          spec/integration/transition_callback_forms_spec.rb
+      - name: Install optional component fixture bundle
+        uses: ruby/setup-ruby@de492cf36cbab201753d720ce4f4e336cd688c94 # v1
+        env:
+          BUNDLE_GEMFILE: gemfiles/components.gemfile
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+      - name: Run component ownership, mailer coverage and schedule identity contracts
+        env:
+          BUNDLE_GEMFILE: gemfiles/components.gemfile
+        run: bundle exec rspec spec/integration/component_ownership_spec.rb
 
   # Storage adapters against real servers (#220), plus the session tracer
   # against the real Solid Cache API. Unit doubles verify requests and SQL but
@@ -377,10 +371,10 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 10s
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d woods_test"
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 25
       # No health-cmd: the Qdrant image ships no shell utilities to probe with,
       # so readiness is waited on from the runner instead (step below).
       qdrant:
@@ -395,19 +389,19 @@ jobs:
         ports:
           - 3306:3306
         options: >-
-          --health-cmd "mysqladmin ping -h localhost -pwoods"
-          --health-interval 10s
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -u root -pwoods"
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 10
+          --health-retries 50
       redis:
         image: redis:8-alpine
         ports:
           - 6379:6379
         options: >-
           --health-cmd "redis-cli ping"
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Set up Ruby
@@ -457,10 +451,31 @@ jobs:
           path: tmp/ci-local-reference/
           if-no-files-found: error
           retention-days: 7
+      - name: Restore RuboCop cache
+        id: rubocop-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tmp/rubocop_cache
+          key: >-
+            rubocop-${{ runner.os }}-${{ runner.arch }}-3.3-${{
+            hashFiles('.rubocop.yml', 'Gemfile', 'Gemfile.lock', 'woods.gemspec') }}-${{ github.sha }}
+          restore-keys: |
+            rubocop-${{ runner.os }}-${{ runner.arch }}-3.3-${{
+            hashFiles('.rubocop.yml', 'Gemfile', 'Gemfile.lock', 'woods.gemspec') }}-
       - name: Verify release-v2 public-surface inventory
         run: bundle exec rake release_v2:verify_surface_inventory
+      # Explicit --parallel is required whenever --cache-root is passed:
+      # RuboCop disables its implicit parallel default when --cache-root is set.
       - name: Run linter
-        run: bundle exec rubocop
+        run: bundle exec rubocop --parallel --cache-root tmp/rubocop_cache
+      - name: Save RuboCop cache
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.rubocop-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tmp/rubocop_cache
+          key: ${{ steps.rubocop-cache.outputs.cache-primary-key }}
       # Ruby's width is RuboCop's. Markdown, YAML and shell are checked on the
       # lines a pull request adds, so no existing file is reflowed to pass.
       - name: Check line length of added lines
@@ -685,6 +700,7 @@ jobs:
       - minimum-dependencies
       - rails-matrix
       - rails-required
+      - rails-fixtures
       - live-backends
       - lint
       - c-locale

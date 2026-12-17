@@ -414,9 +414,9 @@ RSpec.describe 'trusted maintenance release profile' do
     let(:base_version) { '2.0.0' }
     let(:profile_prefix) { 'V2_MAINTENANCE' }
     let(:v2_jobs) do
-      source = File.read(File.join(root, 'script/validate-release-run'))
-      names = eval(source[/REQUIRED_CI_JOBS = (\{.*?\})\.freeze/m, 1]) # rubocop:disable Security/Eval
-      names.values.map { |name| { 'name' => name, 'conclusion' => 'success' } }
+      ReleaseProfile::V2_MAINTENANCE_REQUIRED_CI_JOBS.values.map do |name|
+        { 'name' => name, 'conclusion' => 'success' }
+      end
     end
 
     it 'binds only the final 2.0.1 tag to its fixed branch and immutable 2.0.0 base' do

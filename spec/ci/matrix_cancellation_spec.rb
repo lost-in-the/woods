@@ -42,11 +42,16 @@ RSpec.describe 'CI matrix cancellation' do
     expect(unit_steps).to include(a_hash_including('name' => 'Publish SimpleCov report',
                                                    'if' => "${{ env.WOODS_CI_ROW_ACTIVE == 'true' && " \
                                                            "(!cancelled() && matrix.ruby-version == '3.3') }}"))
-    commands = jobs.fetch('rails-required').fetch('steps').filter_map { |step| step['run'] }.join("\n")
-    expect(commands).to include('spec/integration/library_contributors_spec.rb',
-                                'spec/integration/incremental_runtime_spec.rb',
-                                'spec/integration/state_machine_forms_spec.rb',
-                                'spec/integration/component_ownership_spec.rb')
+    rails_required_commands = jobs.fetch('rails-required').fetch('steps').filter_map { |step| step['run'] }.join("\n")
+    expect(rails_required_commands).to include('spec/integration/library_contributors_spec.rb')
+
+    fixtures_job = jobs.fetch('rails-fixtures')
+    expect(fixtures_job).not_to have_key('needs')
+    fixture_commands = fixtures_job.fetch('steps').filter_map { |step| step['run'] }.join("\n")
+    expect(fixture_commands).to include('spec/integration/incremental_runtime_spec.rb',
+                                        'spec/integration/state_machine_forms_spec.rb',
+                                        'spec/integration/transition_callback_forms_spec.rb',
+                                        'spec/integration/component_ownership_spec.rb')
   end
 
   it 'fails the coverage check unless both unit jobs succeed' do

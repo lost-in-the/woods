@@ -20,6 +20,7 @@ TRUSTED_CI_WORKFLOW_NAME = 'CI'
 REQUIRED_CI_JOBS = {
   'test' => 'Unit specs (Ruby ',
   'rails-matrix' => 'Booted extraction (Ruby ',
+  'rails-fixtures' => 'Rails optional fixtures',
   'live-backends' => 'Live backends (pgvector + Qdrant + Solid Cache + Redis)',
   'http-transport' => 'MCP transports (official clients)',
   'minimum-dependencies' => 'Minimum runtime dependencies (Ruby 3.0)',
@@ -148,7 +149,8 @@ begin
       end
     end
   else
-    REQUIRED_CI_JOBS.each do |job_id, name_prefix|
+    required_jobs = ReleaseProfile.required_ci_jobs(tag) || REQUIRED_CI_JOBS
+    required_jobs.each do |job_id, name_prefix|
       matches = run_jobs.select { |job| job['name'].to_s.start_with?(name_prefix) }
       if matches.empty?
         fail_validation(

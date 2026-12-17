@@ -37,6 +37,7 @@ RSpec.describe 'release CI workflow contract' do
       { 'name' => 'Unit specs (Ruby 3.0)', 'conclusion' => 'success' },
       { 'name' => 'Unit specs (Ruby 4.0)', 'conclusion' => 'success' },
       { 'name' => 'Booted extraction (Ruby 4.0 / Rails 8.1)', 'conclusion' => 'success' },
+      { 'name' => 'Rails optional fixtures', 'conclusion' => 'success' },
       { 'name' => 'Live backends (pgvector + Qdrant + Solid Cache + Redis)', 'conclusion' => 'success' },
       { 'name' => 'MCP transports (official clients)', 'conclusion' => 'success' },
       { 'name' => 'Minimum runtime dependencies (Ruby 3.0)', 'conclusion' => 'success' },
@@ -115,11 +116,12 @@ RSpec.describe 'release CI workflow contract' do
   end
 
   it 'rejects a reduced candidate workflow missing a required job' do
-    %w[security c-locale package-smoke ci-gate].each do |job_id|
+    %w[security c-locale package-smoke rails-fixtures ci-gate].each do |job_id|
       name_map = {
         'security' => 'security',
         'c-locale' => 'Artifact readers under a POSIX locale',
         'package-smoke' => 'Packaged gem smoke',
+        'rails-fixtures' => 'Rails optional fixtures',
         'ci-gate' => 'CI gate'
       }
       reduced_jobs = full_job_set.reject { |job| job['name'] == name_map.fetch(job_id) }
@@ -128,6 +130,20 @@ RSpec.describe 'release CI workflow contract' do
 
       expect(status).not_to be_success
       expect(stderr).to include("no job matching required CI contract job #{job_id.inspect}")
+    end
+  end
+
+  it 'rejects a skipped or failed optional-fixtures job on contemporary releases' do
+    %w[skipped failure].each do |conclusion|
+      bad_jobs = full_job_set.map do |job|
+        job['name'] == 'Rails optional fixtures' ? job.merge('conclusion' => conclusion) : job
+      end
+
+      _stdout, stderr, status = validate_ci_run(jobs: bad_jobs)
+
+      expect(status).not_to be_success
+      expect(stderr).to include("job \"Rails optional fixtures\" concluded #{conclusion}")
+      expect(stderr).to include('required CI contract job "rails-fixtures"')
     end
   end
 
