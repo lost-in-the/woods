@@ -222,6 +222,16 @@ RSpec.describe Woods::FlowDocument do
       expect(doc.to_markdown.lines.grep(/\| return \|/)).to eq(["| 1 | return | flags \\| MASK | 4 |\n"])
     end
 
+    it 'retains backslashes before a pipe and leaves a bare return cell empty' do
+      steps = [{ unit: 'Builder#build', type: 'service', operations: [
+        { type: :return, value: 'flags \| MASK', line: 4 },
+        { type: :return, line: 5 }
+      ] }]
+      rows = described_class.new(entry_point: 'Builder#build', steps: steps).to_markdown.lines.grep(/\| return \|/)
+
+      expect(rows).to eq(["| 1 | return | flags #{'\\' * 3}| MASK | 4 |\n", "| 2 | return |  | 5 |\n"])
+    end
+
     it 'renders unless conditionals with primary false-branch and explicit return rows' do
       steps_with_unless = [{
         unit: 'Cart::Builder#build',
