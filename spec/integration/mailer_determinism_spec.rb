@@ -5,16 +5,25 @@ require 'open3'
 require 'json'
 
 RSpec.describe 'Mailer extraction across independent Rails processes', :booted_app do
-  def extract_mailer(kind, publish: false)
+  before(:all) do
+    @first_lambda = run_extract_mailer('lambda')
+  end
+
+  def run_extract_mailer(kind, publish: false)
     script = File.expand_path('../fixtures/mailer_determinism/boot.rb', __dir__)
     output, error, status = Open3.capture3({ 'MAILER_DEFAULT_KIND' => kind, 'MAILER_PUBLISH' => publish ? '1' : '0' },
                                            RbConfig.ruby, '-Ilib', script)
-    expect(status.success?).to be(true), error
+    raise "mailer fixture failed:\n#{error}" unless status.success?
+
     JSON.parse(output.lines.last)
   end
 
+  def extract_mailer(kind, publish: false)
+    run_extract_mailer(kind, publish: publish)
+  end
+
   it 'preserves complete metadata, annotated source and chunks across boots and different application roots' do
-    first = extract_mailer('lambda')
+    first = @first_lambda
     expect(extract_mailer('lambda')).to eq(first)
     expect(first.dig('metadata', 'actions')).to eq(%w[alpha beta delta epsilon gamma zeta])
     expect(first.dig('metadata', 'defaults', 'from')).to start_with('#<lambda app/mailers/stable_mailer.rb:')
@@ -29,7 +38,7 @@ RSpec.describe 'Mailer extraction across independent Rails processes', :booted_a
   end
 
   it 'retains meaningful callable kind changes without invoking defaults or callbacks' do
-    first = extract_mailer('lambda')
+    first = @first_lambda
     changed = extract_mailer('proc')
     expect(changed.dig('metadata', 'defaults', 'from')).to start_with('#<Proc app/mailers/stable_mailer.rb:')
     expect(changed.fetch('metadata')).not_to eq(first.fetch('metadata'))

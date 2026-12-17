@@ -16,11 +16,13 @@ require 'fileutils'
 require 'tmpdir'
 
 require_relative 'parallel_booted'
+require_relative 'parallel_tmpdir'
 
 ROOT = ParallelBooted::ROOT
 REPORT_DIR = File.expand_path(ENV.fetch('WOODS_PARALLEL_REPORT_DIR', File.join(ROOT, 'tmp', 'parallel-booted')))
 
-options = { jobs: ParallelBooted.default_jobs, buckets: nil, list: false, seed: nil, report_dir: nil }
+options = { jobs: ParallelBooted.default_jobs, buckets: ParallelBooted::DEFAULT_BUCKETS, list: false,
+            seed: nil, report_dir: nil }
 files = []
 args = ARGV.dup
 until args.empty?
@@ -35,8 +37,9 @@ until args.empty?
   end
 end
 abort 'no spec files given' if files.empty?
+abort "--jobs must be positive (got #{options[:jobs]})" unless options[:jobs].positive?
+abort "--buckets must be positive (got #{options[:buckets]})" unless options[:buckets].positive?
 abort '--seed must be nonnegative' if options[:seed]&.negative?
-options[:buckets] ||= options[:jobs]
 
 jobs = ParallelBooted.plan(files, buckets: options[:buckets])
 if options[:list]
@@ -48,7 +51,7 @@ FileUtils.rm_rf(REPORT_DIR)
 FileUtils.mkdir_p(REPORT_DIR)
 json_report_dir = options[:report_dir] && File.expand_path(options[:report_dir])
 FileUtils.mkdir_p(json_report_dir) if json_report_dir
-tmp_base = Dir.mktmpdir('woods-booted')
+tmp_base = ParallelTmpdir.create_base(prefix: 'w-b-')
 monotonic = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
 group = ENV.key?('GITHUB_ACTIONS')
 
@@ -78,7 +81,7 @@ begin
       env = ParallelBooted.environment(job, index + 1, tmpdir)
       command = ParallelBooted.command(job, seed: options[:seed], report_path: report_path)
       pid = Process.spawn(env, *command, chdir: ROOT, in: File::NULL, out: log, err: %i[child out])
-      running[pid] = { job: job, log: log, started: monotonic.call }
+      running[pid] = { job: job, log: log, tmpdir: tmpdir, started: monotonic.call }
       puts "started #{job.label}"
     end
     pid, status = Process.wait2
@@ -87,6 +90,7 @@ begin
 
     record[:status] = status
     record[:seconds] = monotonic.call - record[:started]
+    FileUtils.rm_rf(record[:tmpdir]) if record[:tmpdir] && File.exist?(record[:tmpdir])
     finished << record
     print_job(record[:job], record, group)
   end

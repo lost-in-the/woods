@@ -61,35 +61,8 @@ RSpec.describe 'release CI workflow contract' do
     )
   end
 
-  def fake_gh_script
-    <<~'RUBY'
-      #!/usr/bin/env ruby
-      require 'json'
-      endpoint = ARGV.fetch(-1)
-      File.open(ENV.fetch('GH_API_LOG'), 'a') { |file| file.puts(endpoint) }
-      slurp = lambda do |raw|
-        abort("expected --paginate --slurp for #{endpoint}") unless ARGV.include?('--paginate') && ARGV.include?('--slurp')
-        parsed = JSON.parse(raw)
-        JSON.generate(parsed.is_a?(Array) ? parsed : [parsed])
-      end
-      case endpoint
-      when %r{/actions/runs/\d+/artifacts\?per_page=100\z} then print slurp.call(ENV.fetch('GH_ARTIFACTS_JSON'))
-      when %r{/actions/runs/\d+/jobs\?per_page=100\z} then print slurp.call(ENV.fetch('GH_JOBS_JSON'))
-      when %r{/actions/runs/\d+\z} then print ENV.fetch('GH_RUN_JSON')
-      when %r{/actions/workflows/ci\.yml\z} then print ENV.fetch('GH_WORKFLOW_JSON')
-      when %r{/environments/release\z} then print ENV.fetch('GH_ENVIRONMENT_JSON')
-      else abort("unexpected endpoint: #{endpoint}")
-      end
-    RUBY
-  end
-
   def write_fake_gh(directory)
-    fake_bin = File.join(directory, 'bin')
-    FileUtils.mkdir_p(fake_bin)
-    gh = File.join(fake_bin, 'gh')
-    File.write(gh, fake_gh_script)
-    FileUtils.chmod(0o755, gh)
-    fake_bin
+    FakeGh.write_env_shim(directory)
   end
 
   def validate_ci_run(run: ci_run,
@@ -112,7 +85,8 @@ RSpec.describe 'release CI workflow contract' do
         'GH_ENVIRONMENT_JSON' => environment_json
       }
 
-      stdout, stderr, status = Open3.capture3(env, 'ruby', run_validator)
+      stdout, stderr, status = Open3.capture3(FakeGh::STDLIB_ENV.merge(env), RbConfig.ruby, '--disable-gems',
+                                              run_validator)
       return stdout, stderr, status
     end
   end

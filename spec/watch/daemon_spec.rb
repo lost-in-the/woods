@@ -2043,6 +2043,48 @@ RSpec.describe Woods::Watch::Daemon do
     end
   end
 
+  describe 'interruptible heartbeat shutdown' do
+    it 'wakes and exits promptly during a long heartbeat interval' do
+      lock = instance_double(Woods::Coordination::PipelineLock, acquire: true, release: true, touch: true,
+                                                                stale_timeout: 600)
+      daemon = build(watcher: FakeWatcher.new, lock: lock)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+      expect(daemon.run).to eq(:stopped)
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(elapsed).to be < 1.0
+    end
+
+    it 'still restamps status and touches the lock on natural heartbeat ticks' do
+      lock = instance_double(Woods::Coordination::PipelineLock, acquire: true, release: true, touch: true,
+                                                                stale_timeout: 600)
+      stub_const("#{described_class}::HEARTBEAT_INTERVAL", 0.05)
+
+      touches = Queue.new
+      allow(lock).to receive(:touch) do
+        touches << true
+        true
+      end
+
+      release = Queue.new
+      watcher = double('BlockingWatcher')
+      allow(watcher).to receive(:start) { release.pop }
+      allow(watcher).to receive(:stop) { release << true }
+
+      daemon = build(watcher: watcher, lock: lock)
+      thread = Thread.new { daemon.run }
+
+      begin
+        Timeout.timeout(2) { touches.pop }
+      ensure
+        daemon.stop
+        expect(Timeout.timeout(2) { thread.value }).to eq(:stopped)
+      end
+      expect(lock).to have_received(:touch).at_least(:once)
+    end
+  end
+
   describe Woods::Watch::Daemon::RailsReloader do
     subject(:rails_reloader) { described_class.new }
 

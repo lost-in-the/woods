@@ -1421,11 +1421,14 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       changed = Array(operation.call)
       Woods::Extractor.new(output_dir: index_dir).extract_changed(changed)
 
-      found = differences(index_dir, full_extraction)
+      oracle = full_extraction
+      found = differences(index_dir, oracle)
       expect(found).to(
         be_empty,
         "diverged after step #{step + 1} (changed: #{changed.inspect}):\n  #{found.join("\n  ")}"
       )
+      FileUtils.rm_rf(oracle)
+      @scratch_dirs.delete(oracle)
     end
 
     index_dir
@@ -3569,7 +3572,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       Woods::Extractor.new(output_dir: index_dir).extract_all
 
       before = read_json(index_dir, 'manifest.json')['extracted_at']
-      sleep 1.1 # the manifest stamp has second resolution
+      allow(Time).to receive(:current).and_return(Time.current + 5)
       Woods::Extractor.new(output_dir: index_dir).extract_changed(['README.md'])
 
       expect(read_json(index_dir, 'manifest.json')['extracted_at']).to eq(before)
@@ -3581,7 +3584,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       Woods::Extractor.new(output_dir: index_dir).extract_all
 
       before = read_json(index_dir, 'manifest.json')['extracted_at']
-      sleep 1.1 # the manifest stamp has second resolution
+      allow(Time).to receive(:current).and_return(Time.current + 5)
       FileUtils.touch(app_path('app/models/post.rb'))
       touched = Woods::Extractor.new(output_dir: index_dir).extract_changed(['app/models/post.rb'])
 
@@ -3595,7 +3598,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       Woods::Extractor.new(output_dir: index_dir).extract_all
 
       before = read_json(index_dir, 'manifest.json')['extracted_at']
-      sleep 1.1 # the manifest stamp has second resolution
+      allow(Time).to receive(:current).and_return(Time.current + 5)
       write_file('app/models/post.rb', "#{File.read(app_path('app/models/post.rb'))}# a trailing remark\n")
       touched = Woods::Extractor.new(output_dir: index_dir).extract_changed(['app/models/post.rb'])
 
@@ -3609,7 +3612,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       index_dir = full_extraction
 
       before = read_json(index_dir, 'manifest.json')['extracted_at']
-      sleep 1.1 # the manifest stamp has second resolution
+      allow(Time).to receive(:current).and_return(Time.current + 5)
       write_file('script/ledger_probe.rb', "# a remark\nputs :ledger\n")
       touched = Woods::Extractor.new(output_dir: index_dir).extract_changed(['script/ledger_probe.rb'])
 
@@ -5600,7 +5603,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       expect(skipped.call).to include('path' => empty, 'reason' => 'parse_error')
 
       stamp = read_json(index, 'manifest.json')['extracted_at']
-      sleep 1.1 # the manifest stamp has second resolution
+      allow(Time).to receive(:current).and_return(Time.current + 5)
       quiet_run.call
       expect(read_json(index, 'manifest.json')['extracted_at']).to eq(stamp)
 
