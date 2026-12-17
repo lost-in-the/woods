@@ -12,14 +12,24 @@ RSpec.describe 'MCP conformance dependencies' do
     dependency = gemspec.runtime_dependencies.find { |entry| entry.name == 'mcp' }
 
     # The public contract (CHANGELOG, CLAUDE.md, docs/) is the range. CI can
-    # resolve any compatible 1.x release, so pin behavior through conformance
-    # specs instead of pinning this assertion to one SDK patch/minor version.
-    expect(dependency.requirement.to_s).to eq('>= 1.2, < 2.0')
+    # resolve any compatible release in this range, so pin behavior through
+    # conformance specs instead of pinning this assertion to one SDK release.
+    expect(dependency.requirement.to_s).to eq('>= 1.2, < 1.14')
     expect(dependency.requirement).to be_satisfied_by(Gem::Version.new(MCP::VERSION))
 
     version = Gem::Version.new(MCP::VERSION)
     expect(version).to be >= Gem::Version.new('1.2.0')
-    expect(version).to be < Gem::Version.new('2.0.0')
+    expect(version).to be < Gem::Version.new('1.14.0')
+  end
+
+  it 'caps the SDK below 1.14 where native tasks/* dispatch collides with Woods durable tasks' do
+    gemspec = Gem::Specification.load(File.join(root, 'woods.gemspec'))
+    requirement = gemspec.runtime_dependencies.find { |entry| entry.name == 'mcp' }.requirement
+
+    expect(requirement).to be_satisfied_by(Gem::Version.new('1.2.0'))
+    expect(requirement).to be_satisfied_by(Gem::Version.new('1.13.1'))
+    expect(requirement).not_to be_satisfied_by(Gem::Version.new('1.14.0'))
+    expect(requirement).not_to be_satisfied_by(Gem::Version.new('2.0'))
   end
 
   it 'pins official Inspector v2 with the verified package integrity' do

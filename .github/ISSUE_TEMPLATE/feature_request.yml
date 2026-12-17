@@ -1,0 +1,44 @@
+name: Feature Request
+description: Propose a new feature or behavior change in Woods
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for proposing an improvement to Woods.
+        Search existing issues and
+        [GitHub Discussions](https://github.com/lost-in-the/woods/discussions/categories/ideas) first.
+        Nontrivial feature and architecture work needs maintainer scope agreement in a public GitHub issue or
+        discussion before opening a pull request.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What problem are you trying to solve, and where does current Woods behavior fall short?
+      placeholder: Describe the problem clearly and concisely.
+    validations:
+      required: true
+
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use case
+      description: >-
+        Describe the concrete workflow, Rails/MCP/storage setup, and expected outcome.
+      placeholder: Explain how you would use this in practice and what success looks like.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed_approach
+    attributes:
+      label: Proposed approach and alternatives (optional)
+      description: >-
+        Share design ideas, affected surfaces (extraction, MCP, storage, docs/plugin),
+        or workarounds you considered.
+      placeholder: Optional design notes, tradeoffs, or alternatives.
+    validations:
+      required: false

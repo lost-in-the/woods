@@ -352,6 +352,16 @@ RSpec.describe Woods::Ast::Parser do
         expect(if_node.children[2].find_first(:send).method_name).to eq('charge')
       end
 
+      it 'preserves return argument text and line numbers with CRLF source' do
+        [true, false].each do |prism|
+          allow(parser).to receive(:prism_available?).and_return(prism)
+          ret = parser.parse("def call\r\n  return true, :ok\r\nend\r\n").find_first(:return)
+
+          expect(ret.source).to eq('true, :ok')
+          expect(ret.line).to eq(2)
+        end
+      end
+
       it 'preserves return expression source across both parser adapters' do
         [true, false].each do |prism|
           allow(parser).to receive(:prism_available?).and_return(prism)

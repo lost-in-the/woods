@@ -35,6 +35,15 @@ RSpec.describe Woods::Extractors::JsModuleRegistry do
       )
     end
 
+    it 'prefers exact paths, then appended extensions, directory indexes and finally extension swaps' do
+      choices = %w[thing.js thing.js.js thing.js.ts thing.js/index.js thing.js/index.ts thing.ts]
+      until choices.empty?
+        sources = choices.reverse.to_h { |file| ["app/javascript/#{file}", ''] }
+        result = registry(sources).resolve_specifier('app/javascript/main.ts', './thing.js')
+        expect(result).to eq("app/javascript/#{choices.shift}")
+      end
+    end
+
     it 'resolves relative, index, extension-swapped, aliased and root-relative specifiers to module paths' do
       resolved = built.resolved_imports('app/javascript/application.js').to_h { |i| [i[:specifier], i[:resolved]] }
 
@@ -203,6 +212,63 @@ RSpec.describe Woods::Extractors::JsModuleRegistry do
     end
   end
 
+  describe 'registrations by path' do
+    let(:setup_path) { 'app/javascript/setup.js' }
+    let(:a_path) { 'app/javascript/a.js' }
+    let(:z_path) { 'app/javascript/z.js' }
+    let(:built) do
+      registry(
+        setup_path => <<~JS,
+          import A from "./a"
+          import Z from "./z"
+          application.register("first", A)
+          Alpine.data("shared", Z)
+          Alpine.data("shared", Z)
+          Alpine.data("shared", A)
+          Alpine.data("zeta", A)
+          Alpine.data("alpha", A)
+          Alpine.data("local", () => ({}))
+        JS
+        a_path => '',
+        z_path => ''
+      )
+    end
+
+    it 'returns only the winning names for the owning module, sorted by kind and name' do
+      expected = [
+        { kind: 'alpine_data', name: 'alpha', source: 'registration' },
+        { kind: 'alpine_data', name: 'zeta', source: 'registration' },
+        { kind: 'stimulus_controller', name: 'first', source: 'registration' }
+      ]
+      expect(built.registered_names(a_path)).to eq(expected)
+      expect(built.registered_names(z_path)).to be_empty
+    end
+
+    it 'returns distinct cross-module claims in order, including both owners of an ambiguous name' do
+      expected = [
+        { kind: 'alpine_data', name: 'alpha', module: a_path },
+        { kind: 'alpine_data', name: 'shared', module: a_path },
+        { kind: 'alpine_data', name: 'shared', module: z_path },
+        { kind: 'alpine_data', name: 'zeta', module: a_path },
+        { kind: 'stimulus_controller', name: 'first', module: a_path }
+      ]
+      expect(built.registrations_in(setup_path)).to eq(expected)
+    end
+
+    it 'returns fresh mutable arrays and entry hashes for both lookups' do
+      names = built.registered_names(a_path)
+      registrations = built.registrations_in(setup_path)
+      expected_names = names.map(&:dup)
+      expected_registrations = registrations.map(&:dup)
+
+      names.shift.clear
+      registrations.shift.clear
+
+      expect(built.registered_names(a_path)).to eq(expected_names)
+      expect(built.registrations_in(setup_path)).to eq(expected_registrations)
+    end
+  end
+
   describe '#name_map' do
     it 'is sorted, holds only the kinds templates reference, and is equal for equal trees' do
       sources = {
@@ -289,6 +355,82 @@ RSpec.describe Woods::Extractors::JsModuleRegistry do
     end
   end
 
+  describe 'a run snapshot' do
+    it 'captures bounded source on a cache hit and releases it independently of the registry' do
+      Dir.mktmpdir do |root|
+        path = 'app/javascript/app.js'
+        FileUtils.mkdir_p(File.dirname(File.join(root, path)))
+        File.write(File.join(root, path), 'export default 1')
+        cached = described_class.current(root)
+        small = described_class::Snapshot.new(root, source_limit: 8)
+        large = described_class::Snapshot.new(root, source_limit: 16)
+
+        expect(small.registry).to equal(cached)
+        expect { small.source(path) }.to raise_error(KeyError)
+        expect(large.registry).to equal(cached)
+        expect(large.source(path)).to eq('export default 1')
+        large.release_sources
+        expect { large.source(path) }.to raise_error(KeyError)
+        expect(cached.paths).to eq([path])
+      end
+    end
+
+    it 'retries a transient I/O error before sharing an incomplete registry' do
+      Dir.mktmpdir do |root|
+        path = 'app/javascript/app.js'
+        FileUtils.mkdir_p(File.dirname(File.join(root, path)))
+        File.write(File.join(root, path), 'export default 1')
+        reads = 0
+        allow(Woods::SourceFile).to receive(:read_contained).and_wrap_original do |read, *args, **kwargs|
+          reads += 1
+          raise Errno::EIO if reads == 1
+
+          read.call(*args, **kwargs)
+        end
+
+        snapshot = described_class::Snapshot.new(root, source_limit: 100)
+        expect(snapshot.registry.paths).to eq([path])
+        expect(reads).to eq(2)
+      end
+    end
+
+    it 'refuses to verify a snapshot when a persistent I/O failure exhausts the retry' do
+      Dir.mktmpdir do |root|
+        FileUtils.mkdir_p(File.join(root, 'app/javascript'))
+        File.write(File.join(root, 'app/javascript/app.js'), 'export default 1')
+        allow(Woods::SourceFile).to receive(:read_contained).and_raise(Errno::EIO)
+        snapshot = described_class::Snapshot.new(root, source_limit: 100)
+
+        expect { snapshot.registry }.to raise_error(Errno::EIO)
+        expect(Woods::SourceFile).to have_received(:read_contained).twice
+        expect { snapshot.verify! }.to raise_error(Woods::ExtractionError)
+      end
+    end
+
+    it 'loads lazily and shares one registry across concurrent consumers' do
+      Dir.mktmpdir do |root|
+        allow(described_class).to receive(:current).and_call_original
+        snapshot = described_class::Snapshot.new(root, source_limit: 100)
+        expect(described_class).not_to have_received(:current)
+
+        start = Queue.new
+        workers = nil
+        wait_for_threads do
+          workers = Array.new(4) do
+            Thread.new do
+              start.pop
+              snapshot.registry
+            end
+          end
+          workers.size.times { start << true }
+        end
+
+        expect(workers.map(&:value)).to all(equal(snapshot.registry))
+        expect(described_class).to have_received(:current).with(root).once
+      end
+    end
+  end
+
   describe '.current' do
     it 'reads the configured tree and reuses the registry until a file changes' do
       Dir.mktmpdir do |root|
@@ -302,6 +444,60 @@ RSpec.describe Woods::Extractors::JsModuleRegistry do
 
         File.write(path, 'export default 1')
         expect(described_class.current(root)).not_to equal(first)
+      end
+    end
+
+    context 'when building fails' do
+      let(:registry_class) { Class.new(described_class) }
+      let(:relative_path) { 'app/javascript/application.js' }
+      let(:path) { File.join(@root, relative_path) }
+      let(:before_source) { 'application.register("before", BeforeController)' }
+      let(:after_source) { 'application.register("after", AfterController)' }
+      let(:after_names) { { 'stimulus_controller' => { 'after' => relative_path } } }
+
+      around do |example|
+        Dir.mktmpdir { |dir| (@root = dir) && example.run }
+      end
+
+      before { FileUtils.mkdir_p(File.dirname(path)) }
+
+      it 'retries parsing the changed file and replaces its old registration' do
+        File.write(path, before_source)
+        registry_class.current(@root)
+        File.write(path, after_source)
+
+        facts = Woods::Extractors::JsModuleFacts
+        allow(facts).to receive(:parse).with(after_source).and_raise(IOError, 'parse failed')
+        expect { registry_class.current(@root) }.to raise_error(IOError, 'parse failed')
+        allow(facts).to receive(:parse).with(after_source).and_call_original
+
+        expect(registry_class.current(@root).name_map).to eq(after_names)
+      end
+
+      it 'keeps the previous registry cached when a replacement fails to construct' do
+        File.write(path, before_source)
+        previous = registry_class.current(@root)
+        File.write(path, after_source)
+
+        allow(registry_class).to receive(:new).and_raise(IOError, 'construction failed')
+        expect { registry_class.current(@root) }.to raise_error(IOError, 'construction failed')
+        allow(registry_class).to receive(:new).and_call_original
+
+        File.write(path, before_source)
+        expect(registry_class.current(@root)).to equal(previous)
+
+        File.write(path, after_source)
+        expect(registry_class.current(@root).name_map).to eq(after_names)
+      end
+
+      it 'retries construction after a failed first build' do
+        File.write(path, after_source)
+
+        allow(registry_class).to receive(:new).and_raise(IOError, 'construction failed')
+        expect { registry_class.current(@root) }.to raise_error(IOError, 'construction failed')
+        allow(registry_class).to receive(:new).and_call_original
+
+        expect(registry_class.current(@root)).to have_attributes(name_map: after_names)
       end
     end
 

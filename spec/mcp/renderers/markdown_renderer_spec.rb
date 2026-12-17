@@ -39,6 +39,15 @@ RSpec.describe Woods::MCP::Renderers::MarkdownRenderer do
       expect(out).to include('**File:** `app/models/user.rb`')
     end
 
+    it 'renders the indexed ref when provided' do
+      out = renderer.render(:lookup, {
+                              'identifier' => 'User',
+                              'type' => 'model',
+                              'file_path' => 'app/models/user.rb'
+                            }, indexed_ref: 'main@12345678')
+      expect(out).to include('**Indexed ref:** `main@12345678`')
+    end
+
     it 'wraps source_code in a fenced code block' do
       out = renderer.render(:lookup, {
                               'identifier' => 'X',
@@ -179,6 +188,15 @@ RSpec.describe Woods::MCP::Renderers::MarkdownRenderer do
       expect(out).to include('Post.create!')
       expect(out).to include('NotifyJob.perform_later')
       expect(out).to include('201 (via render)')
+    end
+
+    it 'renders the indexed ref beneath the header when provided' do
+      flow = {
+        entry_point: 'PostsController#create',
+        steps: []
+      }
+      out = renderer.render(:trace_flow, flow, indexed_ref: 'main@12345678')
+      expect(out).to include("## PostsController#create\n\n_Indexed ref: `main@12345678`_")
     end
 
     it 'accepts string-keyed data (JSON round-trip)' do

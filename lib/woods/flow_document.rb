@@ -160,7 +160,11 @@ module Woods
           format_operations(secondary, lines, file: file, prefix: "#{num}b.")
         when 'return'
           line = location(op, file)
-          lines << "| #{num} | return | #{op[:value]} | #{line} |"
+          value = op[:value].to_s.gsub(/[^\S\r\n]*(?:\r\n|[\r\n])\s*/, ' ').gsub(/(\\*)\|/) do
+            backslashes = Regexp.last_match(1)
+            "#{backslashes}#{backslashes}\\|"
+          end
+          lines << "| #{num} | return | #{value} | #{line} |"
         when 'response'
           status = op[:status_code]
           method = op[:render_method]

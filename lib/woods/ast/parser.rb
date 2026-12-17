@@ -747,7 +747,7 @@ module Woods
             child.is_a?(::Parser::AST::Node) ? convert_parser_node(child, source) : nil
           end
           return_source = parser_node.children.filter_map do |child|
-            child.is_a?(::Parser::AST::Node) ? extract_parser_source_text(child, source) : nil
+            child.loc&.expression&.source if child.is_a?(::Parser::AST::Node)
           end.join(', ')
           Node.new(
             type: :return,

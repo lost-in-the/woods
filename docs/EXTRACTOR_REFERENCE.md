@@ -383,6 +383,10 @@ publish the same values.
 
 **What it captures:** Every named, non-abstract `ActiveRecord::Base` descendant loaded in the process, except Rails-generated `HABTM_` join classes. A table is not required: a model whose table is missing is still extracted, with `table_exists: false` and empty column metadata. Models a gem or the framework defines are included too (an engine model, and on Rails before 7.1 `ActiveRecord::SchemaMigration` and `ActiveRecord::InternalMetadata`); `origin` says which (below). The source_code is the model's actual Ruby source *plus* all included concerns inlined below it as formatted comment blocks. When the table exists, schema information (columns, types, indexes, foreign keys) is prepended as a header comment.
 The indexes and foreign keys are read from the model's own database.
+Model and table extractors share successful index and foreign key reads within a run.
+They reuse a read only for the same connection pool and table.
+A new run starts with fresh reads.
+If the schema changes during extraction, rerun after the migration finishes.
 A section whose read fails says `unknown (could not be read)` instead of being left out.
 A model whose database cannot be reached at all is not extracted.
 The manifest's [`schema_readability`](PUBLISHED_INDEX.md#manifest-schema-readability) records that database as `unreachable`,
@@ -973,6 +977,10 @@ consumers wholesale when a helper source changes; see
 - `metadata.kind` is one of `stimulus_controller`, `alpine_data`, `stencil_component`, `custom_element`, `module`. `language` is `javascript` or `typescript`.
 - `metadata.default_export` (name or `null`), `has_default_export`, `named_exports` (sorted), and `imports`: one entry per specifier with `names`, `kind` (`static`, `dynamic`, `require`, `reexport`) and `resolved`, the module path when the specifier names a local file (relative, `@/` and `~/` aliases, bare paths under a configured root, index files, extension swaps). A package import resolves to `null`.
 - `metadata.registered_names` lists the names other code uses for this module, each `{ kind:, name:, source: }`, with `source` one of `registration`, `filename`, `global`, `stencil`, `define`. `metadata.registers` lists names this file registers for another module. `metadata.stimulus_loaders` records `eagerLoadControllersFrom` / `lazyLoadControllersFrom` calls.
+- Runs indexing JavaScript modules read the module tree on first use and share it across frontend extractors.
+  The source stored for a module comes from the same read as its registration metadata.
+  A later run picks up edits made after discovery.
+  If a captured module disappears before the final check, extraction stops so you can retry the complete batch.
 - **Name resolution** (`Woods::Extractors::JsModuleRegistry`), per run. Stimulus: `application.register("clipboard", ClipboardController)` beats the `controllers/**/*_controller.{js,ts}` filename convention (`controllers/ledgers/line_item_controller.js` registers `ledgers--line-item`; loader directories count as `controllers/` too). Alpine: `Alpine.data("dropdown", ...)` beats `window.dropdown = function`. Custom elements: Stencil `@Component({ tag: "x-card" })` and `customElements.define("x-card", Card)`. `Alpine.store` names are recorded but no template edge targets them. A registration whose value is imported lands on the defining module, following barrel re-exports; an inline value lands on the registering module. Two modules claiming one name at the same precedence resolve to nothing.
 - Edges: `via: :import` to each resolved local import. Package imports produce no edge.
 - **Size cap:** a file over 200 KB (`JsModuleExtractor::MAX_SOURCE_BYTES`) keeps its metadata but stores an empty `source_code`, with `metadata.source_omitted: true`; `source_bytes` is always recorded. A file over 2 MB is listed but not tokenized (`analysis_omitted: true`).
@@ -989,6 +997,12 @@ consumers wholesale when a helper source changes; see
 | Alpine data | `x-data="dropdown"`, `x-data="picker({ ... })"`, `"x-data": "..."`, `x_data: "..."`, `"x-data" => "..."` | `{ type: :js_module, via: :alpine_data }` |
 | Stimulus controller | `data-controller="a b"` (one edge per name), `data_controller: "..."`, `data: { controller: "..." }` | `{ type: :js_module, via: :stimulus_controller }` |
 | Custom element | `<x-shipment-card>`, HAML `%x-shipment-card`, Phlex `register_element :x_shipment_card` | `{ type: :js_module, via: :custom_element }` |
+
+Woods checks each whitespace-separated Stimulus name independently.
+For `data-controller="admin<%= suffix %> clipboard"`, only `clipboard` is a literal name.
+Woods skips the dynamic name even if a module registers its `admin` prefix.
+The scanner recognizes ERB tags and ordinary Ruby interpolation within quoted attributes.
+It does not evaluate expressions or parse arbitrary Ruby syntax such as percent literals inside interpolation.
 
 A ViewComponent's sidecar template (`metadata.sidecar_template`) is scanned with its Ruby source. Comments never produce a reference: ERB comment tags, HAML `-#` comments and Ruby comments are blanked first. A component's heredoc markup (`erb_template <<~ERB`) is still read. An anonymous scope (`x-data`, `x-data="true"`, Phlex `"x-data": true`, or any other JavaScript literal or keyword), an inline object (`x-data="{ open: false }"`), a `$store` reference, an interpolated value, and a routing `controller:` option outside a `data:` hash produce nothing. A name no module registers produces no edge and is listed in `metadata[:unresolved_frontend_references]` as `{ kind:, name: }`; `turbo-frame` and other framework elements land there unless the app defines them. The earlier dangling `:stimulus_controller` edges (`via: :html_attribute`) are gone: a Stimulus reference is now either a `js_module` edge or an unresolved entry.
 

@@ -71,10 +71,12 @@ Gem::Specification.new do |spec|
   spec.require_paths = ['lib']
 
   # Runtime dependencies
-  # The documented public contract (CHANGELOG, CLAUDE.md, docs/) — an exact
-  # pin blocks patch releases and user dependency resolution; the SDK-internal
-  # touchpoints already guard shape drift defensively.
-  spec.add_dependency 'mcp', '>= 1.2', '< 2.0'
+  # Retain the >= 1.2 floor while temporarily capping < 1.14: mcp 1.14 adds
+  # native tasks/get, tasks/update, and tasks/cancel dispatch before
+  # define_custom_method, bypassing Woods's durable Tasks extension and
+  # dereferencing a nil native task_manager. Lift once native dispatch
+  # integration is independently validated.
+  spec.add_dependency 'mcp', '>= 1.2', '< 1.14'
   # Railties reaches Crass through Action View's HTML sanitizer. Keep the
   # resolver above the CSS-tokenization security fix even when a host lockfile
   # already contains an older otherwise-compatible 1.0.x release.

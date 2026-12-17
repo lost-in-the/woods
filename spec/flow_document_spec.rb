@@ -213,6 +213,15 @@ RSpec.describe Woods::FlowDocument do
       expect(md).to include('User.deactivate')
     end
 
+    it 'keeps a multiline return expression with a pipe in one table cell' do
+      steps = [{ unit: 'Builder#build', type: 'service', operations: [
+        { type: :return, value: "flags |\r\n  MASK", line: 4 }
+      ] }]
+      doc = described_class.new(entry_point: 'Builder#build', steps: steps)
+
+      expect(doc.to_markdown.lines.grep(/\| return \|/)).to eq(["| 1 | return | flags \\| MASK | 4 |\n"])
+    end
+
     it 'renders unless conditionals with primary false-branch and explicit return rows' do
       steps_with_unless = [{
         unit: 'Cart::Builder#build',

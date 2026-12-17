@@ -219,9 +219,14 @@ module Woods
       end
 
       def traversal_coverage_lines(data)
+        lines = []
         coverage = fetch_key(data, :graph_coverage)
         notice = fetch_key(coverage, :notice) if coverage.is_a?(Hash)
-        notice ? [notice] : []
+        lines << notice if notice
+        mentions = fetch_key(data, :source_mentions)
+        mention_notice = fetch_key(mentions, :notice) if mentions.is_a?(Hash)
+        lines << mention_notice if mention_notice
+        lines
       end
 
       # The `dependents` headline and family counts, formatted from the
@@ -305,10 +310,15 @@ module Woods
         more = { true => 'yes', false => 'no', nil => 'unknown' }.fetch(fetch_key(evidence, :has_more))
         total = fetch_key(evidence, :total_matches)
         lines = [
-          "Search completeness: #{fetch_key(evidence, :status)} (#{fetch_key(evidence, :reason)}).",
+          "Search completeness: #{fetch_key(evidence, :status)} (#{fetch_key(evidence, :reason)}) over indexed units.",
           "More matches: #{more}; total matches: #{total.nil? ? 'unknown' : total}; " \
           "matched lower bound: #{fetch_key(evidence, :matched_lower_bound)}."
         ]
+        skipped = fetch_key(data, :skipped_files_count).to_i
+        if skipped.positive?
+          lines << "Index note: #{skipped} file#{'s' unless skipped == 1} skipped during extraction " \
+                   '(see woods_status); completeness covers indexed units only.'
+        end
         scope = fetch_key(data, :applied_scope)
         if scope
           lines << "Applied scope: packages=#{nested_value(fetch_key(scope, :packages))}; " \

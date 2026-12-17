@@ -75,14 +75,15 @@ module Woods
       # followed by `; end` on a one-line method), Prism's error recovery
       # on the one-line snippet still yields the call.
       def parse_call(source, offset)
-        candidates = snippets(source, offset)
-        candidates.each do |snippet|
+        first = nil
+        each_snippet(source, offset) do |snippet|
           [snippet, "#{snippet}\nend"].each do |code|
             parsed = Prism.parse(code)
+            first ||= parsed
             return call_at_start(parsed) if parsed.success?
           end
         end
-        candidates.first && call_at_start(Prism.parse(candidates.first))
+        call_at_start(first) if first
       end
 
       # The outermost call named in {CALL_NAMES} among the nodes that begin
@@ -103,12 +104,17 @@ module Woods
       # Candidate call texts, shortest first, cut at the end of an ERB tag.
       # The window is taken in bytes so `offset` maps straight onto Prism's
       # byte locations; `scrub` repairs a character cut at the window end.
-      def snippets(source, offset)
+      def each_snippet(source, offset)
         text = source.byteslice(offset, MAX_BYTES).scrub
         tag_end = text.index(/-?%>/)
         text = text[0...tag_end] if tag_end
-        lines = text.lines
-        (1..[lines.size, MAX_LINES].min).map { |count| lines.first(count).join.chomp }
+        prefix = +''
+        text.each_line.with_index do |line, index|
+          break if index >= MAX_LINES
+
+          prefix << line
+          yield prefix.chomp
+        end
       end
 
       def argument_range(call, offset)
@@ -143,7 +149,7 @@ module Woods
         node.is_a?(Prism::CallNode) && DURATION_METHODS.include?(node.name) && node.arguments.nil? &&
           (node.receiver.is_a?(Prism::IntegerNode) || node.receiver.is_a?(Prism::FloatNode))
       end
-      private_class_method :parse_call, :call_at_start, :snippets, :argument_range, :positional_arguments,
+      private_class_method :parse_call, :call_at_start, :each_snippet, :argument_range, :positional_arguments,
                            :key_expression, :keyword_options, :literal?
     end
   end
