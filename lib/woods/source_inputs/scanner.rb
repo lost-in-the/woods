@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
+require 'digest'
 require 'openssl'
+require 'woods/source_inputs/git_index'
 require 'woods/source_inputs/private_key'
 require 'woods/source_inputs/scopes'
 require 'woods/watch/watcher'
@@ -73,6 +75,7 @@ module Woods
         @directory_links = {}
         @priority_visited = {}
         @priority_checked = {}
+        @git_index = GitIndex.load(@root)
       end
 
       def walk
@@ -253,7 +256,9 @@ module Woods
         return error('external_source_path', relative) unless real.start_with?("#{@resolved_root}/")
 
         current = stamp(target)
-        identity = known_identity(relative, current) || read_identity(path, real, current)
+        identity = known_identity(relative, current) ||
+                   git_index_identity(relative, stat) ||
+                   read_identity(path, real, current)
         record(relative, identity, current, consumers) if identity
       rescue SystemCallError, IOError
         error('source_file_unreadable', relative)
@@ -295,6 +300,16 @@ module Woods
         identity
       end
 
+      def git_index_identity(relative, stat)
+        return nil unless @git_index
+
+        oid = @git_index.oid_for(relative, stat)
+        return nil unless oid
+
+        @reused += 1
+        GitIndex.keyed_identity(@key.bytes, oid)
+      end
+
       def read_identity(path, resolved, expected) # rubocop:disable Metrics/CyclomaticComplexity -- stable descriptor and original resolution checks
         flags = File::RDONLY | File::NONBLOCK
         flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
@@ -308,7 +323,7 @@ module Woods
             error('nonregular_source', path.delete_prefix("#{@root}/"))
             return nil
           end
-          identity = hash_stream(file)
+          identity = hash_stream(file, size: before[2])
           unless before == stamp(file.stat) && before == stamp(File.stat(resolved)) && resolved_path(path) == resolved
             error('source_changed_during_read', path.delete_prefix("#{@root}/"))
             return nil
@@ -322,8 +337,13 @@ module Woods
       end
 
       # One HMAC context per walk, reset per file: building a context costs
-      # more than hashing a typical source file.
-      def hash_stream(file)
+      # more than hashing a typical source file. When the Git index fast path
+      # is active, stream the Git blob SHA-1 and key it with the same private
+      # HMAC key so dirty, untracked, and racy files match `.git/index` entries
+      # identically.
+      def hash_stream(file, size: nil)
+        return hash_git_blob_stream(file, size) if @git_index
+
         digest = (@hmac ||= OpenSSL::HMAC.new(@key.bytes, OpenSSL::Digest.new('SHA256'))).reset
         while (chunk = file.read(16_384))
           @bytes += chunk.bytesize
@@ -331,6 +351,17 @@ module Woods
           digest.update(chunk)
         end
         digest.hexdigest
+      end
+
+      def hash_git_blob_stream(file, size)
+        sha1 = Digest::SHA1.new
+        sha1.update("blob #{size}\0")
+        while (chunk = file.read(16_384))
+          @bytes += chunk.bytesize
+          check_budget!
+          sha1.update(chunk)
+        end
+        GitIndex.keyed_identity(@key.bytes, sha1.hexdigest)
       end
 
       def stamp(stat)

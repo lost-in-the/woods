@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'openssl'
+require_relative 'git_index'
 
 module Woods
   module SourceInputs
@@ -45,7 +46,7 @@ module Woods
         source = read_stable(absolute, resolved, expected)
         actual = OpenSSL::HMAC.hexdigest('SHA256', @key.bytes, source)
         check_time!
-        raise Error, 'source_snapshot_mismatch' unless actual == identity
+        raise Error, 'source_snapshot_mismatch' unless actual == identity || git_identity_matches?(source, identity)
 
         { 'path' => absolute.delete_prefix("#{@root}/").freeze, 'source' => source.freeze,
           'identity' => identity.dup.freeze }
@@ -117,6 +118,10 @@ module Woods
 
       def check_time!
         raise Error, 'source_read_time_budget' if monotonic - @started > @limits[:max_seconds]
+      end
+
+      def git_identity_matches?(source, identity)
+        GitIndex.keyed_identity(@key.bytes, GitIndex.blob_oid_for_bytes(source)) == identity
       end
 
       def monotonic
