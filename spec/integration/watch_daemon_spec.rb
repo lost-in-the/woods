@@ -106,12 +106,15 @@ RSpec.describe 'Watch daemon against a booted app', :booted_app do
     ENV.delete('WOODS_DUMMY_DB')
   end
 
-  before do
+  before do |example|
     FileUtils.rm_rf(Dir[File.join(@app_root, '*')])
     FileUtils.cp_r(File.join(@pristine_root, '.'), @app_root)
 
-    @index_dir = Dir.mktmpdir('woods_watch_index')
-    Woods::Extractor.new(output_dir: @index_dir).extract_all
+    @index_dir = nil
+    unless example.metadata[:skip_baseline]
+      @index_dir = Dir.mktmpdir('woods_watch_index')
+      Woods::Extractor.new(output_dir: @index_dir).extract_all
+    end
   end
 
   after { FileUtils.rm_rf(@index_dir) if @index_dir }
@@ -146,27 +149,6 @@ RSpec.describe 'Watch daemon against a booted app', :booted_app do
   end
 
   after { (@scratch || []).each { |dir| FileUtils.rm_rf(dir) } }
-
-  describe 'startup after another writer publishes' do
-    [%w[write_source_inputs no_reference], %w[sync_payload no_reference],
-     %w[write_source_inputs reference], %w[sync_payload reference]].each do |boundary, ownership|
-      it "recovers a source edit at #{boundary} with #{ownership}" do
-        fixture = File.expand_path('../fixtures/watch_publication/boot.rb', __dir__)
-        stdout, stderr, status = Open3.capture3({ 'RAILS_ENV' => 'test', 'WOODS_NO_UPDATE_CHECK' => '1' },
-                                                RbConfig.ruby, '-Ilib', fixture, boundary, ownership)
-        expect(status.success?).to be(true), "#{stdout}\n#{stderr}"
-        data = JSON.parse(stdout.lines.last)
-        refused = boundary == 'write_source_inputs' && ownership == 'reference'
-        expect(data.fetch('error').nil?).to be(!refused)
-        expect(data.fetch('published')).to eq(data.fetch('prior') + (refused ? 0 : 1))
-        expect(data.fetch('recovered')).to eq(data.fetch('published') + 1)
-        expect(data.fetch('after_restart')).to eq(data.fetch('recovered'))
-        expect(data.fetch('result')).to eq('stopped')
-        expect(data.fetch('units').size).to eq(1)
-        expect(data.fetch('units').first.fetch('source_code')).to include('edited during publication')
-      end
-    end
-  end
 
   describe 'a single-file cycle' do
     it 'lands the index in exactly the state a full extraction would' do
@@ -211,7 +193,7 @@ RSpec.describe 'Watch daemon against a booted app', :booted_app do
     end
   end
 
-  describe 'a cold start with no index' do
+  describe 'a cold start with no index', skip_baseline: true do
     { 'an empty output directory' => nil, 'an unpublished payload left by a killed run' => 'payloads/gen-1' }
       .each do |shape, leftover|
         it "builds the first index by one full extraction over #{shape}, matching woods:extract" do
@@ -538,6 +520,30 @@ RSpec.describe 'Watch startup after a deleted initializer', :booted_app do
       expect(watched).to include('Rack::Runtime')
       run.call('woods:extract')
       expect(middleware.call).to eq(watched)
+    end
+  end
+end
+
+# Subprocess-only publication-boundary examples kept outside the in-process
+# WoodsDummyApplication group so they do not pay for an unused baseline
+# extract_all per example.
+RSpec.describe 'Watch daemon startup after another writer publishes', :booted_app do
+  [%w[write_source_inputs no_reference], %w[sync_payload no_reference],
+   %w[write_source_inputs reference], %w[sync_payload reference]].each do |boundary, ownership|
+    it "recovers a source edit at #{boundary} with #{ownership}" do
+      fixture = File.expand_path('../fixtures/watch_publication/boot.rb', __dir__)
+      stdout, stderr, status = Open3.capture3({ 'RAILS_ENV' => 'test', 'WOODS_NO_UPDATE_CHECK' => '1' },
+                                              RbConfig.ruby, '-Ilib', fixture, boundary, ownership)
+      expect(status.success?).to be(true), "#{stdout}\n#{stderr}"
+      data = JSON.parse(stdout.lines.last)
+      refused = boundary == 'write_source_inputs' && ownership == 'reference'
+      expect(data.fetch('error').nil?).to be(!refused)
+      expect(data.fetch('published')).to eq(data.fetch('prior') + (refused ? 0 : 1))
+      expect(data.fetch('recovered')).to eq(data.fetch('published') + 1)
+      expect(data.fetch('after_restart')).to eq(data.fetch('recovered'))
+      expect(data.fetch('result')).to eq('stopped')
+      expect(data.fetch('units').size).to eq(1)
+      expect(data.fetch('units').first.fetch('source_code')).to include('edited during publication')
     end
   end
 end

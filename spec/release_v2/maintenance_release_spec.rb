@@ -72,9 +72,14 @@ RSpec.describe 'trusted maintenance release profile' do
       'RELEASE_TAG' => release_tag, 'RELEASE_SHA' => candidate,
       'RELEASE_TRUSTED_SHA' => git(repository, 'rev-parse', 'HEAD'),
       'RUBYGEMS_VERSIONS_JSON' => '[]'
-    }.merge(extra)
+    }
+    cmd = [RbConfig.ruby]
+    if script == 'verify-release-tag'
+      env.merge!(FakeGh::STDLIB_ENV)
+      cmd << '--disable-gems'
+    end
     args = trusted ? ['--trusted-checkout'] : []
-    Open3.capture3(env, 'ruby', File.join(repository, 'script', script), *args, chdir: repository)
+    Open3.capture3(env.merge(extra), *cmd, File.join(repository, 'script', script), *args, chdir: repository)
   end
 
   it 'keeps the reviewed pin either disabled or a full immutable commit SHA' do
@@ -215,34 +220,19 @@ RSpec.describe 'trusted maintenance release profile' do
     }
   end
 
-  def write_fake_api(repository)
-    fake_bin = File.join(repository, '.git/fake-bin')
-    FileUtils.mkdir_p(fake_bin)
-    File.write(File.join(fake_bin, 'gh'), <<~SCRIPT)
-      #!/usr/bin/env ruby
-      require 'json'
-      endpoint = ARGV.last
-      if endpoint.include?('per_page=100') && !(ARGV.include?('--paginate') && ARGV.include?('--slurp'))
-        warn "expected --paginate --slurp for \#{endpoint}"
-        exit 1
-      end
-      puts JSON.generate(JSON.parse(ENV.fetch('RESPONSES')).fetch(endpoint))
-    SCRIPT
-    FileUtils.chmod(0o755, File.join(fake_bin, 'gh'))
-    fake_bin
-  end
-
   def validate_run(repository, candidate, jobs: nil, sha: candidate, artifact: true)
     jobs ||= maintenance_jobs.map { |name| { 'name' => name, 'conclusion' => 'success' } }
     responses = run_responses(sha, jobs, artifact)
-    fake_bin = write_fake_api(repository)
+    fake_bin, response_index = FakeGh.write_map_shim(File.join(repository, '.git'), responses)
     output = File.join(repository, '.git/output')
-    env = {
+    FileUtils.rm_f(output)
+    env = FakeGh::STDLIB_ENV.merge(
       'PATH' => "#{fake_bin}:#{ENV.fetch('PATH')}", 'CI_RUN_ID' => '123',
       'GITHUB_REPOSITORY' => 'lost-in-the/woods', 'GITHUB_OUTPUT' => output,
-      'RELEASE_TAG' => release_tag, 'RESPONSES' => JSON.generate(responses)
-    }
-    stdout, stderr, status = Open3.capture3(env, 'ruby', File.join(repository, 'script/validate-release-run'))
+      'RELEASE_TAG' => release_tag, 'GH_RESPONSE_INDEX' => response_index
+    )
+    stdout, stderr, status = Open3.capture3(env, RbConfig.ruby, '--disable-gems',
+                                            File.join(repository, 'script/validate-release-run'))
     [stdout, stderr, status, File.exist?(output) ? File.read(output) : '']
   end
 
