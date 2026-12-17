@@ -513,6 +513,15 @@ RSpec.describe Woods::Extractors::CachingExtractor do
       described_class.new.extract_caching_file(create_file(relative, source)).metadata[:cache_calls]
     end
 
+    it 'reuses the first Prism recovery tree when a trailing end prevents a clean parse' do
+      snippet = 'Rails.cache.read(:item); end'
+      allow(Prism).to receive(:parse).and_call_original
+      result = Woods::Extractors::CacheCallArguments.read(snippet, 0)
+
+      expect(result[:key_pattern]).to eq(':item')
+      expect(Prism).to have_received(:parse).with(snippet).once
+    end
+
     it 'captures the key of a haml fragment cache' do
       calls = calls_for('app/views/shipments/show.html.haml', <<~HAML)
         - cache [shipment.label_images_cache_key, "images"] do

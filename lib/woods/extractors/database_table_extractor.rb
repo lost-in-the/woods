@@ -95,6 +95,7 @@ module Woods
       #   {.schema_trigger_path?}. Ownership still comes from the live catalog,
       #   and a table the cache does not hold is read from the connection.
       attr_writer :schema_cache
+      attr_writer :schema_reads
 
       def initialize(table_catalog: nil, schema_cache: nil)
         @table_catalog = table_catalog
@@ -115,8 +116,7 @@ module Woods
       # @param catalog [TableCatalog] resolves foreign key targets
       # @return [ExtractedUnit, nil] nil when the table's schema cannot be read
       def extract_table(table, catalog)
-        schema = @schema_cache&.[]([table.database, table.name]) ||
-                 table.pool.with_connection { |connection| read_schema(connection, table.name) }
+        schema = @schema_cache&.[]([table.database, table.name]) || read_live_schema(table)
 
         unit = ExtractedUnit.new(type: :database_table, identifier: table.identifier, file_path: nil)
         unit.namespace = nil
@@ -137,13 +137,22 @@ module Woods
       # ──────────────────────────────────────────────────────────────────────
 
       # @return [Hash] `{ columns:, indexes:, foreign_keys:, primary_key: }`
-      def read_schema(connection, name)
-        {
-          columns: connection.columns(name).map { |column| column_facts(column) },
-          indexes: connection.indexes(name).map { |index| index_facts(index) }.sort_by { |index| index[:name] },
-          foreign_keys: read_foreign_keys(connection, name),
-          primary_key: primary_key_of(connection, name)
-        }
+      def read_live_schema(table)
+        name = table.name
+        reads = @schema_reads&.for_table(table.pool, name)
+        table.pool.with_connection do |connection|
+          {
+            columns: connection.columns(name).map { |column| column_facts(column) },
+            indexes: read_indexes(connection, name, reads),
+            foreign_keys: read_foreign_keys(connection, name, reads),
+            primary_key: primary_key_of(connection, name)
+          }
+        end
+      end
+
+      def read_indexes(connection, name, reads)
+        indexes = reads ? reads.fetch(:indexes) { connection.indexes(name) } : connection.indexes(name)
+        indexes.map { |index| index_facts(index) }.sort_by { |index| index[:name] }
       end
 
       # Default *presence* and a digest, never the value: a default value can
@@ -172,10 +181,11 @@ module Woods
         { name: index.name.to_s, columns: Array(index.columns).map(&:to_s), unique: index.unique ? true : false }
       end
 
-      def read_foreign_keys(connection, name)
+      def read_foreign_keys(connection, name, reads)
         return [] if connection.respond_to?(:supports_foreign_keys?) && !connection.supports_foreign_keys?
 
-        keys = connection.foreign_keys(name).map do |key|
+        raw_keys = reads ? reads.fetch(:foreign_keys) { connection.foreign_keys(name) } : connection.foreign_keys(name)
+        keys = raw_keys.map do |key|
           { from_table: key.from_table.to_s, to_table: key.to_table.to_s, column: key.column.to_s,
             primary_key: key.primary_key&.to_s, name: key.name&.to_s }.merge(referential_actions(key))
         end

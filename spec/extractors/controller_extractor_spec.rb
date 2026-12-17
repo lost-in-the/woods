@@ -33,6 +33,13 @@ RSpec.describe Woods::Extractors::ControllerExtractor do
     obj
   end
 
+  def callback_controller(callback)
+    Class.new do
+      define_singleton_method(:name) { 'Controller' }
+      define_singleton_method(:_process_action_callbacks) { [callback] }
+    end
+  end
+
   # We test the private helpers by sending them through a fresh instance.
   # The extractor needs Rails.application.routes to initialize, so we stub that.
   let(:extractor) do
@@ -142,11 +149,12 @@ RSpec.describe Woods::Extractors::ControllerExtractor do
     allow(callable).to receive(:source_location).and_return(['/app/app/controllers/concerns/auth.rb', 4])
     callback = build_callback(kind: :before, filter: callable.object_id)
     callback.define_singleton_method(:raw_filter) { callable }
-    controller = double('Controller', _process_action_callbacks: [callback])
+    controller = callback_controller(callback)
     expected = { kind: :before, filter: '#<Proc app/controllers/concerns/auth.rb:4>', origin: 'app' }
 
     expect(extractor.send(:extract_filter_chain, controller)).to eq([expected])
-    expect(extractor.send(:applicable_filters, controller, 'index')).to eq([expected])
+    analysis = extractor.send(:analyze_filters, controller, ['index'])
+    expect(extractor.send(:chunk_filters, analysis.by_action.fetch('index'))).to eq([expected])
   end
 
   # ── filter origins (LOS-128) ──────────────────────────────────────────
@@ -212,53 +220,57 @@ RSpec.describe Woods::Extractors::ControllerExtractor do
 
       expect(chain.map { |entry| entry[:origin] }).to eq(origins)
       expect(chain.map { |entry| entry.keys.first(3) }).to all(eq(%i[kind filter origin]))
-      expect(extractor.send(:applicable_filters, WOriginPostsController, 'index').map { |entry| entry[:origin] })
-        .to eq(origins)
+      analysis = extractor.send(:analyze_filters, WOriginPostsController, ['index'])
+      chunk_filters = extractor.send(:chunk_filters, analysis.by_action.fetch('index'))
+      expect(chunk_filters.map { |entry| entry[:origin] }).to eq(origins)
     end
   end
 
-  # ── callback_applies_to_action? ──────────────────────────────────────
+  describe 'action-specific filter applicability' do
+    def callback_applies?(callback, action)
+      controller = callback_controller(callback)
+      extractor.send(:analyze_filters, controller, [action]).by_action.fetch(action).any?
+    end
 
-  describe '#callback_applies_to_action?' do
     it 'returns true when action is in :only list' do
       filter = build_action_filter(%w[create update])
       callback = build_callback(kind: :before, filter: :auth, if_conditions: [filter])
 
-      expect(extractor.send(:callback_applies_to_action?, callback, 'create')).to be true
+      expect(callback_applies?(callback, 'create')).to be true
     end
 
     it 'returns false when action is NOT in :only list' do
       filter = build_action_filter(%w[create update])
       callback = build_callback(kind: :before, filter: :auth, if_conditions: [filter])
 
-      expect(extractor.send(:callback_applies_to_action?, callback, 'index')).to be false
+      expect(callback_applies?(callback, 'index')).to be false
     end
 
     it 'returns false when action is in :except list' do
       filter = build_action_filter(%w[index show])
       callback = build_callback(kind: :before, filter: :auth, unless_conditions: [filter])
 
-      expect(extractor.send(:callback_applies_to_action?, callback, 'index')).to be false
+      expect(callback_applies?(callback, 'index')).to be false
     end
 
     it 'returns true when action is NOT in :except list' do
       filter = build_action_filter(%w[index show])
       callback = build_callback(kind: :before, filter: :auth, unless_conditions: [filter])
 
-      expect(extractor.send(:callback_applies_to_action?, callback, 'create')).to be true
+      expect(callback_applies?(callback, 'create')).to be true
     end
 
     it 'returns true when no conditions present (applies to all)' do
       callback = build_callback(kind: :before, filter: :set_locale)
 
-      expect(extractor.send(:callback_applies_to_action?, callback, 'anything')).to be true
+      expect(callback_applies?(callback, 'anything')).to be true
     end
 
     it 'skips non-ActionFilter conditions (assumes true)' do
       proc_condition = proc { true }
       callback = build_callback(kind: :before, filter: :check, if_conditions: [proc_condition])
 
-      expect(extractor.send(:callback_applies_to_action?, callback, 'index')).to be true
+      expect(callback_applies?(callback, 'index')).to be true
     end
   end
 
@@ -1401,6 +1413,110 @@ RSpec.describe Woods::Extractors::ControllerExtractor do
         expect(unit.metadata[:filters].size).to eq(1)
         expect(unit.source_code).to include('before   :authenticate!')
       end
+    end
+  end
+
+  describe 'callback reuse during controller extraction' do
+    let(:tmp_dir) { Dir.mktmpdir('woods_controller_callbacks') }
+    let(:parent) { Class.new }
+    let(:controller) { Class.new(parent) }
+
+    before do
+      extractor
+      allow(Rails).to receive(:root).and_return(Pathname.new(tmp_dir))
+      allow(Rails).to receive(:logger).and_return(double('Logger', error: nil, warn: nil, debug: nil, info: nil))
+      stub_const('CallbackParentController', parent)
+      stub_const('CallbackChildController', controller)
+
+      path = File.join(tmp_dir, 'app/controllers/callback_child_controller.rb')
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, <<~RUBY)
+        class CallbackChildController
+          def index; end
+          def show; end
+          def edit; end
+
+          private
+
+          def load_record
+            @record = params[:id]
+          end
+        end
+      RUBY
+      load path
+      controller.define_singleton_method(:action_methods) { Set.new(%w[index show edit]) }
+    end
+
+    after { FileUtils.remove_entry(tmp_dir) }
+
+    it 'reads the chain and callback conditions once for metadata, facts and chunks' do
+      scope = build_action_filter(%w[index show])
+      inherited = build_callback(kind: :before, filter: :load_record, if_conditions: [scope, :signed_in?])
+      narrowed = build_callback(kind: :before, filter: :load_record,
+                                if_conditions: [scope, :signed_in?, build_action_filter(%w[show edit])])
+      after_filter = build_callback(kind: :after, filter: :load_record)
+      parent.define_singleton_method(:_process_action_callbacks) { [inherited] }
+      controller.define_singleton_method(:_process_action_callbacks) { [narrowed, after_filter] }
+      allow(controller).to receive(:_process_action_callbacks).and_call_original
+      allow(extractor).to receive(:extract_action_filter_actions).and_call_original
+
+      unit = extractor.extract_controller(controller)
+
+      expected_filters = [
+        hash_including(kind: :before, owner: 'CallbackParentController', only: ['show'],
+                       applies_to: ['show'], applicability: 'conditional', if: ':signed_in?'),
+        hash_including(kind: :after, owner: 'CallbackChildController', applies_to: %w[edit index show])
+      ]
+      expect(unit.metadata[:filters]).to match(expected_filters)
+      expect(unit.chunks.map { |chunk| chunk.dig(:metadata, :filters).map { |filter| filter[:kind] } })
+        .to eq([[:after], [:after], %i[before after]])
+      facts = unit.metadata[:action_facts]
+      expect(facts.fetch('show')[:assigns]).to include(hash_including(ivar: '@record', method: 'load_record'))
+      expect(facts.fetch('index')[:assigns]).to be_empty
+      expect(extractor).to have_received(:extract_action_filter_actions).with(scope).once
+      expect(controller).to have_received(:_process_action_callbacks).once
+    end
+
+    it 'keeps mutable Proc labels independent and reevaluates ownership on another extraction' do
+      excluded = build_action_filter([])
+      callback = build_callback(kind: :around, filter: proc { raise 'inline filter must not run' },
+                                unless_conditions: [excluded])
+      parent.define_singleton_method(:_process_action_callbacks) { [] }
+      controller.define_singleton_method(:_process_action_callbacks) { [callback] }
+
+      first_unit = extractor.extract_controller(controller)
+      first_filter = first_unit.metadata[:filters].first
+      edit_filter, index_filter = first_unit.chunks.map { |chunk| chunk.dig(:metadata, :filters, 0) }
+      expected_label = first_filter[:filter].dup
+      edit_filter[:filter].replace('changed')
+
+      expect(first_filter).to include(owner: 'CallbackChildController', filter: expected_label)
+      expect(index_filter[:filter]).to eq(expected_label)
+
+      allow(parent).to receive(:_process_action_callbacks).and_return([callback])
+      excluded.instance_variable_get(:@actions).add('show')
+      second_unit = extractor.extract_controller(controller)
+
+      expect(second_unit.metadata[:filters].first).to include(
+        owner: 'CallbackParentController', filter: expected_label, applies_to: %w[edit index]
+      )
+      expect(second_unit.chunks.last.dig(:metadata, :filters)).to be_empty
+    end
+
+    it 'reports a callback chain error and can retry on the same extractor' do
+      callback = build_callback(kind: :before, filter: :load_record)
+      controller.define_singleton_method(:_process_action_callbacks) { [callback] }
+      parent.define_singleton_method(:_process_action_callbacks) { [] }
+      allow(parent).to receive(:_process_action_callbacks).and_raise('callback chain unavailable')
+
+      expect(extractor.extract_controller(controller)).to be_nil
+      expect(Woods::SourceInputs::ConsumerErrors).to be_failed(extractor)
+      expect(Rails.logger).to have_received(:error).with(/callback chain unavailable/)
+
+      allow(parent).to receive(:_process_action_callbacks).and_call_original
+      expect(extractor.extract_controller(controller).metadata[:filters]).to match(
+        [hash_including(filter: :load_record, owner: 'CallbackChildController')]
+      )
     end
   end
 

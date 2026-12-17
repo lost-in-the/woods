@@ -46,6 +46,9 @@ module Woods
       # a sibling method's body. Used by {#extract_permitted_params}.
       PARAMS_METHOD_BODY = /(?:(?!\bdef\b)[\s\S])*?/
 
+      FilterAnalysis = Struct.new(:filters, :by_action)
+      private_constant :FilterAnalysis
+
       # @return [Array<String>] Warnings collected during extraction
       #   (concern-inlining fallbacks). Drained by the orchestrator, which
       #   collects warnings from every extractor that exposes them.
@@ -127,13 +130,13 @@ module Woods
         unit.namespace = extract_namespace(controller)
         inlined_source, inlined_concerns = build_controller_source_with_concerns(controller, source)
         action_sources, inherited_gem_actions = resolve_actions(controller)
-        filters = extract_filter_chain(controller, actions: action_sources.keys)
-        unit.source_code = build_composite_source(controller, inlined_source, filters: filters)
+        filter_analysis = analyze_filters(controller, action_sources.keys)
+        unit.source_code = build_composite_source(controller, inlined_source, filters: filter_analysis.filters)
         renders = component_renders(controller, source)
         unit.metadata = extract_metadata(controller, source, inlined_concerns: inlined_concerns,
                                                              action_sources: action_sources,
                                                              inherited_gem_actions: inherited_gem_actions,
-                                                             filters: filters)
+                                                             filter_analysis: filter_analysis)
                         .merge(unresolved_renders: renders.unresolved, external_renders: renders.external)
         unit.dependencies = extract_dependencies(controller, source, action_sources: action_sources, renders: renders)
         apply_route_helper_references(unit, source, via_type: :redirect_to, forms: false)
@@ -141,7 +144,7 @@ module Woods
         MethodEffects.apply(unit, source, skip: unit.metadata[:actions])
 
         # Controllers benefit from per-action chunks
-        unit.chunks = build_action_chunks(controller, unit)
+        unit.chunks = build_action_chunks(controller, unit, filter_analysis.by_action)
 
         unit
       rescue StandardError => e
@@ -332,28 +335,72 @@ module Woods
         FILTERS
       end
 
+      # Index each analyzed callback under the actions it admits, in chain
+      # order. Facts use the raw method name, so a Proc label cannot be
+      # mistaken for a String callback. Chunks use the published filter.
+      def analyze_filters(controller, actions)
+        by_action = actions.to_h { |action| [action.to_s, []] }
+        chain = extract_filter_chain(controller, actions: actions) do |entry, raw_filter|
+          name = if FILTER_KINDS.include?(entry[:kind]) && (raw_filter.is_a?(Symbol) || raw_filter.is_a?(String))
+                   raw_filter
+                 end
+          row = [entry, name]
+          entry[:applies_to].each { |action| by_action.fetch(action) << row }
+        end
+        FilterAnalysis.new(chain, by_action)
+      end
+
       # The controller's process-action filter chain, in chain order, with
       # each filter's declared only/except/if/unless and declaration site.
       #
       # @param controller [Class]
       # @param actions [Array<String>, nil] the admitted actions; when given,
       #   each entry also carries +owner+, +applies_to+ and +applicability+
-      #   ({FilterApplicability#filter_applicability}, W-8)
+      #   (W-8)
       # @return [Array<Hash>]
       def extract_filter_chain(controller, actions: nil)
-        process_action_callbacks(controller).map do |callback|
-          only, except, if_conds, unless_conds = extract_callback_conditions(callback)
+        # Owner resolution also walks ancestor chains. Seed its cache with
+        # this snapshot and keep those chains local to the analysis.
+        previous_chains = @filter_chains
+        callbacks = process_action_callbacks(controller)
+        @filter_chains = {}.compare_by_identity
+        @filter_chains[controller] = callbacks
+        actions = actions&.map(&:to_s)
 
-          result = { kind: callback.kind, filter: callback_filter(callback),
-                     origin: callback_origin(controller, callback) }
-          result[:only] = only.sort if only
-          result[:except] = except.sort if except.any?
-          result[:if] = if_conds.join(', ') if if_conds.any?
-          result[:unless] = unless_conds.join(', ') if unless_conds.any?
-          site = filter_declaration_site(controller, callback)
-          result.merge!(site) if site
-          actions ? result.merge(filter_applicability(controller, callback, actions)) : result
+        callbacks.map do |callback|
+          raw_filter = raw_filter_of(callback)
+          entry = filter_chain_entry(controller, callback, raw_filter)
+          entry.merge!(resolved_filter_scope(controller, callback, actions, entry)) if actions
+          yield entry, raw_filter if block_given?
+          entry
         end
+      ensure
+        @filter_chains = previous_chains
+      end
+
+      def filter_chain_entry(controller, callback, raw_filter)
+        only, except, if_conds, unless_conds = extract_callback_conditions(callback)
+        filter = raw_filter.is_a?(String) ? raw_filter.dup : stable_filter(raw_filter)
+        entry = { kind: callback.kind, filter: filter, origin: filter_origin(controller, raw_filter) }
+        entry[:only] = only.sort if only
+        entry[:except] = except.sort if except.any?
+        entry[:if] = if_conds.join(', ') if if_conds.any?
+        entry[:unless] = unless_conds.join(', ') if unless_conds.any?
+        site = filter_declaration_site(controller, entry[:kind], raw_filter)
+        entry.merge!(site) if site
+        entry
+      end
+
+      def resolved_filter_scope(controller, callback, actions, entry)
+        owner = filter_owner(controller, callback)
+        only, except = entry.values_at(:only, :except)
+        applies_to = if only || except
+                       actions.select { |action| (!only || only.include?(action)) && !except&.include?(action) }
+                     else
+                       actions.dup
+                     end
+        conditional = entry.key?(:if) || entry.key?(:unless)
+        { owner: owner, applies_to: applies_to, applicability: conditional ? CONDITIONAL : RESOLVED }
       end
 
       # Where a filter was declared, when that can be known rather than
@@ -364,15 +411,15 @@ module Woods
       # conditionally so runtime cannot prove which site installed it.
       #
       # @param controller [Class]
-      # @param callback [ActiveSupport::Callbacks::Callback]
+      # @param kind [Symbol] the callback kind
+      # @param filter [Object] the callback's raw filter
       # @return [Hash, nil] `{ line:, file: }`, the file relative to the
       #   application root
-      def filter_declaration_site(controller, callback)
-        filter = callback.respond_to?(:raw_filter) ? callback.raw_filter : callback.filter
+      def filter_declaration_site(controller, kind, filter)
         return proc_filter_site(filter) if filter.is_a?(Proc)
         return nil unless filter.is_a?(Symbol) || filter.is_a?(String)
 
-        declaration = [callback.kind.to_sym, filter.to_s]
+        declaration = [kind.to_sym, filter.to_s]
         declaring_sources(controller).each do |path|
           declarations = filter_declarations(path)
           next unless declarations.key?(declaration)
@@ -394,7 +441,7 @@ module Woods
 
       # Source files of the controller and its ancestors that the
       # application defines, in method resolution order, once per controller
-      # for this extractor (the filter chain is read for each callback).
+      # for this extractor.
       #
       # @param controller [Class]
       # @return [Array<String>]
@@ -945,7 +992,7 @@ module Woods
       #   {#resolve_action_sources}; computed when nil
       # @return [Hash]
       def extract_metadata(controller, source = nil, inlined_concerns: nil, action_sources: nil,
-                           inherited_gem_actions: nil, filters: nil)
+                           inherited_gem_actions: nil, filter_analysis: nil)
         if action_sources.nil? && inherited_gem_actions.nil?
           action_sources, inherited_gem_actions = resolve_actions(controller)
         else
@@ -953,7 +1000,8 @@ module Woods
           inherited_gem_actions ||= resolve_inherited_gem_actions(controller)
         end
         actions = action_sources.keys
-        filters ||= extract_filter_chain(controller, actions: actions)
+        filter_analysis ||= analyze_filters(controller, actions)
+        filters = filter_analysis.filters
         permitted_params = extract_permitted_params(controller, source)
 
         {
@@ -962,10 +1010,8 @@ module Woods
           action_sources: action_sources,
 
           # What each action body and its applicable filters say (W-7)
-          action_facts: resolve_action_facts(controller, actions, view_prefix: controller_view_prefix(controller),
-                                                                  permitted: permitted_params.transform_values do |p|
-                                                                    p[:model]
-                                                                  end),
+          action_facts: resolve_controller_action_facts(controller, actions, filter_analysis.by_action,
+                                                        permitted_params.transform_values { |p| p[:model] }),
           inherited_gem_actions: inherited_gem_actions,
           routes: routes_map[controller.name] || {},
 
@@ -1210,6 +1256,17 @@ module Woods
         { type: :controller, target: Module.instance_method(:name).bind_call(parent), via: :inheritance }
       end
 
+      # Supply the controller's index to ActionFactResolution while it
+      # reads action bodies. Calls outside extraction use its normal lookup.
+      def resolve_controller_action_facts(controller, actions, filters_by_action, permitted)
+        prefix = controller_view_prefix(controller)
+        resolve_action_facts(controller, actions, view_prefix: prefix, permitted: permitted) do |action|
+          filters_by_action.fetch(action).filter_map do |_, name|
+            name.is_a?(String) ? name.dup : name&.to_s
+          end.uniq
+        end
+      end
+
       # ──────────────────────────────────────────────────────────────────────
       # Per-Action Chunking
       # ──────────────────────────────────────────────────────────────────────
@@ -1218,14 +1275,14 @@ module Woods
       # action (+metadata[:actions]+). Rails' +action_methods+ also lists
       # gem DSL methods, setters, unrouted mixin helpers and gem-inherited
       # actions, none of which is an indexed action.
-      def build_action_chunks(controller, unit)
+      def build_action_chunks(controller, unit, filters_by_action)
         Array(unit.metadata[:actions]).filter_map do |action|
           route_info = routes_map.dig(controller.name, action.to_s)
-          filters = applicable_filters(controller, action)
 
           action_source, declaration_line = chunk_source(controller, action)
           next unless action_source
 
+          filters = chunk_filters(filters_by_action.fetch(action.to_s))
           route_desc = if route_info&.any?
                          route_info.map { |r| "#{r[:verb]} #{r[:path]}" }.join(', ')
                        else
@@ -1289,44 +1346,12 @@ module Woods
         text[line - 1]&.strip.presence
       end
 
-      def applicable_filters(controller, action)
-        action_name = action.to_s
-
-        applicable = process_action_callbacks(controller).select do |cb|
-          callback_applies_to_action?(cb, action_name)
+      def chunk_filters(entries)
+        entries.map do |entry, _|
+          filter = entry.slice(:kind, :filter, :origin)
+          filter[:filter] = filter[:filter].dup if filter[:filter].is_a?(String)
+          filter
         end
-        applicable.map do |cb|
-          { kind: cb.kind, filter: callback_filter(cb), origin: callback_origin(controller, cb) }
-        end
-      end
-
-      # Determine if a callback applies to a given action name.
-      #
-      # Checks ActionFilter objects in @if (only) and @unless (except).
-      # Non-ActionFilter conditions (procs, symbols) are assumed true.
-      #
-      # @param callback [ActiveSupport::Callbacks::Callback]
-      # @param action_name [String]
-      # @return [Boolean]
-      def callback_applies_to_action?(callback, action_name)
-        if_conditions = callback.instance_variable_get(:@if) || []
-        unless_conditions = callback.instance_variable_get(:@unless) || []
-
-        # Check @if conditions — all must pass for the callback to apply
-        if_conditions.each do |cond|
-          actions = extract_action_filter_actions(cond)
-          next unless actions # skip non-ActionFilter conditions (assume true)
-          return false unless actions.include?(action_name)
-        end
-
-        # Check @unless conditions — if any match, callback doesn't apply
-        unless_conditions.each do |cond|
-          actions = extract_action_filter_actions(cond)
-          next unless actions
-          return false if actions.include?(action_name)
-        end
-
-        true
       end
     end
   end
