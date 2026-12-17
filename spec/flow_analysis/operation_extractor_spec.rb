@@ -587,7 +587,7 @@ RSpec.describe Woods::FlowAnalysis::OperationExtractor do
       it 'emits the predicate call of a conditional whose branches have no operations' do
         source = <<~RUBY
           def show
-            return unless Policy.allowed?(user)
+            @flag = true unless Policy.allowed?(user)
 
             @widget
           end
@@ -595,6 +595,42 @@ RSpec.describe Woods::FlowAnalysis::OperationExtractor do
 
         expect(extract_method_ops(source, 'show').map { |o| [o[:target], o[:method]] })
           .to eq([%w[Policy allowed?]])
+      end
+
+      it 'preserves an early return guard on a modifier if with a predicate call' do
+        source = <<~RUBY
+          def build
+            return true if @shipping.create_shipments
+
+            price_shipping_group
+          end
+        RUBY
+
+        ops = extract_method_ops(source, 'build')
+        expect(ops.map { |o| o[:type] }).to eq(%i[call conditional call])
+        expect(ops[0]).to include(type: :call, target: '@shipping', method: 'create_shipments')
+        expect(ops[1]).to include(type: :conditional, kind: 'if', condition: '@shipping.create_shipments')
+        expect(ops[1][:then_ops]).to eq([{ type: :return, value: 'true', line: 2 }])
+        expect(ops[1][:else_ops]).to eq([])
+      end
+
+      it 'preserves unless polarity and early return on a modifier unless guard' do
+        source = <<~RUBY
+          def build
+            return cart.shipments.destroy_all unless cart.using_shipping_methods?
+
+            price_shipping_group
+          end
+        RUBY
+
+        ops = extract_method_ops(source, 'build')
+        expect(ops.map { |o| o[:type] }).to eq(%i[call conditional call])
+        expect(ops[1]).to include(type: :conditional, kind: 'unless', condition: 'cart.using_shipping_methods?')
+        expect(ops[1][:then_ops]).to eq([])
+        expect(ops[1][:else_ops]).to eq([
+                                          { type: :call, target: 'cart.shipments', method: 'destroy_all', line: 2 },
+                                          { type: :return, value: 'cart.shipments.destroy_all', line: 2 }
+                                        ])
       end
 
       it 'emits the call a case statement switches on ahead of the conditional' do
@@ -618,8 +654,11 @@ RSpec.describe Woods::FlowAnalysis::OperationExtractor do
           end
         RUBY
 
-        expect(extract_method_ops(source, 'flush').map { |o| o[:method] })
+        ops = extract_method_ops(source, 'flush')
+        expect(ops.select { |o| o[:type] == :call }.map { |o| o[:method] })
           .to eq(%w[new_record? readonly? buffered_data_present?])
+        expect(ops.last).to include(type: :conditional, kind: 'if')
+        expect(ops.last[:then_ops]).to eq([{ type: :return, value: 'self', line: 2 }])
       end
 
       it 'keeps a call negated with not' do

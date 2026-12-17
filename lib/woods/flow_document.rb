@@ -155,8 +155,12 @@ module Woods
           lines << "| #{num} | #{kind} #{condition} | | #{line} |"
           then_ops = op[:then_ops] || []
           else_ops = op[:else_ops] || []
-          format_operations(then_ops, lines, file: file, prefix: "#{num}a.")
-          format_operations(else_ops, lines, file: file, prefix: "#{num}b.")
+          primary, secondary = kind == 'unless' ? [else_ops, then_ops] : [then_ops, else_ops]
+          format_operations(primary, lines, file: file, prefix: "#{num}a.")
+          format_operations(secondary, lines, file: file, prefix: "#{num}b.")
+        when 'return'
+          line = location(op, file)
+          lines << "| #{num} | return | #{format_return_value(op[:value])} | #{line} |"
         when 'response'
           status = op[:status_code]
           method = op[:render_method]
@@ -190,6 +194,15 @@ module Woods
           target_text = [target, method].compact.join('.')
           lines << "| #{num} | #{op_type_str} | #{target_text} | #{line} |"
         end
+      end
+    end
+
+    # Keep a display-only return value on one physical table row.
+    def format_return_value(value)
+      text = value.to_s.split(/\r\n|[\r\n]/).map(&:strip).reject(&:empty?).join(' ')
+      # Consume every backslash run even when it does not precede a pipe.
+      text.gsub(/\\+\|?|\|/) do |token|
+        token.end_with?('|') ? "#{token.delete_suffix('|') * 2}\\|" : token
       end
     end
 

@@ -6742,6 +6742,32 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       Woods.configuration.precompute_flows = false
     end
 
+    it 'preserves an unchanged controller guard and early return in precomputed flows' do
+      controller = write_file('app/controllers/return_guards_controller.rb', <<~RUBY)
+        class ReturnGuardsController < ApplicationController
+          def show
+            return head(:bad_request) unless params[:id]
+
+            head(:ok)
+          end
+        end
+      RUBY
+      load app_path(controller)
+      index = run_sequence([lambda {
+        write_file('app/services/unrelated_flow_guard_service.rb', <<~RUBY)
+          class UnrelatedFlowGuardService
+            def call = :ok
+          end
+        RUBY
+      }])
+      flows = flow_snapshot(index)
+      flow_file = File.basename(flows.fetch('flow_index.json').fetch('ReturnGuardsController#show'))
+      operations = flows.fetch(flow_file).fetch('steps').flat_map { |step| step.fetch('operations') }
+      guard = operations.find { |operation| operation['kind'] == 'unless' }
+      expect(guard).to include('then_ops' => [])
+      expect(guard.fetch('else_ops')).to include(hash_including('type' => 'return', 'value' => 'head(:bad_request)'))
+    end
+
     it 'keeps alternate-parser call trees equivalent as nested enqueues change' do
       allow_any_instance_of(Woods::Ast::Parser).to receive(:prism_available?).and_return(false)
       path = 'app/controllers/things_controller.rb'
