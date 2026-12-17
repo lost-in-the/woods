@@ -1006,6 +1006,36 @@ It does not evaluate expressions or parse arbitrary Ruby syntax such as percent 
 
 A ViewComponent's sidecar template (`metadata.sidecar_template`) is scanned with its Ruby source. Comments never produce a reference: ERB comment tags, HAML `-#` comments and Ruby comments are blanked first. A component's heredoc markup (`erb_template <<~ERB`) is still read. An anonymous scope (`x-data`, `x-data="true"`, Phlex `"x-data": true`, or any other JavaScript literal or keyword), an inline object (`x-data="{ open: false }"`), a `$store` reference, an interpolated value, and a routing `controller:` option outside a `data:` hash produce nothing. A name no module registers produces no edge and is listed in `metadata[:unresolved_frontend_references]` as `{ kind:, name: }`; `turbo-frame` and other framework elements land there unless the app defines them. The earlier dangling `:stimulus_controller` edges (`via: :html_attribute`) are gone: a Stimulus reference is now either a `js_module` edge or an unresolved entry.
 
+#### Stimulus action descriptors
+
+A template or component with literal [Stimulus actions](https://stimulus.hotwired.dev/reference/actions)
+can also carry `metadata.stimulus_actions`.
+For example, a button with `data-action="click->clipboard#copy"` can produce this entry.
+
+```json
+{
+  "descriptor": "click->clipboard#copy",
+  "controller": "clipboard",
+  "method": "copy",
+  "module": "app/javascript/controllers/clipboard_controller.ts"
+}
+```
+
+Woods scans quoted `data-action` values and literal Ruby equivalents such as
+`data: { action: "clipboard#copy" }` and `data_action: "clipboard#copy"`.
+Within a `data:` hash, only a direct `action:` key counts. An `action:` option inside
+a nested `url_for(...)` call and markup examples inside quoted tooltips are ignored.
+Woods skips tokens containing interpolation and sorts unique entries by descriptor.
+Shorthand actions retain their original text without an inferred event name.
+
+To investigate a click, find the template and follow the module path to inspect the named method.
+A null module means Woods could not resolve a unique registration.
+The descriptor records what the markup says.
+It cannot establish that the controller is in scope, that the method exists or that the event fired.
+A descriptor alone creates no dependency edge.
+The field is absent when no supported literal descriptor was found.
+Older indexes may also omit it.
+
 ---
 
 ### DecoratorExtractor
