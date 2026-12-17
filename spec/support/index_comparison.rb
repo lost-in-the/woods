@@ -96,6 +96,7 @@ module IndexComparison # rubocop:disable Metrics/ModuleLength
     dependency_graph: 'dependency_graph.json',
     manifest: 'manifest.json',
     skipped_files: 'skipped_files.json',
+    declarations: 'declarations.json',
     commit_table: 'git_commits.json',
     graph_analysis: 'graph_analysis.json',
     flow: 'flows/*.json',
@@ -285,6 +286,7 @@ module IndexComparison # rubocop:disable Metrics/ModuleLength
       graph_differences(incremental_dir, full_dir, active) +
       manifest_differences(incremental_dir, full_dir, active) +
       skipped_files_differences(incremental_dir, full_dir) +
+      declaration_table_differences(incremental_dir, full_dir) +
       source_reference_differences(incremental_dir, full_dir, active) +
       commit_table_differences(incremental_dir, full_dir, active) +
       source_input_differences(incremental_dir, full_dir, active, known) +
@@ -395,6 +397,14 @@ module IndexComparison # rubocop:disable Metrics/ModuleLength
     return [] if incremental == full
 
     ["skipped_files.json: #{brief(hash_delta(incremental, full))}"]
+  end
+
+  def declaration_table_differences(incremental_dir, full_dir)
+    incremental = read_json(incremental_dir, 'declarations.json')
+    full = read_json(full_dir, 'declarations.json')
+    return [] if incremental == full
+
+    ["declarations.json: #{brief(hash_delta(incremental, full))}"]
   end
 
   # The source-reference cache carries the per-file analysis an incremental
