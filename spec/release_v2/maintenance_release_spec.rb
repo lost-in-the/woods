@@ -74,7 +74,8 @@ RSpec.describe 'trusted maintenance release profile' do
       'RUBYGEMS_VERSIONS_JSON' => '[]'
     }
     cmd = [RbConfig.ruby]
-    if script == 'verify-release-tag'
+    stdlib_prism = Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.4')
+    if script == 'verify-release-tag' || (script == 'validate-release' && stdlib_prism)
       env.merge!(FakeGh::STDLIB_ENV)
       cmd << '--disable-gems'
     end

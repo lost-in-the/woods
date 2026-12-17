@@ -100,7 +100,8 @@ RSpec.describe ParallelRspec do
 
     def run_script(dir, *files, extra_env: {})
       env = { 'WOODS_PARALLEL_PROCESSES' => '2', 'WOODS_PARALLEL_REPORT_DIR' => File.join(dir, 'report'),
-              'COVERAGE' => nil, 'CI' => nil }.merge(extra_env)
+              'WOODS_PARALLEL_NODE_INDEX' => nil, 'WOODS_PARALLEL_NODE_TOTAL' => nil,
+              'WOODS_COVERAGE_SKIP_COLLATE' => nil, 'COVERAGE' => nil, 'CI' => nil }.merge(extra_env)
       Open3.capture2e(env, RbConfig.ruby, script, *files.map { |file| File.join(dir, file) })
     end
 
@@ -176,19 +177,31 @@ RSpec.describe 'script/parallel-rspec coverage collation' do
       File.write(File.join(dir, name), "require 'spec_helper'\nRSpec.describe('#{name}') { it('runs') {} }\n")
     end
     env = { 'WOODS_PARALLEL_PROCESSES' => '2', 'WOODS_PARALLEL_REPORT_DIR' => File.join(dir, 'report'),
+            'WOODS_PARALLEL_NODE_INDEX' => nil, 'WOODS_PARALLEL_NODE_TOTAL' => nil,
+            'WOODS_COVERAGE_SKIP_COLLATE' => nil,
             'WOODS_COVERAGE_DIR' => File.join(dir, 'coverage'), 'COVERAGE' => '1', 'CI' => ci_value }
     Open3.capture2e(env, RbConfig.ruby, script, File.join(dir, 'one_spec.rb'), File.join(dir, 'two_spec.rb'))
   end
 
-  it 'merges one resultset per process into a single report' do
+  it 'merges one resultset per process into a single report and clears only the coverage directory it was given' do
+    sentinel = File.join(File.expand_path('../..', __dir__), 'coverage', ".sentinel-#{Process.pid}")
+    FileUtils.mkdir_p(File.dirname(sentinel))
+    File.write(sentinel, '')
     Dir.mktmpdir do |dir|
+      stale = File.join(dir, 'coverage', 'stale.txt')
+      FileUtils.mkdir_p(File.dirname(stale))
+      File.write(stale, 'stale')
       output, status = run_covered(dir, ci_value: nil)
 
       expect(status).to be_success, output
       resultset = JSON.parse(File.read(File.join(dir, 'coverage', '.resultset.json')))
       expect(resultset.keys.join(' ')).to include('rspec-1').and include('rspec-2')
       expect(File).to exist(File.join(dir, 'coverage', 'index.html'))
+      expect(File).not_to exist(stale)
     end
+    expect(File).to exist(sentinel)
+  ensure
+    FileUtils.rm_f(sentinel)
   end
 
   it 'applies the coverage floor once, after merging, instead of once per process' do
@@ -208,6 +221,8 @@ RSpec.describe 'script/parallel-rspec coverage collation' do
       RUBY
       File.write(File.join(dir, 'two_spec.rb'), "require 'spec_helper'\nRSpec.describe('two') { it('runs') {} }\n")
       env = { 'WOODS_PARALLEL_PROCESSES' => '2', 'WOODS_PARALLEL_REPORT_DIR' => File.join(dir, 'report'),
+              'WOODS_PARALLEL_NODE_INDEX' => nil, 'WOODS_PARALLEL_NODE_TOTAL' => nil,
+              'WOODS_COVERAGE_SKIP_COLLATE' => nil,
               'WOODS_COVERAGE_DIR' => File.join(dir, 'coverage'), 'COVERAGE' => '1', 'CI' => nil }
 
       output, status = Open3.capture2e(env, RbConfig.ruby, script, File.join(dir, 'one_spec.rb'),
@@ -218,14 +233,58 @@ RSpec.describe 'script/parallel-rspec coverage collation' do
     end
   end
 
-  it 'clears only the coverage directory it was given' do
-    sentinel = File.join(File.expand_path('../..', __dir__), 'coverage', ".sentinel-#{Process.pid}")
-    FileUtils.mkdir_p(File.dirname(sentinel))
-    File.write(sentinel, '')
-    Dir.mktmpdir { |dir| run_covered(dir, ci_value: nil) }
+  it 'partitions specs across distributed nodes, isolates child env, and collates visible shard artifacts' do
+    Dir.mktmpdir do |dir|
+      specs = %w[a_spec.rb b_spec.rb c_spec.rb d_spec.rb].map do |name|
+        path = File.join(dir, name)
+        File.write(path, <<~RUBY)
+          require 'spec_helper'
+          RSpec.describe('#{name}') do
+            it('clears outer sharding vars') do
+              expect(ENV.values_at('WOODS_PARALLEL_NODE_INDEX', 'WOODS_PARALLEL_NODE_TOTAL',
+                                   'WOODS_COVERAGE_SKIP_COLLATE')).to eq([nil, nil, nil])
+            end
+          end
+        RUBY
+        path
+      end
 
-    expect(File).to exist(sentinel)
-  ensure
-    FileUtils.rm_f(sentinel)
+      shard_dirs = [1, 2].map do |node|
+        cov_dir = File.join(dir, "cov-#{node}")
+        env = {
+          'WOODS_PARALLEL_PROCESSES' => '2',
+          'WOODS_PARALLEL_NODE_INDEX' => node.to_s,
+          'WOODS_PARALLEL_NODE_TOTAL' => '2',
+          'WOODS_COVERAGE_SKIP_COLLATE' => '1',
+          'WOODS_PARALLEL_REPORT_DIR' => File.join(dir, "report-#{node}"),
+          'WOODS_COVERAGE_DIR' => cov_dir,
+          'COVERAGE' => '1',
+          'CI' => nil
+        }
+        output, status = Open3.capture2e(env, RbConfig.ruby, script, *specs)
+        expect(status).to be_success, output
+        expect(File).to exist(File.join(cov_dir, 'resultset.json'))
+        expect(File).to exist(File.join(cov_dir, 'coverage_shard_manifest.json'))
+        expect(File).not_to exist(File.join(cov_dir, 'index.html'))
+        cov_dir
+      end
+
+      merged_dir = File.join(dir, 'merged')
+      collate_env = { 'WOODS_COVERAGE_DIR' => merged_dir, 'CI' => nil,
+                      'WOODS_PARALLEL_NODE_INDEX' => nil, 'WOODS_PARALLEL_NODE_TOTAL' => nil,
+                      'WOODS_COVERAGE_SKIP_COLLATE' => nil }
+      output, status = Open3.capture2e(collate_env, RbConfig.ruby, script, '--collate-coverage',
+                                       '--expected-shards', '4', *shard_dirs)
+      expect(status).to be_success, output
+      resultset = JSON.parse(File.read(File.join(merged_dir, '.resultset.json')))
+      expect(resultset.keys.join(' ')).to include('rspec-1', 'rspec-2', 'rspec-3', 'rspec-4')
+      expect(File).to exist(File.join(merged_dir, 'index.html'))
+
+      # Refuse a partial merge missing node 2.
+      partial_out, partial_status = Open3.capture2e(collate_env, RbConfig.ruby, script, '--collate-coverage',
+                                                    '--expected-shards', '4', shard_dirs.first)
+      expect(partial_status).not_to be_success
+      expect(partial_out).to include('missing coverage shard nodes: 2')
+    end
   end
 end

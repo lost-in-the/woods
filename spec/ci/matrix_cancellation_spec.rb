@@ -15,19 +15,44 @@ RSpec.describe 'CI matrix cancellation' do
     end
   end
 
-  { 'test-required' => ['ruby-version', '3.3'], 'rails-required' => ['rails', '7.2'] }.each do |id, (axis, value)|
-    it "protects #{id} from failures in the other matrix rows" do
-      job = jobs.fetch(id)
-      matrix_id = id == 'test-required' ? 'test' : 'rails-matrix'
-      expect(job).not_to have_key('needs')
-      expect(job.dig('strategy', 'fail-fast')).to be(false)
-      expect(job.dig('strategy', 'matrix', 'include')).to contain_exactly(a_hash_including(axis => value))
-      expect(jobs.fetch(matrix_id).dig('strategy', 'matrix', 'include')).not_to include(a_hash_including(axis => value))
-      expect(job.fetch('steps')).to eq(jobs.fetch(matrix_id).fetch('steps'))
-      expect(job.fetch('name')).to eq(jobs.fetch(matrix_id).fetch('name'))
-      expect(job.fetch('env')).to eq(jobs.fetch(matrix_id).fetch('env'))
-      expect(job.fetch('runs-on')).to eq(jobs.fetch(matrix_id).fetch('runs-on'))
+  it 'protects rails-required from failures in the other Rails matrix rows' do
+    job = jobs.fetch('rails-required')
+    expect(job).not_to have_key('needs')
+    expect(job.dig('strategy', 'fail-fast')).to be(false)
+    expect(job.dig('strategy', 'matrix', 'include')).to contain_exactly(a_hash_including('rails' => '7.2'))
+    expect(jobs.fetch('rails-matrix').dig('strategy', 'matrix', 'include')).not_to include(
+      a_hash_including('rails' => '7.2')
+    )
+    expect(job.fetch('steps')).to eq(jobs.fetch('rails-matrix').fetch('steps'))
+    expect(job.fetch('name')).to eq(jobs.fetch('rails-matrix').fetch('name'))
+    expect(job.fetch('env')).to eq(jobs.fetch('rails-matrix').fetch('env'))
+    expect(job.fetch('runs-on')).to eq(jobs.fetch('rails-matrix').fetch('runs-on'))
+  end
+
+  it 'protects Ruby 3.3 coverage shards and test-required from failures in other Ruby rows' do
+    shard_ids = %w[test-required-shard-1 test-required-shard-2]
+    shard_ids.each_with_index do |id, idx|
+      shard = jobs.fetch(id)
+      expect(shard).not_to have_key('needs')
+      expect(shard.fetch('name')).to eq("Unit specs (Ruby 3.3, shard #{idx + 1}/2)")
+      expect(shard.fetch('runs-on')).to eq(jobs.fetch('test').fetch('runs-on'))
+      expect(shard.fetch('env')).to include('WOODS_PUMA_REQ' => '~> 8.0, != 8.1.0',
+                                            'WOODS_PARALLEL_NODE_INDEX' => (idx + 1).to_s,
+                                            'WOODS_PARALLEL_NODE_TOTAL' => '2')
+      expect(shard.fetch('outputs')).to have_key('artifact-name')
     end
+
+    required = jobs.fetch('test-required')
+    expect(required.fetch('needs')).to contain_exactly(*shard_ids)
+    expect(required.fetch('if')).to eq('${{ !cancelled() }}')
+    expect(required.dig('strategy', 'fail-fast')).to be(false)
+    expect(required.dig('strategy', 'matrix', 'include')).to contain_exactly(a_hash_including('ruby-version' => '3.3'))
+    expect(jobs.fetch('test').dig('strategy', 'matrix', 'include')).not_to include(
+      a_hash_including('ruby-version' => '3.3')
+    )
+    expect(required.fetch('name')).to eq(jobs.fetch('test').fetch('name'))
+    expect(required.fetch('env')).to eq(jobs.fetch('test').fetch('env'))
+    expect(required.fetch('runs-on')).to eq(jobs.fetch('test').fetch('runs-on'))
   end
 
   it 'schedules each supported unit row exactly once' do
@@ -40,8 +65,15 @@ RSpec.describe 'CI matrix cancellation' do
     expect(unit_steps).to include(a_hash_including('name' => 'Gate captured real-model retrieval quality'))
     expect(unit_steps).to include(a_hash_including('name' => 'Run tests with coverage'))
     expect(unit_steps).to include(a_hash_including('name' => 'Publish SimpleCov report',
-                                                   'if' => "${{ env.WOODS_CI_ROW_ACTIVE == 'true' && " \
-                                                           "(!cancelled() && matrix.ruby-version == '3.3') }}"))
+                                                   'if' => "${{ env.WOODS_CI_ROW_ACTIVE == 'true' && !cancelled() && " \
+                                                           "steps.collate.outcome != 'skipped' }}"))
+    verify_step = unit_steps.find { |step| step['name'] == 'Require coverage shards to succeed' }
+    expect(verify_step).not_to be_nil
+    %w[success failure cancelled skipped].repeated_permutation(2) do |s1, s2|
+      _, status = Open3.capture2e({ 'SHARD_1_RESULT' => s1, 'SHARD_2_RESULT' => s2 },
+                                  'bash', '-c', verify_step.fetch('run'))
+      expect(status.success?).to eq(s1 == 'success' && s2 == 'success')
+    end
     rails_required_commands = jobs.fetch('rails-required').fetch('steps').filter_map { |step| step['run'] }.join("\n")
     expect(rails_required_commands).to include('spec/integration/library_contributors_spec.rb')
 

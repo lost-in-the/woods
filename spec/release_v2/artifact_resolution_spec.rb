@@ -36,6 +36,9 @@ RSpec.describe 'release artifact identity resolution' do
   def default_jobs_json
     JSON.generate(
       'jobs' => [
+        { 'name' => 'Unit specs (Ruby 3.3)', 'conclusion' => 'success' },
+        { 'name' => 'Unit specs (Ruby 3.3, shard 1/2)', 'conclusion' => 'success' },
+        { 'name' => 'Unit specs (Ruby 3.3, shard 2/2)', 'conclusion' => 'success' },
         { 'name' => 'Unit specs (Ruby 4.0)', 'conclusion' => 'success' },
         { 'name' => 'Booted extraction (Ruby 4.0 / Rails 8.1)', 'conclusion' => 'success' },
         { 'name' => 'Rails optional fixtures', 'conclusion' => 'success' },

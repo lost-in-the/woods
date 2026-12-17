@@ -33,6 +33,8 @@ module Woods
         require 'woods/extractor' unless defined?(Woods::Extractor::EXTRACTORS)
         @extra_roots = Array(extra_roots).map { |path| validate_root(path) }.uniq.sort
         @file_rules = PathDispatcher.file_rules
+        @poro_rules, @other_file_rules = @file_rules.partition { |rule| rule.matcher == :poro_path? }
+        @claiming_flags = @other_file_rules.map { |rule| PathDispatcher.claiming_rule?(rule) }.freeze
         @whole_rules = PathDispatcher.whole_app_rules
         @policy = ReloadPolicy.new
         @rule_scopes = self.class.shared_rule_scopes(matching_key)
@@ -89,10 +91,25 @@ module Woods
       # @return [Array<String>] frozen
       def rule_scopes(path)
         @rule_scopes[path] ||= begin
-          scopes = @file_rules.filter_map { |rule| "file:#{rule.extractor_key}" if rule.matches?(path) }
+          scopes, claimed = match_other_file_rules(path)
+          @poro_rules.each do |rule|
+            scopes << "file:#{rule.extractor_key}" if PathDispatcher.poro_path?(path, claimed: claimed)
+          end
           @whole_rules.each { |rule| scopes << "whole:#{rule.extractor_key}" if rule.matches?(path) }
           scopes.freeze
         end
+      end
+
+      def match_other_file_rules(path)
+        scopes = []
+        claimed = false
+        @other_file_rules.each_with_index do |rule, index|
+          next unless rule.matches?(path)
+
+          claimed = true if @claiming_flags[index]
+          scopes << "file:#{rule.extractor_key}"
+        end
+        [scopes, claimed]
       end
 
       def boot_path?(path, action)

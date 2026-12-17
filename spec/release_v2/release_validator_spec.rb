@@ -66,8 +66,16 @@ RSpec.describe 'release validation' do
     env['GITHUB_OUTPUT'] = output_path if output_path
     env['RELEASE_TRUSTED_SHA'] = trusted_sha || git('rev-parse', 'HEAD', chdir: repository) if trusted_checkout
     arguments = trusted_checkout ? ['--trusted-checkout'] : []
+    run_validator_script(env, arguments, chdir: repository)
+  end
 
-    Open3.capture3(env, validator, *arguments, chdir: repository)
+  def run_validator_script(env, arguments, chdir:)
+    if Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.4')
+      return Open3.capture3(FakeGh::STDLIB_ENV.merge(env), RbConfig.ruby, '--disable-gems', validator, *arguments,
+                            chdir: chdir)
+    end
+
+    Open3.capture3(env, validator, *arguments, chdir: chdir)
   end
 
   def verify_remote_tag(repository, sha:, trusted_checkout: false, trusted_sha: nil)
@@ -104,6 +112,9 @@ RSpec.describe 'release validation' do
   def contract_job_names
     {
       'test' => 'Unit specs (Ruby 4.0)',
+      'test-required' => 'Unit specs (Ruby 3.3)',
+      'test-required-shard-1' => 'Unit specs (Ruby 3.3, shard 1/2)',
+      'test-required-shard-2' => 'Unit specs (Ruby 3.3, shard 2/2)',
       'rails-matrix' => 'Booted extraction (Ruby 4.0 / Rails 8.1)',
       'rails-fixtures' => 'Rails optional fixtures',
       'live-backends' => 'Live backends (pgvector + Qdrant + Solid Cache + Redis)',

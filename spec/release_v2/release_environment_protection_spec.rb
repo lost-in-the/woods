@@ -34,6 +34,9 @@ RSpec.describe 'release environment protection' do
   def matrixed_job_names
     {
       'test' => 'Unit specs (Ruby 4.0)',
+      'test-required' => 'Unit specs (Ruby 3.3)',
+      'test-required-shard-1' => 'Unit specs (Ruby 3.3, shard 1/2)',
+      'test-required-shard-2' => 'Unit specs (Ruby 3.3, shard 2/2)',
       'rails-matrix' => 'Booted extraction (Ruby 4.0 / Rails 8.1)',
       'rails-fixtures' => 'Rails optional fixtures',
       'live-backends' => 'Live backends (pgvector + Qdrant + Solid Cache + Redis)',
@@ -46,7 +49,8 @@ RSpec.describe 'release environment protection' do
   end
 
   def full_job_set
-    %w[test rails-matrix rails-fixtures live-backends http-transport minimum-dependencies c-locale package-smoke
+    %w[test test-required test-required-shard-1 test-required-shard-2 rails-matrix rails-fixtures
+       live-backends http-transport minimum-dependencies c-locale package-smoke
        ci-gate coverage security lint build].map do |id|
       { 'name' => matrixed_job_names.fetch(id, id), 'conclusion' => 'success' }
     end

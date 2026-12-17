@@ -23,6 +23,7 @@ module ParallelBooted # rubocop:disable Metrics/ModuleLength -- co-locates per-f
   ROOT = File.expand_path('..', __dir__)
   HARNESS = 'spec/integration/incremental_equivalence_spec.rb'
   BOOTED_EXTRACTION = 'spec/integration/booted_extraction_spec.rb'
+  SOURCE_INPUT_DRIFT = 'spec/integration/source_input_drift_spec.rb'
   # Compatible pairs that share one rspec process. Keeping Linux-only
   # `writer_fencing_booted_spec.rb` paired with unconditional
   # `concurrent_extraction_pool_spec.rb` avoids `fail_if_no_examples` on macOS.
@@ -30,26 +31,27 @@ module ParallelBooted # rubocop:disable Metrics/ModuleLength -- co-locates per-f
     %w[spec/integration/concurrent_extraction_pool_spec.rb spec/integration/writer_fencing_booted_spec.rb],
     %w[spec/integration/watch_startup_spec.rb spec/integration/managed_watch_spec.rb]
   ].freeze
-  # Observed elapsed-second weights (Ruby 3.3 / Rails 7.2 baseline) for
-  # scheduling heaviest jobs first across separate and unified booted runs.
+  # Observed elapsed-second weights (Ruby 3.3 / Rails 7.2 hosted CI baseline)
+  # for scheduling heaviest jobs first across separate and unified booted runs.
   FILE_WEIGHTS = {
-    'spec/integration/source_input_drift_spec.rb' => 95.0,
-    'spec/integration/watch_daemon_spec.rb' => 50.0,
-    'spec/integration/library_contributors_spec.rb' => 34.0,
-    'spec/extractors/flow_incremental_spec.rb' => 33.0,
-    'spec/integration/hook_refresh_spec.rb' => 30.0,
-    'spec/integration/source_output_spec.rb' => 26.0,
-    'spec/integration/watch_startup_spec.rb' => 22.0,
-    'spec/generators/install_generator_spec.rb' => 22.0,
-    'spec/integration/multi_database_concurrent_extraction_spec.rb' => 22.0,
-    'spec/integration/job_queue_determinism_spec.rb' => 19.0,
+    'spec/integration/source_input_drift_spec.rb' => 59.0,
+    'spec/integration/library_contributors_spec.rb' => 40.0,
+    'spec/integration/watch_daemon_spec.rb' => 34.0,
+    'spec/extractors/flow_incremental_spec.rb' => 28.0,
+    'spec/integration/hook_refresh_spec.rb' => 26.0,
+    'spec/integration/concurrent_extraction_pool_spec.rb' => 25.0,
+    'spec/integration/source_output_spec.rb' => 24.0,
+    'spec/integration/watch_startup_spec.rb' => 20.0,
+    'spec/generators/install_generator_spec.rb' => 20.0,
+    'spec/integration/multi_database_concurrent_extraction_spec.rb' => 20.0,
+    'spec/integration/job_queue_determinism_spec.rb' => 18.0,
+    'spec/integration/writer_fencing_booted_spec.rb' => 18.0,
     'spec/integration/managed_watch_spec.rb' => 16.0,
     'spec/integration/managed_watch_boot_inputs_spec.rb' => 16.0,
     'spec/integration/source_manifest_capacity_spec.rb' => 15.0,
     'spec/integration/schema_readability_spec.rb' => 15.0,
     'spec/integration/worktree_seed_task_spec.rb' => 15.0,
     'spec/integration/multi_worktree_spec.rb' => 14.0,
-    'spec/integration/writer_fencing_booted_spec.rb' => 14.0,
     'spec/integration/assigned_value_classes_spec.rb' => 13.0,
     'spec/integration/autoload_concern_reload_spec.rb' => 11.0,
     'spec/integration/mailer_determinism_spec.rb' => 10.0,
@@ -57,7 +59,6 @@ module ParallelBooted # rubocop:disable Metrics/ModuleLength -- co-locates per-f
     'spec/integration/multi_database_extraction_spec.rb' => 8.0,
     'spec/integration/partial_run_source_scopes_spec.rb' => 7.0,
     'spec/integration/lazy_routes_equivalence_spec.rb' => 6.0,
-    'spec/integration/concurrent_extraction_pool_spec.rb' => 5.0,
     'spec/integration/flow_action_owner_spec.rb' => 4.0,
     'spec/integration/git_version_notice_spec.rb' => 4.0,
     'spec/integration/validation_options_spec.rb' => 4.0,
@@ -73,11 +74,39 @@ module ParallelBooted # rubocop:disable Metrics/ModuleLength -- co-locates per-f
   }.freeze
   DEFAULT_FILE_WEIGHT = 10.0
   BOOTED_SUBPROCESS_BUCKETS = 2
-  BOOTED_IN_PROCESS_WEIGHT = 45.0
-  BOOTED_SUBPROCESS_GROUP_WEIGHT = 8.0
-  # Seconds per source line proxy for harness declarations without a measured
-  # weight, keeping harness buckets on the same elapsed-second scale as files.
-  HARNESS_SECONDS_PER_LINE = 0.08
+  BOOTED_IN_PROCESS_WEIGHT = 30.0
+  BOOTED_SUBPROCESS_GROUP_WEIGHT = 6.0
+  SOURCE_INPUT_DRIFT_BUCKETS = 2
+  SOURCE_INPUT_DRIFT_SECONDS_PER_LAUNCH = 3.0
+  # Measured elapsed seconds (scaled to Rails 7.2 tmpfs baseline) for heavy
+  # harness top-level declarations whose runtime density diverges sharply from
+  # raw source line count (0.026s/line to 0.197s/line). Unlisted declarations
+  # fall back to `lines * HARNESS_SECONDS_PER_LINE`.
+  HARNESS_DECLARATION_WEIGHTS = {
+    "describe 'configuration sources (#678)' do" => 19.3,
+    "describe 'documentation units' do" => 18.1,
+    "describe 'component render targets' do" => 17.2,
+    "describe 'seeding a worktree index (#854)' do" => 15.2,
+    "describe 'unclaimed Ruby under app/ (#672, #673)' do" => 14.8,
+    "describe 'test support, route coverage and factory classes' do" => 14.5,
+    "describe 'JavaScript modules and the names templates reference them by (#679)' do" => 14.3,
+    "describe 'database tables and external consumers (#669, #681)' do" => 13.6,
+    "describe 'a constant added or removed under the scope of an untouched reference' do" => 11.5,
+    "describe 'rake roots outside lib/tasks' do" => 10.1,
+    "describe 'flow artifacts' do" => 9.5,
+    "describe 'git enrichment summary' do" => 9.0,
+    "describe 'helper call edges' do" => 8.0,
+    "describe 'published source references (#475)' do" => 5.8,
+    "describe 'standalone application modules (#552)' do" => 5.6,
+    "describe 'one unit per class' do" => 4.6,
+    "describe 'gap 4 — whole-app unit types' do" => 4.6,
+    "describe 'a structural blast radius' do" => 4.3,
+    "describe 'caller-dependent partials' do" => 4.2,
+    "describe 'method effects (#680)' do" => 4.2
+  }.freeze
+  # Seconds per source line fallback for harness declarations without a
+  # measured weight, keeping harness buckets on the same elapsed-second scale.
+  HARNESS_SECONDS_PER_LINE = 0.045
   DEFAULT_BUCKETS = 4
   DEFAULT_DIFF_OPS = 60
   YJIT_MIN_SEED_OPS = 30
@@ -93,6 +122,9 @@ module ParallelBooted # rubocop:disable Metrics/ModuleLength -- co-locates per-f
   # A top-level `RSpec.describe` block at column 0 (used to split
   # `booted_extraction_spec.rb` without mixing parsers with `HARNESS`).
   TOP_LEVEL_DESCRIBE = /\ARSpec\.describe\b/
+  # A two-space top-level `it` example inside `source_input_drift_spec.rb`.
+  TOP_LEVEL_EXAMPLE = /\A {2}it\b/
+  SOURCE_DRIFT_LAUNCH = /\b(?:launch|command)\(/
   DEFAULT_SEEDS = '1,2,3'
   # Fewer, larger GC cycles for an extraction-heavy process: the booted
   # harness spent a quarter of its wall time marking a large live heap at the
@@ -163,6 +195,10 @@ module ParallelBooted # rubocop:disable Metrics/ModuleLength -- co-locates per-f
       source = booted_extraction_source || File.read(File.join(ROOT, BOOTED_EXTRACTION), encoding: 'UTF-8')
       jobs.concat(booted_extraction_jobs(source))
     end
+    if remaining.delete(SOURCE_INPUT_DRIFT)
+      source = File.read(File.join(ROOT, SOURCE_INPUT_DRIFT), encoding: 'UTF-8')
+      jobs.concat(source_input_drift_jobs(source))
+    end
     jobs
   end
 
@@ -216,6 +252,37 @@ module ParallelBooted # rubocop:disable Metrics/ModuleLength -- co-locates per-f
     jobs
   end
 
+  # Split `source_input_drift_spec.rb` into balanced line-filtered jobs weighted
+  # by extraction launch count so its 20 fresh-process Rails boots run across
+  # two workers instead of one ~60s monolith.
+  #
+  # @param source [String]
+  # @param buckets [Integer]
+  # @return [Array<Job>]
+  def self.source_input_drift_jobs(source, buckets: SOURCE_INPUT_DRIFT_BUCKETS)
+    examples = source_input_drift_examples(source)
+    split(examples, [buckets, examples.size].min).each_with_index.map do |bucket, index|
+      selected = bucket.map(&:line).sort
+      Job.new(label: "source_input_drift-#{index + 1}",
+              arguments: ["#{SOURCE_INPUT_DRIFT}:#{selected.join(':')}"],
+              env: {}, weight: bucket.sum(&:weight).round(1), yjit: false)
+    end
+  end
+
+  def self.source_input_drift_examples(source)
+    lines = source.lines
+    starts = lines.each_index.select { |index| lines[index].match?(TOP_LEVEL_EXAMPLE) }
+    raise ArgumentError, "#{SOURCE_INPUT_DRIFT} declares no top-level examples" if starts.empty?
+
+    starts.each_with_index.map do |start, position|
+      stop = starts[position + 1] || lines.size
+      launches = [lines[start...stop].join.scan(SOURCE_DRIFT_LAUNCH).size, 1].max
+      Declaration.new(line: start + 1, weight: (launches * SOURCE_INPUT_DRIFT_SECONDS_PER_LAUNCH).round(1),
+                      randomized: false)
+    end
+  end
+  private_class_method :source_input_drift_examples
+
   # Top-level `RSpec.describe` declarations in +source+ with their line spans.
   #
   # @param source [String]
@@ -254,17 +321,18 @@ module ParallelBooted # rubocop:disable Metrics/ModuleLength -- co-locates per-f
   def self.ordinary_harness_jobs(ordinary, buckets:)
     split(ordinary, [buckets, ordinary.size].min).each_with_index.map do |bucket, index|
       lines = bucket.map(&:line).sort
-      weight = (bucket.sum(&:weight) * HARNESS_SECONDS_PER_LINE).round(1)
+      weight = bucket.sum(&:weight).round(1)
       Job.new(label: "harness-#{index + 1}", arguments: ["#{HARNESS}:#{lines.join(':')}"], env: {},
               weight: weight, yjit: true)
     end
   end
 
-  # The harness file's top-level declarations with the lines each spans, the
-  # weight that balances the buckets. A top-level loop is selected by the
-  # first group or example declared inside it, which every iteration shares.
-  # The declaration holding the randomized example is selected by that
-  # example's own line, so a seed process runs it and nothing else.
+  # The harness file's top-level declarations with elapsed-second weights that
+  # balance the buckets (measured for heavy groups, line-span fallback otherwise).
+  # A top-level loop is selected by the first group or example declared inside
+  # it, which every iteration shares. The declaration holding the randomized
+  # example is selected by that example's own line, so a seed process runs it
+  # and nothing else.
   #
   # @param source [String]
   # @return [Array<Declaration>]
@@ -278,12 +346,16 @@ module ParallelBooted # rubocop:disable Metrics/ModuleLength -- co-locates per-f
   # The declaration for the top-level span +start...stop+ (0-based indexes).
   def self.declaration(lines, start, stop)
     randomized = (start...stop).find { |index| lines[index].match?(RANDOMIZED_EXAMPLE) }
-    return Declaration.new(line: randomized + 1, weight: stop - start, randomized: true) if randomized
+    if randomized
+      return Declaration.new(line: randomized + 1, weight: (stop - start) * HARNESS_SECONDS_PER_LINE, randomized: true)
+    end
 
     selector = (start...stop).find { |index| lines[index].match?(DECLARATION) }
     raise ArgumentError, "no declaration inside the loop at #{HARNESS}:#{start + 1}" unless selector
 
-    Declaration.new(line: selector + 1, weight: stop - start, randomized: false)
+    header = lines[start].strip
+    weight = HARNESS_DECLARATION_WEIGHTS.fetch(header) { ((stop - start) * HARNESS_SECONDS_PER_LINE).round(2) }
+    Declaration.new(line: selector + 1, weight: weight, randomized: false)
   end
   private_class_method :declaration
 

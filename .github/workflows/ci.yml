@@ -61,7 +61,97 @@ jobs:
       WOODS_CI_ROW_ACTIVE: >-
         ${{ github.event_name != 'pull_request' || matrix.pr ||
         contains(github.event.pull_request.labels.*.name, 'full-matrix') }}
-    steps: &unit-steps
+    steps:
+      - name: Skipped on pull requests (a line without security support; label full-matrix to run it)
+        if: env.WOODS_CI_ROW_ACTIVE != 'true'
+        run: >-
+          echo 'This row tests a Ruby or Rails line without security support.
+          It runs on main, version tags, manual dispatches and pull requests labeled full-matrix.'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' }}
+      - name: Set up Ruby ${{ matrix.ruby-version }}
+        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' }}
+        uses: ruby/setup-ruby@de492cf36cbab201753d720ce4f4e336cd688c94 # v1
+        with:
+          ruby-version: ${{ matrix.ruby-version }}
+          bundler-cache: true
+      - name: Run tests
+        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' }}
+        run: bundle exec ruby script/parallel-rspec
+
+  # Ruby 3.3 owns SimpleCov branch coverage (~2x single-runner CPU cost). Two
+  # independent shard workers split the deterministic 8-shard partition across
+  # two runners so `test-required` collates once under its required check name,
+  # while staying isolated from failures in other Ruby rows.
+  test-required-shard-1:
+    name: Unit specs (Ruby 3.3, shard 1/2)
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-name: ${{ steps.run-shard.outputs.artifact-name }}
+    env:
+      WOODS_PUMA_REQ: '~> 8.0, != 8.1.0'
+      WOODS_PARALLEL_NODE_INDEX: '1'
+      WOODS_PARALLEL_NODE_TOTAL: '2'
+    steps: &coverage-shard-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Ruby 3.3
+        uses: ruby/setup-ruby@de492cf36cbab201753d720ce4f4e336cd688c94 # v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+      - name: Run unit coverage shard
+        id: run-shard
+        env:
+          COVERAGE: 'true'
+          WOODS_COVERAGE_SKIP_COLLATE: '1'
+          WOODS_COVERAGE_DIR: tmp/coverage-shard-${{ env.WOODS_PARALLEL_NODE_INDEX }}
+        run: |
+          set +e
+          bundle exec ruby script/parallel-rspec
+          status=$?
+          if [ -f "${WOODS_COVERAGE_DIR}/resultset.json" ] && [ -f "${WOODS_COVERAGE_DIR}/coverage_shard_manifest.json" ]; then
+            echo "artifact-name=simplecov-shard-${WOODS_PARALLEL_NODE_INDEX}-attempt-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
+      - name: Publish coverage shard
+        if: ${{ !cancelled() && steps.run-shard.outputs.artifact-name != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.run-shard.outputs.artifact-name }}
+          path: |
+            tmp/coverage-shard-${{ env.WOODS_PARALLEL_NODE_INDEX }}/resultset.json
+            tmp/coverage-shard-${{ env.WOODS_PARALLEL_NODE_INDEX }}/coverage_shard_manifest.json
+          if-no-files-found: error
+          retention-days: 7
+
+  test-required-shard-2:
+    name: Unit specs (Ruby 3.3, shard 2/2)
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-name: ${{ steps.run-shard.outputs.artifact-name }}
+    env:
+      WOODS_PUMA_REQ: '~> 8.0, != 8.1.0'
+      WOODS_PARALLEL_NODE_INDEX: '2'
+      WOODS_PARALLEL_NODE_TOTAL: '2'
+    steps: *coverage-shard-steps
+
+  # Coverage and retrieval quality must finish even if another Ruby row fails.
+  test-required:
+    name: Unit specs (Ruby ${{ matrix.ruby-version }})
+    needs: [test-required-shard-1, test-required-shard-2]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ruby-version: '3.3', puma: '~> 8.0, != 8.1.0', pr: true }
+    env:
+      WOODS_PUMA_REQ: ${{ matrix.puma }}
+      WOODS_CI_ROW_ACTIVE: >-
+        ${{ github.event_name != 'pull_request' || matrix.pr ||
+        contains(github.event.pull_request.labels.*.name, 'full-matrix') }}
+    steps:
       - name: Skipped on pull requests (a line without security support; label full-matrix to run it)
         if: env.WOODS_CI_ROW_ACTIVE != 'true'
         run: >-
@@ -76,64 +166,66 @@ jobs:
           ruby-version: ${{ matrix.ruby-version }}
           bundler-cache: true
       - name: Capture local-CI unit reference
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && matrix.ruby-version == '3.3' }}
+        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' }}
         run: bundle exec ruby script/ci_local_environment.rb capture unit tmp/ci-local-reference/unit
       - name: Publish local-CI unit reference
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && matrix.ruby-version == '3.3' }}
+        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-local-unit-attempt-${{ github.run_attempt }}
           path: tmp/ci-local-reference/
           if-no-files-found: error
           retention-days: 7
-      # Ruby 3.3 owns coverage and the retrieval-quality gate. Its independent
-      # job keeps these gates running when another Ruby row fails.
       - name: Gate captured real-model retrieval quality
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && (matrix.ruby-version == '3.3') }}
+        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' }}
         run: bundle exec ruby -Ilib bench/evaluation/runner.rb
-      - name: Run tests
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && (matrix.ruby-version != '3.3') }}
-        run: bundle exec ruby script/parallel-rspec
-      - name: Run tests with coverage
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && (matrix.ruby-version == '3.3') }}
-        env:
-          COVERAGE: 'true'
-        run: bundle exec ruby script/parallel-rspec
-      # Uploaded even when the coverage step above fails its minimum_coverage
-      # gate (spec/simplecov_profile.rb), so the HTML report is available to
-      # inspect which files/groups dropped, not just the pass/fail number.
-      - name: Publish SimpleCov report
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && (!cancelled() && matrix.ruby-version == '3.3') }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: simplecov-report
-          path: coverage/
-          if-no-files-found: error
-          retention-days: 7
       - name: Publish retrieval evaluation report
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && (!cancelled() && matrix.ruby-version == '3.3') }}
+        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: retrieval-evaluation
           path: tmp/retrieval-evaluation.json
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
-
-  # Coverage and retrieval quality must finish even if another Ruby row fails.
-  test-required:
-    name: Unit specs (Ruby ${{ matrix.ruby-version }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { ruby-version: '3.3', puma: '~> 8.0, != 8.1.0', pr: true }
-    env:
-      WOODS_PUMA_REQ: ${{ matrix.puma }}
-      WOODS_CI_ROW_ACTIVE: >-
-        ${{ github.event_name != 'pull_request' || matrix.pr ||
-        contains(github.event.pull_request.labels.*.name, 'full-matrix') }}
-    steps: *unit-steps
+      - name: Download coverage shard 1
+        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && !cancelled() && needs.test-required-shard-1.outputs.artifact-name != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.test-required-shard-1.outputs.artifact-name }}
+          path: tmp/coverage-shards/1
+      - name: Download coverage shard 2
+        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && !cancelled() && needs.test-required-shard-2.outputs.artifact-name != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.test-required-shard-2.outputs.artifact-name }}
+          path: tmp/coverage-shards/2
+      - name: Run tests with coverage
+        id: collate
+        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && !cancelled() && needs.test-required-shard-1.outputs.artifact-name != '' && needs.test-required-shard-2.outputs.artifact-name != '' }}
+        run: >-
+          bundle exec ruby script/parallel-rspec --collate-coverage --expected-shards 8
+          tmp/coverage-shards/1 tmp/coverage-shards/2
+      # Uploaded even when the coverage step above fails its minimum_coverage
+      # gate (spec/simplecov_profile.rb), so the HTML report is available to
+      # inspect which files/groups dropped, not just the pass/fail number.
+      - name: Publish SimpleCov report
+        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && !cancelled() && steps.collate.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: simplecov-report
+          path: coverage/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+      - name: Require coverage shards to succeed
+        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && !cancelled() }}
+        env:
+          SHARD_1_RESULT: ${{ needs.test-required-shard-1.result }}
+          SHARD_2_RESULT: ${{ needs.test-required-shard-2.result }}
+        run: |
+          echo "shard-1=${SHARD_1_RESULT} shard-2=${SHARD_2_RESULT}"
+          test "${SHARD_1_RESULT}" = success && test "${SHARD_2_RESULT}" = success
 
   # Exact advertised direct runtime floors, without the development Gemfile.
   minimum-dependencies:
@@ -696,6 +788,8 @@ jobs:
     if: always()
     needs:
       - test
+      - test-required-shard-1
+      - test-required-shard-2
       - test-required
       - minimum-dependencies
       - rails-matrix

@@ -27,7 +27,7 @@ module CiLocalEnvironment
                       script/parallel-booted script/parallel_booted.rb
                       script/parallel-rspec script/parallel_rspec.rb script/parallel_rspec_timing_formatter.rb
                       script/parallel_rspec_timings.json script/parallel_tmpdir.rb
-                      bin/rake bin/rubocop bin/rspec .rspec spec/spec_helper.rb
+                      bin/rake bin/rubocop bin/rspec .rspec spec/spec_helper.rb spec/simplecov_profile.rb
                       spec/ci/ci_local_environment_spec.rb].freeze
   RUNTIME_KEYS = %w[ruby_engine ruby_version ruby_revision ruby_platform gem_platform rubygems].freeze
   MATCH_KEYS = (RUNTIME_KEYS + %w[bundler lock_sha256 gems dependency_inputs]).freeze
@@ -330,7 +330,8 @@ module CiLocalEnvironment
   def self.child_env
     keys = ENV.keys.grep(/\A(?:BUNDLE_|BUNDLER_ORIG_|GEM_|WOODS_RUN_|WOODS_DIFF_)/)
     keys += %w[BUNDLE_LOCKFILE BUNDLER_VERSION BUNDLER_SETUP GEMRC RB_USER_INSTALL RUBYOPT RUBYLIB
-               SPEC_OPTS RSPEC_OPTS WOODS_PUMA_REQ WOODS_SQLITE3_REQ WOODS_PARALLEL_PROCESSES COVERAGE]
+               SPEC_OPTS RSPEC_OPTS WOODS_PUMA_REQ WOODS_SQLITE3_REQ WOODS_PARALLEL_PROCESSES
+               WOODS_PARALLEL_NODE_INDEX WOODS_PARALLEL_NODE_TOTAL WOODS_COVERAGE_SKIP_COLLATE COVERAGE]
     keys.uniq.to_h { |key| [key, nil] }.merge('BUNDLE_IGNORE_CONFIG' => 'true', 'GEMRC' => File::NULL)
   end
 

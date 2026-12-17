@@ -116,8 +116,8 @@ RSpec.describe ParallelBooted do
 
       Dir.mktmpdir do |dir|
         whole = dry_run.call([described_class::HARNESS], {}, File.join(dir, 'whole.json'))
-        jobs = described_class.plan([described_class::HARNESS], buckets: 4, seeds: seeds,
-                                                                harness_source: harness_source)
+        jobs = described_class.plan([described_class::HARNESS], buckets: described_class::DEFAULT_BUCKETS,
+                                                                seeds: seeds, harness_source: harness_source)
         split = jobs.each_with_index.flat_map do |job, index|
           dry_run.call(job.arguments, job.env, File.join(dir, "#{index}.json"))
         end
@@ -155,6 +155,35 @@ RSpec.describe ParallelBooted do
       end
     end
 
+    it 'selects every example of source_input_drift_spec.rb exactly once across balanced split jobs' do
+      dry_run = lambda do |arguments, out|
+        command = [RbConfig.ruby, File.join(described_class::ROOT, 'bin', 'rspec'), '--options', File::NULL,
+                   '--require', 'spec_helper', '--dry-run', '--format', 'json', '--out', out, *arguments]
+        dry_env = { 'WOODS_RUN_BOOTED_APP' => '1', 'COVERAGE' => nil, 'TEST_ENV_NUMBER' => nil,
+                    'WOODS_COVERAGE_DIR' => nil }
+        output, status = Open3.capture2e(dry_env, *command, chdir: described_class::ROOT)
+        raise "dry run failed for #{arguments.join(' ')}:\n#{output}" unless status.success?
+
+        JSON.parse(File.read(out, encoding: 'UTF-8')).fetch('examples').map { |example| example['full_description'] }
+      end
+
+      Dir.mktmpdir do |dir|
+        whole = dry_run.call([described_class::SOURCE_INPUT_DRIFT], File.join(dir, 'whole.json'))
+        jobs = described_class.plan([described_class::SOURCE_INPUT_DRIFT], harness_source: harness_source)
+        expect(jobs.size).to eq(described_class::SOURCE_INPUT_DRIFT_BUCKETS)
+        expect(jobs.map(&:label)).to eq(%w[source_input_drift-1 source_input_drift-2])
+        expect(jobs.map(&:weight)).to all(be > 0)
+        expect(jobs.map(&:weight).max - jobs.map(&:weight).min).to be <= 6.0
+        split = jobs.each_with_index.flat_map do |job, index|
+          dry_run.call(job.arguments, File.join(dir, "#{index}.json"))
+        end
+
+        expect(whole).not_to be_empty
+        expect(split.tally.select { |_, count| count > 1 }.keys).to be_empty
+        expect(split.sort).to eq(whole.sort)
+      end
+    end
+
     it 'keeps compatible shared pairs together and orders jobs by descending elapsed-second weight' do
       files = described_class::SHARED_GROUPS.first + %w[spec/integration/declaration_identity_spec.rb
                                                         spec/integration/watch_daemon_spec.rb]
@@ -164,7 +193,7 @@ RSpec.describe ParallelBooted do
                                                        ['spec/integration/declaration_identity_spec.rb'],
                                                        ['spec/integration/watch_daemon_spec.rb'])
       expect(jobs.map(&:weight)).to eq(jobs.map(&:weight).sort.reverse)
-      expect(jobs.first.arguments).to eq(['spec/integration/watch_daemon_spec.rb'])
+      expect(jobs.first.arguments).to eq(described_class::SHARED_GROUPS.first)
     end
 
     it 'scales seed weight and YJIT eligibility with WOODS_DIFF_OPS' do

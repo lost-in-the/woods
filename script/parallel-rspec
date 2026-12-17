@@ -44,12 +44,13 @@ def shard_command(index, files)
    '--format', 'ParallelRspecTimingFormatter', '--out', timing_report, *files]
 end
 
-def start_shards(groups, tmp_base)
+def start_shards(groups, tmp_base, shard_offset: 0)
+  cleared_orchestration = ParallelRspec::ORCHESTRATION_ENV_KEYS.to_h { |key| [key, nil] }
   groups.each_with_index.map do |files, offset|
-    index = offset + 1
+    index = shard_offset + offset + 1
     tmpdir = File.join(tmp_base, index.to_s)
     FileUtils.mkdir_p(tmpdir)
-    env = { 'TEST_ENV_NUMBER' => index.to_s, 'TMPDIR' => tmpdir }
+    env = cleared_orchestration.merge('TEST_ENV_NUMBER' => index.to_s, 'TMPDIR' => tmpdir)
     log = File.join(REPORT_DIR, "rspec-#{index}.log")
     pid = Process.spawn(env, *shard_command(index, files), chdir: ROOT, in: File::NULL, out: log, err: %i[child out])
     { index: index, pid: pid, log: log, files: files, started: Process.clock_gettime(Process::CLOCK_MONOTONIC) }
@@ -117,14 +118,64 @@ rescue JSON::ParserError
   shards.map { |shard| "rspec-#{shard[:index]}" }
 end
 
-def collate_coverage
+def simplecov_version
+  require 'simplecov'
+  SimpleCov::VERSION
+rescue LoadError
+  nil
+end
+
+def stage_shard_coverage(shards, partition:, node_index:, node_total:, shard_failed:)
+  source = File.join(COVERAGE_DIR, '.resultset.json')
+  FileUtils.cp(source, File.join(COVERAGE_DIR, ParallelRspec::RESULTSET_FILENAME))
+  manifest = {
+    'schema' => 1,
+    'root' => ROOT,
+    'ruby_version' => RUBY_VERSION,
+    'ruby_revision' => RUBY_REVISION,
+    'simplecov_version' => simplecov_version,
+    'lock_sha256' => ParallelRspec.lockfile_digest(ROOT),
+    'node_index' => node_index,
+    'node_total' => node_total,
+    'shards' => shards.map { |shard| "rspec-#{shard[:index]}" },
+    'spec_files_sha256' => ParallelRspec.files_digest(partition[:all_files]),
+    'assigned_files_sha256' => ParallelRspec.files_digest(partition[:groups].flatten),
+    'shard_failed' => shard_failed
+  }
+  File.write(File.join(COVERAGE_DIR, ParallelRspec::MANIFEST_FILENAME), "#{JSON.pretty_generate(manifest)}\n")
+end
+
+def collate_coverage(resultset_paths = nil)
+  paths = resultset_paths || Dir[File.join(COVERAGE_DIR, '.resultset.json')]
   code = <<~RUBY
     require 'simplecov'
     require 'simplecov_profile'
-    SimpleCov.collate(Dir[File.join(ARGV.fetch(0), '.resultset.json')], &SimpleCovProfile::CONFIG)
+    SimpleCov.collate(ARGV, &SimpleCovProfile::CONFIG)
   RUBY
-  env = { 'TEST_ENV_NUMBER' => nil, 'WOODS_COVERAGE_DIR' => COVERAGE_DIR }
-  system(env, RbConfig.ruby, '-I', File.join(ROOT, 'spec'), '-e', code, COVERAGE_DIR, chdir: ROOT)
+  env = ParallelRspec::ORCHESTRATION_ENV_KEYS.to_h { |key| [key, nil] }
+                                             .merge('TEST_ENV_NUMBER' => nil, 'WOODS_COVERAGE_DIR' => COVERAGE_DIR)
+  system(env, RbConfig.ruby, '-I', File.join(ROOT, 'spec'), '-e', code, *paths, chdir: ROOT)
+end
+
+def run_collate_coverage_cli(args)
+  unless args[0] == '--expected-shards' && args[1]
+    abort 'usage: script/parallel-rspec --collate-coverage --expected-shards N DIR1 [DIR2 ...]'
+  end
+  expected_shards = Integer(args[1])
+  dirs = args.drop(2)
+  resultset_paths = ParallelRspec.validate_shard_coverage_dirs(
+    dirs,
+    expected_shards: expected_shards,
+    expected_root: ROOT,
+    expected_ruby_version: RUBY_VERSION,
+    expected_ruby_revision: RUBY_REVISION,
+    expected_simplecov_version: simplecov_version,
+    expected_lock_sha256: ParallelRspec.lockfile_digest(ROOT)
+  )
+  FileUtils.rm_rf(COVERAGE_DIR)
+  exit(collate_coverage(resultset_paths) ? 0 : 1)
+rescue ArgumentError, JSON::ParserError => e
+  abort "coverage collation failed: #{e.message}"
 end
 
 if ARGV.first == '--update-timings'
@@ -132,10 +183,23 @@ if ARGV.first == '--update-timings'
   exit
 end
 
+if ARGV.first == '--collate-coverage'
+  run_collate_coverage_cli(ARGV.drop(1))
+  exit
+end
+
 count = Integer(ENV.fetch('WOODS_PARALLEL_PROCESSES', '4'))
-abort "WOODS_PARALLEL_PROCESSES must be positive (got #{count})" unless count.positive?
+node_index = Integer(ENV.fetch('WOODS_PARALLEL_NODE_INDEX', '1'))
+node_total = Integer(ENV.fetch('WOODS_PARALLEL_NODE_TOTAL', '1'))
+skip_collate = %w[1 true].include?(ENV.fetch('WOODS_COVERAGE_SKIP_COLLATE', '').downcase)
 timings = File.exist?(ParallelRspec::TIMINGS_PATH) ? ParallelRspec.read_json(ParallelRspec::TIMINGS_PATH) : {}
-groups = ParallelRspec.split(ParallelRspec.spec_files(ARGV), timings, count)
+begin
+  partition = ParallelRspec.node_partition(ParallelRspec.spec_files(ARGV), timings,
+                                           processes: count, node_index: node_index, node_total: node_total)
+rescue ArgumentError => e
+  abort e.message
+end
+groups = partition[:groups]
 abort 'no spec files found' if groups.empty?
 
 FileUtils.rm_rf(REPORT_DIR)
@@ -143,8 +207,9 @@ FileUtils.mkdir_p(TIMINGS_DIR)
 FileUtils.rm_rf(COVERAGE_DIR) if ENV['COVERAGE']
 tmp_base = ParallelTmpdir.create_base(prefix: 'w-u-')
 begin
-  puts "Running #{groups.sum(&:size)} spec files in #{groups.size} processes"
-  shards = start_shards(groups, tmp_base)
+  node_label = node_total > 1 ? " (node #{node_index}/#{node_total})" : ''
+  puts "Running #{groups.sum(&:size)} spec files in #{groups.size} processes#{node_label}"
+  shards = start_shards(groups, tmp_base, shard_offset: partition[:shard_offset])
   wait_for(shards)
 ensure
   FileUtils.remove_entry(tmp_base) if tmp_base && File.exist?(tmp_base)
@@ -155,5 +220,12 @@ puts write_merged_report(shards)
 shard_failed = shards.any? { |shard| !shard[:status].success? }
 missing = ENV['COVERAGE'] ? missing_coverage(shards) : []
 warn "coverage resultset is missing #{missing.join(', ')}; refusing to report a partial merge" unless missing.empty?
+if ENV['COVERAGE'] && skip_collate
+  if missing.empty?
+    stage_shard_coverage(shards, partition: partition, node_index: node_index, node_total: node_total,
+                                 shard_failed: shard_failed)
+  end
+  exit(shard_failed || !missing.empty? ? 1 : 0)
+end
 coverage_failed = ENV.fetch('COVERAGE', nil) && (!missing.empty? || !collate_coverage)
 exit(shard_failed || coverage_failed ? 1 : 0)

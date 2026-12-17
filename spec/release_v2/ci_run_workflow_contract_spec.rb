@@ -35,6 +35,9 @@ RSpec.describe 'release CI workflow contract' do
   def full_job_set
     [
       { 'name' => 'Unit specs (Ruby 3.0)', 'conclusion' => 'success' },
+      { 'name' => 'Unit specs (Ruby 3.3)', 'conclusion' => 'success' },
+      { 'name' => 'Unit specs (Ruby 3.3, shard 1/2)', 'conclusion' => 'success' },
+      { 'name' => 'Unit specs (Ruby 3.3, shard 2/2)', 'conclusion' => 'success' },
       { 'name' => 'Unit specs (Ruby 4.0)', 'conclusion' => 'success' },
       { 'name' => 'Booted extraction (Ruby 4.0 / Rails 8.1)', 'conclusion' => 'success' },
       { 'name' => 'Rails optional fixtures', 'conclusion' => 'success' },
@@ -116,12 +119,15 @@ RSpec.describe 'release CI workflow contract' do
   end
 
   it 'rejects a reduced candidate workflow missing a required job' do
-    %w[security c-locale package-smoke rails-fixtures ci-gate].each do |job_id|
+    %w[security c-locale package-smoke rails-fixtures test-required-shard-1 test-required-shard-2
+       ci-gate].each do |job_id|
       name_map = {
         'security' => 'security',
         'c-locale' => 'Artifact readers under a POSIX locale',
         'package-smoke' => 'Packaged gem smoke',
         'rails-fixtures' => 'Rails optional fixtures',
+        'test-required-shard-1' => 'Unit specs (Ruby 3.3, shard 1/2)',
+        'test-required-shard-2' => 'Unit specs (Ruby 3.3, shard 2/2)',
         'ci-gate' => 'CI gate'
       }
       reduced_jobs = full_job_set.reject { |job| job['name'] == name_map.fetch(job_id) }
@@ -131,6 +137,15 @@ RSpec.describe 'release CI workflow contract' do
       expect(status).not_to be_success
       expect(stderr).to include("no job matching required CI contract job #{job_id.inspect}")
     end
+  end
+
+  it 'rejects a candidate workflow missing the Ruby 3.3 unit aggregator even when both shards pass' do
+    reduced_jobs = full_job_set.reject { |job| job['name'] == 'Unit specs (Ruby 3.3)' }
+
+    _stdout, stderr, status = validate_ci_run(jobs: reduced_jobs)
+
+    expect(status).not_to be_success
+    expect(stderr).to include('Unit specs (Ruby 3.3)')
   end
 
   it 'rejects a skipped or failed optional-fixtures job on contemporary releases' do

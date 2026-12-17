@@ -76,12 +76,14 @@ RSpec.describe 'Approved 1.6.5 and 2.1.1 security maintenance profiles' do
 
   it 'preserves frozen historical v2 CI prefix contracts without requiring newer jobs' do
     expect(ReleaseProfile.required_ci_jobs('v2.0.1')).to eq(ReleaseProfile::V2_MAINTENANCE_REQUIRED_CI_JOBS)
-    expect(ReleaseProfile.required_ci_jobs('v2.0.1').keys).not_to include('ci-gate', 'rails-fixtures')
+    expect(ReleaseProfile.required_ci_jobs('v2.0.1').keys)
+      .not_to include('ci-gate', 'rails-fixtures', 'test-required-shard-1', 'test-required-shard-2')
 
     %w[v2.1.1 v2.1.2].each do |tag|
       expect(ReleaseProfile.required_ci_jobs(tag)).to eq(ReleaseProfile::V21_SECURITY_REQUIRED_CI_JOBS)
       expect(ReleaseProfile.required_ci_jobs(tag).keys).to include('ci-gate')
-      expect(ReleaseProfile.required_ci_jobs(tag).keys).not_to include('rails-fixtures')
+      expect(ReleaseProfile.required_ci_jobs(tag).keys)
+        .not_to include('rails-fixtures', 'test-required-shard-1', 'test-required-shard-2')
     end
 
     %w[v2.2.0 v2.3.0 v1.6.5].each do |tag|
