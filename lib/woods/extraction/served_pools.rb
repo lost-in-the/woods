@@ -84,6 +84,22 @@ module Woods
         @lock.synchronize { @pools.key?(pool) }
       end
 
+      # Mark `pool` as having served a query (used to merge pools observed by
+      # forked extraction workers back into the parent run; WDS-236).
+      #
+      # @param pool [Object]
+      # @return [void]
+      def mark_pool(pool)
+        @lock.synchronize { @pools[pool] = true } if pool
+      end
+
+      # Map every served pool through `&key_fn` for IPC serialization.
+      #
+      # @return [Array]
+      def pool_keys(&key_fn)
+        @lock.synchronize { @pools.keys.filter_map(&key_fn) }
+      end
+
       private
 
       # The payload's connection when it carries one; otherwise (Rails 6.0)

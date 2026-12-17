@@ -37,6 +37,15 @@ module Woods
         @mutex.synchronize { @seconds[key.to_s] += elapsed }
       end
 
+      # Record a pre-measured duration (e.g. reported by a forked worker).
+      #
+      # @param key [Symbol, String]
+      # @param elapsed [Numeric]
+      # @return [void]
+      def record(key, elapsed)
+        @mutex.synchronize { @seconds[key.to_s] += elapsed.to_f }
+      end
+
       # @return [Boolean] whether no family was timed
       def empty?
         @mutex.synchronize { @seconds.empty? }
