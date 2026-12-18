@@ -232,9 +232,12 @@ jobs:
         env:
           SHARD_1_RESULT: ${{ needs.test-required-shard-1.result }}
           SHARD_2_RESULT: ${{ needs.test-required-shard-2.result }}
+          COLLATE_OUTCOME: ${{ steps.collate.outcome }}
         run: |
-          echo "shard-1=${SHARD_1_RESULT} shard-2=${SHARD_2_RESULT}"
-          test "${SHARD_1_RESULT}" = success && test "${SHARD_2_RESULT}" = success
+          echo "shard-1=${SHARD_1_RESULT} shard-2=${SHARD_2_RESULT} collate=${COLLATE_OUTCOME}"
+          test "${SHARD_1_RESULT}" = success &&
+            test "${SHARD_2_RESULT}" = success &&
+            test "${COLLATE_OUTCOME}" = success
 
   # Exact advertised direct runtime floors, without the development Gemfile.
   minimum-dependencies:

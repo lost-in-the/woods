@@ -148,6 +148,16 @@ RSpec.describe 'release CI workflow contract' do
     expect(stderr).to include('Unit specs (Ruby 3.3)')
   end
 
+  it 'rejects a candidate workflow missing all booted Rails rows even when standalone fixtures pass' do
+    reduced_jobs = full_job_set.reject { |job| job['name'].start_with?('Booted extraction (Ruby ') }
+    expect(reduced_jobs.map { |job| job['name'] }).to include('Rails optional fixtures')
+
+    _stdout, stderr, status = validate_ci_run(jobs: reduced_jobs)
+
+    expect(status).not_to be_success
+    expect(stderr).to include('no job matching required CI contract job "rails-matrix"')
+  end
+
   it 'rejects a skipped or failed optional-fixtures job on contemporary releases' do
     %w[skipped failure].each do |conclusion|
       bad_jobs = full_job_set.map do |job|

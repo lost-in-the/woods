@@ -69,10 +69,15 @@ RSpec.describe 'CI matrix cancellation' do
                                                            "steps.collate.outcome != 'skipped' }}"))
     verify_step = unit_steps.find { |step| step['name'] == 'Require coverage shards to succeed' }
     expect(verify_step).not_to be_nil
-    %w[success failure cancelled skipped].repeated_permutation(2) do |s1, s2|
-      _, status = Open3.capture2e({ 'SHARD_1_RESULT' => s1, 'SHARD_2_RESULT' => s2 },
-                                  'bash', '-c', verify_step.fetch('run'))
-      expect(status.success?).to eq(s1 == 'success' && s2 == 'success')
+    expect(verify_step.fetch('env')).to eq('SHARD_1_RESULT' => '${{ needs.test-required-shard-1.result }}',
+                                           'SHARD_2_RESULT' => '${{ needs.test-required-shard-2.result }}',
+                                           'COLLATE_OUTCOME' => '${{ steps.collate.outcome }}')
+    %w[success failure cancelled skipped].repeated_permutation(3) do |s1, s2, collate|
+      _, status = Open3.capture2e(
+        { 'SHARD_1_RESULT' => s1, 'SHARD_2_RESULT' => s2, 'COLLATE_OUTCOME' => collate },
+        'bash', '-c', verify_step.fetch('run')
+      )
+      expect(status.success?).to eq(s1 == 'success' && s2 == 'success' && collate == 'success')
     end
     rails_required_commands = jobs.fetch('rails-required').fetch('steps').filter_map { |step| step['run'] }.join("\n")
     expect(rails_required_commands).to include('spec/integration/library_contributors_spec.rb')
