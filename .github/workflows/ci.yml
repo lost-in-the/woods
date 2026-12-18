@@ -109,8 +109,10 @@ jobs:
           set +e
           bundle exec ruby script/parallel-rspec
           status=$?
-          if [ -f "${WOODS_COVERAGE_DIR}/resultset.json" ] && [ -f "${WOODS_COVERAGE_DIR}/coverage_shard_manifest.json" ]; then
-            echo "artifact-name=simplecov-shard-${WOODS_PARALLEL_NODE_INDEX}-attempt-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          manifest="${WOODS_COVERAGE_DIR}/coverage_shard_manifest.json"
+          if [ -f "${WOODS_COVERAGE_DIR}/resultset.json" ] && [ -f "${manifest}" ]; then
+            name="simplecov-shard-${WOODS_PARALLEL_NODE_INDEX}-attempt-${GITHUB_RUN_ATTEMPT}"
+            echo "artifact-name=${name}" >> "$GITHUB_OUTPUT"
           fi
           exit "$status"
       - name: Publish coverage shard
@@ -189,20 +191,27 @@ jobs:
           overwrite: true
           retention-days: 7
       - name: Download coverage shard 1
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && !cancelled() && needs.test-required-shard-1.outputs.artifact-name != '' }}
+        if: >-
+          ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && !cancelled() &&
+          needs.test-required-shard-1.outputs.artifact-name != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.test-required-shard-1.outputs.artifact-name }}
           path: tmp/coverage-shards/1
       - name: Download coverage shard 2
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && !cancelled() && needs.test-required-shard-2.outputs.artifact-name != '' }}
+        if: >-
+          ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && !cancelled() &&
+          needs.test-required-shard-2.outputs.artifact-name != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.test-required-shard-2.outputs.artifact-name }}
           path: tmp/coverage-shards/2
       - name: Run tests with coverage
         id: collate
-        if: ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && !cancelled() && needs.test-required-shard-1.outputs.artifact-name != '' && needs.test-required-shard-2.outputs.artifact-name != '' }}
+        if: >-
+          ${{ env.WOODS_CI_ROW_ACTIVE == 'true' && !cancelled() &&
+          needs.test-required-shard-1.outputs.artifact-name != '' &&
+          needs.test-required-shard-2.outputs.artifact-name != '' }}
         run: >-
           bundle exec ruby script/parallel-rspec --collate-coverage --expected-shards 8
           tmp/coverage-shards/1 tmp/coverage-shards/2
