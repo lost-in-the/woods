@@ -43,18 +43,18 @@ RSpec.describe 'script/ci-local workflow parity' do
   end
 
   describe 'booted gate parity with .github/workflows/ci.yml' do
-    it 'matches the exact booted and harness spec lists from ci.yml without drift' do
+    it 'matches the exact unified booted and harness spec list from ci.yml without drift' do
       expected_booted = ci_step_specs('rails-matrix', 'Run booted-app extraction')
-      expected_harness = ci_step_specs('rails-matrix', 'Run incremental equivalence harness')
 
-      expect(CiLocalParitySpecHarness::BOOTED_STEPS).to eq([expected_booted, :incremental_equivalence])
+      expect(CiLocalParitySpecHarness::BOOTED_STEPS).to eq([expected_booted])
 
       steps = runner.send(:gates, { only: 'booted', skip_booted: false, full: false, match: nil,
                                     hosted_pr: true, rspec_seed: nil }).first.last
-      expect(steps.size).to eq(2)
-      expect(steps.map { |step| step.argv.first(4) }).to all(eq(%w[bundle exec ruby script/parallel-booted]))
-      expect(steps[0].argv.drop(4)).to eq(expected_booted)
-      expect(steps[1].argv.drop(4)).to eq(expected_harness)
+      expect(steps.size).to eq(1)
+      expect(steps.first.argv.first(4)).to eq(%w[bundle exec ruby script/parallel-booted])
+      expect(steps.first.argv.drop(4)).to eq(expected_booted)
+      expect(steps.first.env).to include('WOODS_RUN_BOOTED_APP' => '1', 'WOODS_DIFF_OPS' => '8',
+                                         'WOODS_DIFF_SEEDS' => '1')
     end
 
     it 'filters both regular booted specs and the harness when --match is given' do

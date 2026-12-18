@@ -137,17 +137,15 @@ module Woods
       # missed beats.
       HEARTBEAT_INTERVAL = Status::STALE_AFTER / 3.0
 
-      # How long shutdown waits for the heartbeat thread to notice
-      # @stop_reason and exit on its own before falling back to Thread#kill.
+      # How long shutdown waits for the heartbeat thread to finish in-flight
+      # work and exit cooperatively after being signaled, before falling back
+      # to Thread#kill.
       #
       # This is not the correctness backstop — #process's own `ensure`
       # re-merges a batch the heartbeat had drained regardless of whether it
-      # exits cooperatively or gets killed, so a short window is enough. Most
-      # of the time the heartbeat is parked in its own `sleep(heartbeat_tick)`
-      # (up to HEARTBEAT_INTERVAL, minutes, when idle_timeout is unset) and
-      # will not wake up to see @stop_reason inside any bounded wait — this
-      # only pays off when it happens to already be near the end of a cycle,
-      # which most daemon cycles are (a single-file cycle is milliseconds).
+      # exits cooperatively or gets killed, so a short window is enough. An
+      # idle heartbeat parked in {#wait_heartbeat_tick} wakes immediately when
+      # {#stop_heartbeat} signals its condition variable.
       HEARTBEAT_SHUTDOWN_TIMEOUT = 2
 
       # Native registration or a polling baseline must finish before catch-up.
@@ -435,8 +433,13 @@ module Woods
       # @return [void]
       def stop_heartbeat(heartbeat)
         return unless heartbeat
+        return if forked_from_run?
 
-        heartbeat.join(HEARTBEAT_SHUTDOWN_TIMEOUT) || heartbeat.kill
+        @heartbeat_mutex.synchronize do
+          @heartbeat_stopping = true
+          @heartbeat_wake.broadcast
+        end
+        heartbeat.join(HEARTBEAT_SHUTDOWN_TIMEOUT) || heartbeat.kill&.join
       end
 
       # What this batch demands, with two escalations applied. An app that
@@ -553,6 +556,9 @@ module Woods
         @drain_mutex = Mutex.new
         @retry_thread = nil
         @watcher_ready = Queue.new
+        @heartbeat_mutex = Mutex.new
+        @heartbeat_wake = ConditionVariable.new
+        @heartbeat_stopping = false
       end
 
       # Wait out the debounce window so events that land during it join the
@@ -888,10 +894,11 @@ module Woods
       #
       # @return [Thread]
       def start_heartbeat
+        @heartbeat_mutex.synchronize { @heartbeat_stopping = false }
         Thread.new do
           loop do
-            sleep(heartbeat_tick)
-            break if @stop_reason
+            wait_heartbeat_tick
+            break if @heartbeat_stopping || @stop_reason
 
             if idle_expired?
               @logger.info("[Woods] watch: idle for #{@idle_timeout}s — exiting")
@@ -979,6 +986,18 @@ module Woods
         ticks = [HEARTBEAT_INTERVAL]
         ticks << (@idle_timeout / 4.0) if @idle_timeout.to_f.positive?
         [ticks.min, 0.05].max
+      end
+
+      def wait_heartbeat_tick
+        deadline = monotonic_now + heartbeat_tick
+        @heartbeat_mutex.synchronize do
+          until @heartbeat_stopping || @stop_reason
+            remaining = deadline - monotonic_now
+            break unless remaining.positive?
+
+            @heartbeat_wake.wait(@heartbeat_mutex, remaining)
+          end
+        end
       end
 
       def idle_expired?

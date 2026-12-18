@@ -40,7 +40,7 @@ RSpec.describe 'Index MCP startup guidance and path selection' do
     settings = { 'BUNDLE_GEMFILE' => File.join(root, 'Gemfile'), 'WOODS_DIR' => nil, 'WOODS_OUTPUT' => nil,
                  'WOODS_RETRIEVAL_MODE' => 'lexical', 'WOODS_REQUIRE_INDEX' => nil, 'WOODS_SNAPSHOTS' => nil,
                  'MCP_PROTOCOL_VERSION' => nil, 'WOODS_NO_UPDATE_CHECK' => '1', 'OPENAI_API_KEY' => nil }
-    output, errors, status = Open3.capture3(settings.merge(env), 'bundle', 'exec', 'ruby',
+    output, errors, status = Open3.capture3(settings.merge(env), RbConfig.ruby, '-rbundler/setup',
                                             File.join(root, 'exe', executable), *arguments,
                                             stdin_data: request, chdir: cwd)
     [output, errors.force_encoding(Encoding::UTF_8).scrub, status]

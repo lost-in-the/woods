@@ -35,8 +35,12 @@ RSpec.describe 'release CI workflow contract' do
   def full_job_set
     [
       { 'name' => 'Unit specs (Ruby 3.0)', 'conclusion' => 'success' },
+      { 'name' => 'Unit specs (Ruby 3.3)', 'conclusion' => 'success' },
+      { 'name' => 'Unit specs (Ruby 3.3, shard 1/2)', 'conclusion' => 'success' },
+      { 'name' => 'Unit specs (Ruby 3.3, shard 2/2)', 'conclusion' => 'success' },
       { 'name' => 'Unit specs (Ruby 4.0)', 'conclusion' => 'success' },
       { 'name' => 'Booted extraction (Ruby 4.0 / Rails 8.1)', 'conclusion' => 'success' },
+      { 'name' => 'Rails optional fixtures', 'conclusion' => 'success' },
       { 'name' => 'Live backends (pgvector + Qdrant + Solid Cache + Redis)', 'conclusion' => 'success' },
       { 'name' => 'MCP transports (official clients)', 'conclusion' => 'success' },
       { 'name' => 'Minimum runtime dependencies (Ruby 3.0)', 'conclusion' => 'success' },
@@ -61,35 +65,8 @@ RSpec.describe 'release CI workflow contract' do
     )
   end
 
-  def fake_gh_script
-    <<~'RUBY'
-      #!/usr/bin/env ruby
-      require 'json'
-      endpoint = ARGV.fetch(-1)
-      File.open(ENV.fetch('GH_API_LOG'), 'a') { |file| file.puts(endpoint) }
-      slurp = lambda do |raw|
-        abort("expected --paginate --slurp for #{endpoint}") unless ARGV.include?('--paginate') && ARGV.include?('--slurp')
-        parsed = JSON.parse(raw)
-        JSON.generate(parsed.is_a?(Array) ? parsed : [parsed])
-      end
-      case endpoint
-      when %r{/actions/runs/\d+/artifacts\?per_page=100\z} then print slurp.call(ENV.fetch('GH_ARTIFACTS_JSON'))
-      when %r{/actions/runs/\d+/jobs\?per_page=100\z} then print slurp.call(ENV.fetch('GH_JOBS_JSON'))
-      when %r{/actions/runs/\d+\z} then print ENV.fetch('GH_RUN_JSON')
-      when %r{/actions/workflows/ci\.yml\z} then print ENV.fetch('GH_WORKFLOW_JSON')
-      when %r{/environments/release\z} then print ENV.fetch('GH_ENVIRONMENT_JSON')
-      else abort("unexpected endpoint: #{endpoint}")
-      end
-    RUBY
-  end
-
   def write_fake_gh(directory)
-    fake_bin = File.join(directory, 'bin')
-    FileUtils.mkdir_p(fake_bin)
-    gh = File.join(fake_bin, 'gh')
-    File.write(gh, fake_gh_script)
-    FileUtils.chmod(0o755, gh)
-    fake_bin
+    FakeGh.write_env_shim(directory)
   end
 
   def validate_ci_run(run: ci_run,
@@ -112,7 +89,8 @@ RSpec.describe 'release CI workflow contract' do
         'GH_ENVIRONMENT_JSON' => environment_json
       }
 
-      stdout, stderr, status = Open3.capture3(env, 'ruby', run_validator)
+      stdout, stderr, status = Open3.capture3(FakeGh::STDLIB_ENV.merge(env), RbConfig.ruby, '--disable-gems',
+                                              run_validator)
       return stdout, stderr, status
     end
   end
@@ -141,11 +119,15 @@ RSpec.describe 'release CI workflow contract' do
   end
 
   it 'rejects a reduced candidate workflow missing a required job' do
-    %w[security c-locale package-smoke ci-gate].each do |job_id|
+    %w[security c-locale package-smoke rails-fixtures test-required-shard-1 test-required-shard-2
+       ci-gate].each do |job_id|
       name_map = {
         'security' => 'security',
         'c-locale' => 'Artifact readers under a POSIX locale',
         'package-smoke' => 'Packaged gem smoke',
+        'rails-fixtures' => 'Rails optional fixtures',
+        'test-required-shard-1' => 'Unit specs (Ruby 3.3, shard 1/2)',
+        'test-required-shard-2' => 'Unit specs (Ruby 3.3, shard 2/2)',
         'ci-gate' => 'CI gate'
       }
       reduced_jobs = full_job_set.reject { |job| job['name'] == name_map.fetch(job_id) }
@@ -154,6 +136,39 @@ RSpec.describe 'release CI workflow contract' do
 
       expect(status).not_to be_success
       expect(stderr).to include("no job matching required CI contract job #{job_id.inspect}")
+    end
+  end
+
+  it 'rejects a candidate workflow missing the Ruby 3.3 unit aggregator even when both shards pass' do
+    reduced_jobs = full_job_set.reject { |job| job['name'] == 'Unit specs (Ruby 3.3)' }
+
+    _stdout, stderr, status = validate_ci_run(jobs: reduced_jobs)
+
+    expect(status).not_to be_success
+    expect(stderr).to include('Unit specs (Ruby 3.3)')
+  end
+
+  it 'rejects a candidate workflow missing all booted Rails rows even when standalone fixtures pass' do
+    reduced_jobs = full_job_set.reject { |job| job['name'].start_with?('Booted extraction (Ruby ') }
+    expect(reduced_jobs.map { |job| job['name'] }).to include('Rails optional fixtures')
+
+    _stdout, stderr, status = validate_ci_run(jobs: reduced_jobs)
+
+    expect(status).not_to be_success
+    expect(stderr).to include('no job matching required CI contract job "rails-matrix"')
+  end
+
+  it 'rejects a skipped or failed optional-fixtures job on contemporary releases' do
+    %w[skipped failure].each do |conclusion|
+      bad_jobs = full_job_set.map do |job|
+        job['name'] == 'Rails optional fixtures' ? job.merge('conclusion' => conclusion) : job
+      end
+
+      _stdout, stderr, status = validate_ci_run(jobs: bad_jobs)
+
+      expect(status).not_to be_success
+      expect(stderr).to include("job \"Rails optional fixtures\" concluded #{conclusion}")
+      expect(stderr).to include('required CI contract job "rails-fixtures"')
     end
   end
 

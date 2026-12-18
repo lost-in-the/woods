@@ -682,6 +682,12 @@ RSpec.describe CiLocalEnvironment do
     jobs = YAML.safe_load_file(File.expand_path('../../.github/workflows/ci.yml', __dir__), aliases: true).fetch('jobs')
     expect(jobs.fetch('test-required').dig('strategy', 'matrix', 'include').first)
       .to include('ruby-version' => '3.3', 'puma' => '~> 8.0, != 8.1.0', 'pr' => true)
+    %w[test-required-shard-1 test-required-shard-2].each do |shard_job|
+      expect(jobs.fetch(shard_job).fetch('env')).to include('WOODS_PUMA_REQ' => '~> 8.0, != 8.1.0')
+    end
+    expect(described_class.child_env).to include('WOODS_PARALLEL_NODE_INDEX' => nil,
+                                                 'WOODS_PARALLEL_NODE_TOTAL' => nil,
+                                                 'WOODS_COVERAGE_SKIP_COLLATE' => nil)
     rows = jobs.fetch('rails-matrix').dig('strategy', 'matrix', 'include')
     [%w[4.0 8.1], %w[3.0 6.0]].each do |ruby, rails|
       entry = rows.find { |item| item['ruby'] == ruby && item['rails'] == rails }

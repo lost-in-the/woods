@@ -60,8 +60,8 @@ RSpec.describe 'plugin hooks (#280)' do
       while [ -f "#{block}" ]; do
         sleep 0.05
       done
-      #{RbConfig.ruby} -rjson -rbase64 -e '
-        batch = JSON.parse(Base64.strict_decode64(ARGV.fetch(0).split("[", 2).last.delete_suffix("]")))
+      RUBYOPT= RUBYLIB= #{RbConfig.ruby} --disable-gems -rjson -e '
+        batch = JSON.parse(ARGV.fetch(0).split("[", 2).last.delete_suffix("]").unpack1("m0"))
         task = batch.fetch("events").any? { |event| event.fetch("path") == "db/schema.rb" } ? "woods:extract" : "woods:incremental"
         puts "\#{batch.fetch("events").map { |event| event.fetch("path") }.join(",")} \#{task}"
       ' "$1" >> "#{log}"

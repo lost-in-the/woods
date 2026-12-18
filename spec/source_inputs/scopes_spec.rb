@@ -79,5 +79,37 @@ RSpec.describe Woods::SourceInputs::Scopes do
 
       expect(described_class.new.for_path('lib/ledger/bus.rb')).to include('whole:events')
     end
+
+    it 'matches exhaustive rule evaluation across default, custom-glob, and reordered rules' do
+      samples = %w[
+        app/models/post.rb app/models/concerns/trackable.rb app/services/pay.rb
+        app/policies/post_policy.rb app/presenters/card.rb app/assets/app.rb
+        app/javascript/entry.rb lib/ledger/bus.rb lib/tasks/ops.rake
+        engines/billing/app/domain/invoice.rb config/routes.rb docs/guide.md
+      ]
+      exhaustive = lambda do |path|
+        file_scopes = Woods::PathDispatcher.file_rules.filter_map { |r| "file:#{r.extractor_key}" if r.matches?(path) }
+        whole_scopes = Woods::PathDispatcher.whole_app_rules.filter_map do |r|
+          "whole:#{r.extractor_key}" if r.matches?(path)
+        end
+        (file_scopes + whole_scopes).uniq.sort
+      end
+
+      [Woods::Configuration.new.unclaimed_ruby_paths, %w[app/**/*.rb engines/**/*.rb]].each do |globs|
+        Woods.configuration = Woods::Configuration.new
+        Woods.configuration.unclaimed_ruby_paths = globs
+        scopes = described_class.new
+        samples.each do |path|
+          expect(scopes.rule_scopes(path).uniq.sort).to eq(exhaustive.call(path)), "#{globs.inspect} #{path}"
+        end
+      end
+
+      reordered = Woods::PathDispatcher.file_rules.reverse
+      allow(Woods::PathDispatcher).to receive(:file_rules).and_return(reordered)
+      scopes = described_class.new
+      samples.each do |path|
+        expect(scopes.rule_scopes(path).uniq.sort).to eq(exhaustive.call(path)), "reordered #{path}"
+      end
+    end
   end
 end

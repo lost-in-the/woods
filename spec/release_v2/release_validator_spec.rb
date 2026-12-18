@@ -66,8 +66,16 @@ RSpec.describe 'release validation' do
     env['GITHUB_OUTPUT'] = output_path if output_path
     env['RELEASE_TRUSTED_SHA'] = trusted_sha || git('rev-parse', 'HEAD', chdir: repository) if trusted_checkout
     arguments = trusted_checkout ? ['--trusted-checkout'] : []
+    run_validator_script(env, arguments, chdir: repository)
+  end
 
-    Open3.capture3(env, validator, *arguments, chdir: repository)
+  def run_validator_script(env, arguments, chdir:)
+    if Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.4')
+      return Open3.capture3(FakeGh::STDLIB_ENV.merge(env), RbConfig.ruby, '--disable-gems', validator, *arguments,
+                            chdir: chdir)
+    end
+
+    Open3.capture3(env, validator, *arguments, chdir: chdir)
   end
 
   def verify_remote_tag(repository, sha:, trusted_checkout: false, trusted_sha: nil)
@@ -79,7 +87,8 @@ RSpec.describe 'release validation' do
     env['RELEASE_TRUSTED_SHA'] = trusted_sha || git('rev-parse', 'HEAD', chdir: repository) if trusted_checkout
     arguments = trusted_checkout ? ['--trusted-checkout'] : []
 
-    Open3.capture3(env, 'ruby', tag_verifier, *arguments, chdir: repository)
+    Open3.capture3(FakeGh::STDLIB_ENV.merge(env), RbConfig.ruby, '--disable-gems', tag_verifier, *arguments,
+                   chdir: repository)
   end
 
   def ci_run(overrides = {})
@@ -103,7 +112,11 @@ RSpec.describe 'release validation' do
   def contract_job_names
     {
       'test' => 'Unit specs (Ruby 4.0)',
+      'test-required' => 'Unit specs (Ruby 3.3)',
+      'test-required-shard-1' => 'Unit specs (Ruby 3.3, shard 1/2)',
+      'test-required-shard-2' => 'Unit specs (Ruby 3.3, shard 2/2)',
       'rails-matrix' => 'Booted extraction (Ruby 4.0 / Rails 8.1)',
+      'rails-fixtures' => 'Rails optional fixtures',
       'live-backends' => 'Live backends (pgvector + Qdrant + Solid Cache + Redis)',
       'http-transport' => 'MCP transports (official clients)',
       'minimum-dependencies' => 'Minimum runtime dependencies (Ruby 3.0)',
@@ -125,35 +138,8 @@ RSpec.describe 'release validation' do
     JSON.generate('protection_rules' => [{ 'type' => 'required_reviewers' }], 'can_admins_bypass' => false)
   end
 
-  def fake_gh_script
-    <<~'RUBY'
-      #!/usr/bin/env ruby
-      require 'json'
-      endpoint = ARGV.fetch(-1)
-      File.open(ENV.fetch('GH_API_LOG'), 'a') { |file| file.puts(endpoint) }
-      slurp = lambda do |raw|
-        abort("expected --paginate --slurp for #{endpoint}") unless ARGV.include?('--paginate') && ARGV.include?('--slurp')
-        parsed = JSON.parse(raw)
-        JSON.generate(parsed.is_a?(Array) ? parsed : [parsed])
-      end
-      case endpoint
-      when %r{/actions/runs/\d+/artifacts\?per_page=100\z} then print slurp.call(ENV.fetch('GH_ARTIFACTS_JSON'))
-      when %r{/actions/runs/\d+/jobs\?per_page=100\z} then print slurp.call(ENV.fetch('GH_JOBS_JSON'))
-      when %r{/actions/runs/\d+\z} then print ENV.fetch('GH_RUN_JSON')
-      when %r{/actions/workflows/ci\.yml\z} then print ENV.fetch('GH_WORKFLOW_JSON')
-      when %r{/environments/release\z} then print ENV.fetch('GH_ENVIRONMENT_JSON')
-      else abort("unexpected endpoint: #{endpoint}")
-      end
-    RUBY
-  end
-
   def write_fake_gh(directory)
-    fake_bin = File.join(directory, 'bin')
-    FileUtils.mkdir_p(fake_bin)
-    gh = File.join(fake_bin, 'gh')
-    File.write(gh, fake_gh_script)
-    FileUtils.chmod(0o755, gh)
-    fake_bin
+    FakeGh.write_env_shim(directory)
   end
 
   def ci_run_env(directory, fake_bin, run, workflow)
@@ -183,8 +169,9 @@ RSpec.describe 'release validation' do
     Dir.mktmpdir('woods-release-run-validator') do |directory|
       command_env = ci_run_env(directory, write_fake_gh(directory), run, workflow).merge(env)
       command_env.delete_if { |_key, value| value.nil? }
+      command_env.merge!(FakeGh::STDLIB_ENV)
 
-      stdout, stderr, status = Open3.capture3(command_env, 'ruby', run_validator)
+      stdout, stderr, status = Open3.capture3(command_env, RbConfig.ruby, '--disable-gems', run_validator)
       outputs = File.exist?(command_env['GITHUB_OUTPUT']) ? File.read(command_env['GITHUB_OUTPUT']) : ''
       calls = File.exist?(command_env['GH_API_LOG']) ? File.readlines(command_env['GH_API_LOG'], chomp: true) : []
       return stdout, stderr, status, outputs, calls
