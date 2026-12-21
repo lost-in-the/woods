@@ -337,6 +337,20 @@ RSpec.describe Woods::SessionTracer::SessionFlowAssembler do
         )
       end
 
+      it 'falls back to controller dependencies when an async operation has no receiver evidence' do
+        write_flow('OrdersController', 'create', steps: [
+                     {
+                       unit: 'OrdersController#create', type: 'controller',
+                       operations: [{ type: 'async', method: 'perform_later' }]
+                     }
+                   ])
+        record_request('sess1', controller: 'OrdersController', action: 'create', method: 'POST', path: '/orders')
+
+        expect(assembler.assemble('sess1', depth: 1).side_effects).to eq(
+          [{ type: :job, identifier: 'SyncOrderJob', trigger_step: 'OrdersController#create', scope: :controller }]
+        )
+      end
+
       it 'keeps ambiguous namespaced candidates as controller-level without guessing or admitting unrelated jobs' do
         write_index_unit('Billing::SyncOrderJob', type: 'job',
                                                   source_code: "class Billing::SyncOrderJob < ApplicationJob\nend")

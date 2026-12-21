@@ -241,7 +241,7 @@ module Woods
           op = pending.pop
           return false unless valid_flow_operation?(op)
 
-          record_async_operation(op, result)
+          return false unless record_async_operation?(op, result)
           return false unless enqueue_nested_operations?(op, pending)
         end
         true
@@ -276,31 +276,39 @@ module Woods
         true
       end
 
-      def record_async_operation(operation, result)
+      def record_async_operation?(operation, result)
         candidates = operation['ambiguous_candidates']
-        return record_ambiguous_candidates(candidates, result) if candidates
-        return record_mailer_action(operation['mailer_action'], result) if operation['mailer_action']
-        return unless operation['type'] == 'async'
+        return true if candidates && record_ambiguous_candidates?(candidates, result)
+        return true if operation['mailer_action'] && record_mailer_action?(operation['mailer_action'], result)
+        return true unless operation['type'] == 'async'
 
-        record_async_target(operation['target'], result)
+        record_async_target?(operation['target'], result)
       end
 
-      def record_ambiguous_candidates(candidates, result)
-        candidates.each { |name| result[:ambiguous].add(name.delete_prefix('::')) }
+      def record_ambiguous_candidates?(candidates, result)
+        names = candidates.map { |name| name.delete_prefix('::') }.reject { |name| name.strip.empty? }
+        return false if names.empty?
+
+        result[:ambiguous].merge(names)
+        true
       end
 
-      def record_mailer_action(mailer_action, result)
+      def record_mailer_action?(mailer_action, result)
         target = mailer_action.split('#', 2).first.to_s.delete_prefix('::')
-        result[:resolved].add(target) unless target.empty?
+        return false if target.strip.empty?
+
+        result[:resolved].add(target)
+        true
       end
 
-      def record_async_target(raw_target, result)
+      def record_async_target?(raw_target, result)
         raw = raw_target.to_s.split('.', 2).first.to_s
         target = raw.delete_prefix('::')
-        return if target.empty?
+        return false if target.strip.empty?
 
         result[:resolved].add(target)
         result[:unresolved_short].add(target) if !raw.start_with?('::') && !target.include?('::')
+        true
       end
 
       def prune_resolved_short_targets(unresolved_short, expanded_steps)
