@@ -13,6 +13,10 @@ module Woods
       # Resolved filter applicability (W-8). A generation produced before W-8
       # lacks these keys, so they are compared only when both sides carry them.
       FILTER_APPLICABILITY_KEYS = %w[owner applies_to applicability].freeze
+      # Optional foreign-key attributes added in later producers or adapters.
+      # Compared only when both endpoints publish the key so upgrading Woods
+      # never flags unchanged foreign keys as dropped.
+      OPTIONAL_FOREIGN_KEY_KEYS = %w[primary_key name on_delete on_update deferrable].freeze
       # Where a filter or a callback's operation sits in its file (including
       # CallbackSites' `declaration` coordinate hash). Adding a line above moves
       # them without changing behaviour (#1085), so they are left out of every
@@ -51,24 +55,20 @@ module Woods
         foreign_keys(before, after) if recorded?('foreign_keys', before, after)
       end
 
-      def recorded?(key, before, after)
-        REQUIRED.fetch(@type, []).include?(key) || before.key?(key) || after.key?(key)
-      end
+      def recorded?(key, before, after) = REQUIRED.fetch(@type, []).include?(key) || before.key?(key) || after.key?(key)
 
-      # @return [Array(Object, Object)] both filter lists, without the W-8
-      #   keys when only one side's producer published them
       def comparable_filters(old, current)
         return [old, current] unless old.is_a?(Array) && current.is_a?(Array)
-        return [old, current] if applicability?(old) == applicability?(current)
+        return [old, current] if key_present?(old, 'applicability') == key_present?(current, 'applicability')
 
-        [old, current].map do |filters|
-          filters.map { |item| item.is_a?(Hash) ? item.except(*FILTER_APPLICABILITY_KEYS) : item }
-        end
+        strip_keys(old, current, FILTER_APPLICABILITY_KEYS)
       end
 
-      def applicability?(filters)
-        filters.any? { |item| item.is_a?(Hash) && item.key?('applicability') }
+      def strip_keys(old, current, keys)
+        [old, current].map { |list| list.map { |item| item.is_a?(Hash) ? item.except(*keys) : item } }
       end
+
+      def key_present?(records, key) = records.any? { |item| item.is_a?(Hash) && item.key?(key) }
 
       def changed_array(before, after, key, kind)
         old = before[key]
@@ -115,14 +115,17 @@ module Woods
         return unknown('foreign_key_evidence_unavailable') unless old.is_a?(Array) && current.is_a?(Array)
 
         @budget.consume(old.size + current.size)
-        # Legacy producers use [] for failed/unsupported capture as well as known-empty schemas.
         return unknown('foreign_key_capture_completeness_unavailable') if old.empty? || current.empty?
 
-        current_keys = current.to_set { |item| Value.json(item) }
-        removed = old.reject { |key| current_keys.include?(Value.json(key)) }
-        return if removed.empty?
+        removed = removed_foreign_keys(old, current)
+        risk('dropped_foreign_key', 'metadata_key' => 'foreign_keys', 'removed' => removed) unless removed.empty?
+      end
 
-        risk('dropped_foreign_key', 'metadata_key' => 'foreign_keys', 'removed' => removed)
+      def removed_foreign_keys(old, current)
+        asym = OPTIONAL_FOREIGN_KEY_KEYS.reject { |key| key_present?(old, key) == key_present?(current, key) }
+        comp_old, comp_current = asym.empty? ? [old, current] : strip_keys(old, current, asym)
+        current_keys = comp_current.to_set { |item| Value.json(item) }
+        old.each_with_index.filter_map { |key, idx| key unless current_keys.include?(Value.json(comp_old[idx])) }
       end
 
       def retry_policy(metadata)
@@ -143,13 +146,8 @@ module Woods
           (value.is_a?(Numeric) && value.positive?) || (value.is_a?(String) && value.match?(/\A[1-9]\d*\z/))
       end
 
-      def risk(kind, evidence)
-        @risks << { 'kind' => kind, 'evidence' => evidence }
-      end
-
-      def unknown(kind)
-        @unknowns << { 'kind' => kind }
-      end
+      def risk(kind, evidence) = @risks << { 'kind' => kind, 'evidence' => evidence }
+      def unknown(kind) = @unknowns << { 'kind' => kind }
     end
   end
 end
