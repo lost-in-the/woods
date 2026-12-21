@@ -99,6 +99,37 @@ RSpec.describe 'Snapshot diff facets' do
           'modified' => [{ 'identifier' => 'Report', 'unit_type' => 'model', 'facets' => %w[source dependencies] }]
         )
       end
+
+      describe '#unit_history facets' do
+        [%i[source], %i[metadata], %i[dependencies], %i[metadata dependencies],
+         %i[source metadata dependencies]].each do |facets|
+          it "marks unit_history changed with changed_facets=#{facets.inspect}" do
+            changes = facets.to_h { |facet| [:"#{facet}_hash", 'changed'] }
+            capture_pair([unit], [unit.merge(changes)])
+
+            history = @store.unit_history('Report')
+            expect(history.first).to include(git_sha: 'bbb', changed: true, changed_facets: facets)
+            expect(history.last).to include(git_sha: 'aaa', changed: true, changed_facets: [])
+          end
+        end
+
+        it 'marks unit_history unchanged with empty changed_facets when all three hashes match' do
+          capture_pair([unit], [unit])
+
+          history = @store.unit_history('Report')
+          expect(history.first).to include(git_sha: 'bbb', changed: false, changed_facets: [])
+          expect(history.last).to include(git_sha: 'aaa', changed: true, changed_facets: [])
+        end
+
+        it 'tracks changed_facets independently per unit_type for shared identifiers' do
+          other = unit.merge(type: 'service')
+          capture_pair([unit, other], [unit.merge(metadata_hash: 'm2'), other])
+
+          by_type = @store.unit_history('Report').group_by { |entry| entry[:unit_type] }
+          expect(by_type.fetch('model').first).to include(changed: true, changed_facets: [:metadata])
+          expect(by_type.fetch('service').first).to include(changed: false, changed_facets: [])
+        end
+      end
     end
   end
 end

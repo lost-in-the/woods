@@ -155,6 +155,43 @@ RSpec.describe Woods::Watch::PollingWatcher do
 
       expect(watcher.poll).to eq([path])
     end
+
+    it 'notices an atomic replacement that preserves both mtime and byte size' do
+      path = write('app/models/user.rb', 'class A; end')
+      age('app/models/user.rb', 60)
+      original_mtime = File.mtime(path)
+      watcher.poll
+
+      replacement = File.join(root, 'app/models/.user.rb.tmp')
+      File.write(replacement, 'class B; end')
+      File.utime(original_mtime, original_mtime, replacement)
+      File.rename(replacement, path)
+
+      expect(File.mtime(path)).to eq(original_mtime)
+      expect(File.size(path)).to eq('class A; end'.bytesize)
+      expect(watcher.poll).to eq([path])
+    end
+
+    it 'notices an in-place same-length rewrite whose mtime is restored, via ctime' do
+      path = write('app/models/user.rb', 'class A; end')
+      age('app/models/user.rb', 60)
+      original_mtime = File.mtime(path)
+      watcher.poll
+
+      # Ensure ctime advances at least one nanosecond/tick even on coarse filesystems.
+      File.write(path, 'class B; end')
+      File.utime(original_mtime, original_mtime, path)
+      allow(File).to receive(:stat).and_wrap_original do |original, file_path|
+        real_stat = original.call(file_path)
+        next real_stat unless file_path == path
+
+        double('File::Stat',
+               dev: real_stat.dev, ino: real_stat.ino, size: real_stat.size,
+               mtime: original_mtime, ctime: Time.at(real_stat.ctime.to_i + 1))
+      end
+
+      expect(watcher.poll).to eq([path])
+    end
   end
 
   # A root a Dir.glob pattern cannot express when interpolated. Generated

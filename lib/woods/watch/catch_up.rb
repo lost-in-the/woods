@@ -213,7 +213,12 @@ module Woods
       def recent?(path)
         # Filesystems may record only whole seconds. Include the entire capture
         # second; content comparison below prevents unchanged files repeating.
-        File.mtime(path).to_f >= @manifest.data.fetch('captured_at').floor
+        # Check ctime alongside mtime so files restored or unpacked with a
+        # backdated mtime (git checkout, cp -p, tar) are still verified against
+        # their recorded content digest.
+        stat = File.stat(path)
+        cutoff = @manifest.data.fetch('captured_at').floor
+        stat.mtime.to_f >= cutoff || stat.ctime.to_f >= cutoff
       rescue SystemCallError
         false
       end
