@@ -9,6 +9,7 @@ require_relative 'shared_dependency_scanner'
 require_relative 'method_effects'
 require_relative 'job_ancestry'
 require_relative 'job_resilience'
+require_relative 'state_access_scanner'
 require_relative '../source_references/runtime_lookup'
 require_relative '../source_references/collector'
 
@@ -375,7 +376,7 @@ module Woods
       # ──────────────────────────────────────────────────────────────────────
 
       def extract_metadata_from_source(source, class_name)
-        {
+        metadata = {
           job_type: detect_job_type(source),
           parent_class: extract_parent_class(source, class_name),
           queue: extract_queue(source),
@@ -398,6 +399,9 @@ module Woods
           # Metrics
           loc: source.lines.count { |l| l.strip.present? && !l.strip.start_with?('#') }
         }.merge(JobResilience.static(source, class_name))
+        state_access = StateAccessScanner.scan(source)
+        metadata[:state_access] = state_access if state_access
+        metadata
       end
 
       # `retry_config`'s retry_on entries from the resilience facts (W-4).

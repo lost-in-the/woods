@@ -721,4 +721,45 @@ RSpec.describe Woods::Extractors::ServiceExtractor do
         .not_to include(:inheritance)
     end
   end
+
+  describe 'state_access metadata' do
+    it 'captures initialize reads, transactions, locks, reloads, read shapes, and bulk writes' do
+      path = create_file('app/services/fulfillment_service.rb', <<~RUBY)
+        class FulfillmentService
+          def initialize(request_id)
+            @request = Request.find(request_id)
+          end
+
+          def call
+            @request.with_lock do
+              Item.where(request_id: @request.id).update_all(shipped: true)
+            end
+          end
+        end
+      RUBY
+
+      state = described_class.new.extract_service_file(path).metadata[:state_access]
+
+      expect(state).to include(
+        initialize_ivars: ['@request'],
+        initialize_reads: ['Request.find'],
+        transactions: [{ receiver: '@request', method: 'with_lock', line: 7 }],
+        locks: [{ receiver: '@request', method: 'with_lock', line: 7 }],
+        database_read_shapes: { point_lookup: ['find'], scan_or_aggregate: ['where'] },
+        callback_bypassing_writes: ['update_all']
+      )
+    end
+
+    it 'omits state_access on pure services without state signals' do
+      path = create_file('app/services/math_service.rb', <<~RUBY)
+        class MathService
+          def call(x)
+            x * 2
+          end
+        end
+      RUBY
+
+      expect(described_class.new.extract_service_file(path).metadata).not_to have_key(:state_access)
+    end
+  end
 end

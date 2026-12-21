@@ -636,6 +636,10 @@ class PageView < AnalyticsRecord; end   # metadata[:database] => "analytics"
 - Extracts public entry points (`call`, `perform`, `execute`, `run`), custom error classes, and dependency references
 - File-based discovery (not class introspection), so it catches services with non-standard superclasses
 - `initialize_params` describes declared names, default presence and keyword status from Ruby syntax. Nested/comma-bearing defaults are not evaluated or treated as parameters; named rest, keyword-rest and block parameters retain their names. Anonymous forwarding has no name to report; malformed source produces an empty parameter list.
+- `state_access` (present only when non-empty) captures static Prism sightings of `initialize_ivars`,
+  `initialize_reads`, `transactions`, `locks`, `reloads`, `database_read_shapes` (`point_lookup` vs
+  `scan_or_aggregate`), and `callback_bypassing_writes` (`update_all`, `delete_all`, `insert_all`, `upsert_all`,
+  `update_column`, etc.).
 
 **Example output (abbreviated):**
 
@@ -665,6 +669,8 @@ class PageView < AnalyticsRecord; end   # metadata[:database] => "analytics"
 - `perform_params` uses the same syntax-aware signature parsing as service initializers and preserves its `name`, `splat` (`single`/`double`/null), and `has_default` fields. Keyword defaults do not invent additional argument names.
 - Records what triggers this job (reverse lookup via dependency graph after extraction)
 - Supports both ActiveJob and Sidekiq native workers
+- Records `state_access` (when non-empty) with the same static Prism concurrency, reload, read-shape, and
+  callback-bypassing-write sightings as `ServiceExtractor`.
 - **Generated job classes (included in Woods 2.2).** A class macro can build a job with `Class.new` and bind it with `const_set`, so `Widget::SyncNowWorker` exists at runtime with no declaration in any file. Such a class becomes a job unit when its generator is application code:
 
   | Field | Value |
