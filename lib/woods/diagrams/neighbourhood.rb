@@ -22,10 +22,8 @@ module Woods
 
       Edge = Struct.new(:from, :from_type, :via, :to, :to_type, :reached_type, keyword_init: true)
 
-      # @return [Array<Edge>] the edges drawn, after the filters
-      def edges
-        @edges ||= collect.select { |edge| keep_type?(edge) && keep_via?(edge) }
-      end
+      # @return [Array<Edge>] the edges drawn, filtered per hop during traversal
+      def edges = @edges ||= collect
 
       private
 
@@ -99,9 +97,11 @@ module Woods
           key = [edge.from, edge.from_type, edge.via, edge.to, edge.to_type]
           next if seen.key?(key)
 
-          seen[key] = edge
           reached = [edge.from, edge.from_type] == node ? [edge.to, edge.to_type] : [edge.from, edge.from_type]
           edge.reached_type = reached.last
+          next unless keep_type?(edge) && keep_via?(edge)
+
+          seen[key] = edge
           reached
         end
       end
