@@ -1410,9 +1410,11 @@ module Woods
       def extract_foreign_keys(model, foreign_keys = table_foreign_keys(model))
         Array(foreign_keys).map do |fk|
           entry = { from_table: fk.from_table.to_s, to_table: fk.to_table.to_s, column: fk.column.to_s }
-          entry[:primary_key] = fk.primary_key.to_s if fk.respond_to?(:primary_key) && fk.primary_key
+          pk = fk.respond_to?(:primary_key) ? fk.primary_key&.to_s : nil
+          entry[:primary_key] = pk if pk && !pk.empty? && pk != 'id'
           %i[on_delete on_update].each do |action|
-            entry[action] = fk.public_send(action)&.to_s if fk.respond_to?(action)
+            value = fk.respond_to?(action) ? fk.public_send(action) : nil
+            entry[action] = value.to_s if value
           end
           entry[:deferrable] = fk.deferrable.to_s if fk.respond_to?(:deferrable) && fk.deferrable
           entry

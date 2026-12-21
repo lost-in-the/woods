@@ -2385,8 +2385,12 @@ RSpec.describe Woods::Extractors::ModelExtractor do
       connection = double('Connection')
       stub_pool_connection(model, connection)
       allow(connection).to receive(:foreign_keys).with('invoices').and_return(
-        [double('FK', from_table: 'invoices', column: 'account_id', to_table: 'accounts',
-                      primary_key: 'uuid', on_delete: :cascade, on_update: nil, deferrable: :deferred)]
+        [
+          double('FK', from_table: 'invoices', column: 'account_id', to_table: 'accounts',
+                       primary_key: 'uuid', on_delete: :cascade, on_update: nil, deferrable: :deferred),
+          double('FK', from_table: 'invoices', column: 'region_id', to_table: 'regions',
+                       primary_key: 'id', on_delete: nil, on_update: nil, deferrable: false)
+        ]
       )
       allow(extractor).to receive_messages(extract_included_modules: [], extract_extended_modules: [])
 
@@ -2403,8 +2407,11 @@ RSpec.describe Woods::Extractors::ModelExtractor do
         ]
       )
       expect(metadata[:foreign_keys]).to eq(
-        [{ from_table: 'invoices', to_table: 'accounts', column: 'account_id',
-           primary_key: 'uuid', on_delete: 'cascade', on_update: nil, deferrable: 'deferred' }]
+        [
+          { from_table: 'invoices', to_table: 'accounts', column: 'account_id',
+            primary_key: 'uuid', on_delete: 'cascade', deferrable: 'deferred' },
+          { from_table: 'invoices', to_table: 'regions', column: 'region_id' }
+        ]
       )
     end
 
