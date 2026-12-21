@@ -196,9 +196,64 @@ RSpec.describe Woods::SessionTracer::SessionFlowAssembler do
       job_effects = doc.side_effects.select { |e| e[:type] == :job }
       expect(job_effects.size).to eq(1)
       expect(job_effects[0][:identifier]).to eq('SyncOrderJob')
+      expect(job_effects[0][:scope]).to eq(:controller)
+      expect(doc.to_markdown).to include('controller-level dependency of OrdersController#create')
+      expect(doc.to_context).to include('controller-level dependency of OrdersController#create')
 
       # Jobs should NOT be in context pool
       expect(doc.context_pool).not_to have_key('SyncOrderJob')
+    end
+
+    context 'when precomputed action flows exist on disk' do
+      def write_flow(controller, action, steps:)
+        flows_dir = File.join(index_dir, 'flows')
+        FileUtils.mkdir_p(flows_dir)
+        filename = Woods::FilenameUtils.flow_filename(controller, action)
+        File.write(
+          File.join(flows_dir, filename),
+          JSON.generate(entry_point: "#{controller}##{action}", max_depth: 3, steps: steps)
+        )
+      end
+
+      it 'scopes async side effects to jobs and mailers reached by that action flow' do
+        write_flow('OrdersController', 'index', steps: [
+                     { unit: 'OrdersController#index', type: 'controller', operations: [] }
+                   ])
+        write_flow('OrdersController', 'create', steps: [
+                     { unit: 'OrdersController#create', type: 'controller',
+                       operations: [{ type: 'async', target: 'SyncOrderJob', method: 'perform_later' }] },
+                     { unit: 'SyncOrderJob#perform', type: 'job', operations: [] }
+                   ])
+
+        record_request('sess1', controller: 'OrdersController', action: 'index', path: '/orders')
+        record_request('sess1', controller: 'OrdersController', action: 'create',
+                                method: 'POST', path: '/orders', status: 302)
+
+        doc = assembler.assemble('sess1', depth: 1)
+
+        expect(doc.steps[0][:side_effects]).to eq([])
+        expect(doc.steps[1][:side_effects]).to eq(
+          [{ type: :job, identifier: 'SyncOrderJob', trigger_step: 'OrdersController#create', scope: :action }]
+        )
+        expect(doc.side_effects).to eq(doc.steps[1][:side_effects])
+        expect(doc.to_markdown).to include('triggered by OrdersController#create')
+        expect(doc.to_markdown).not_to include('OrdersController#index)')
+      end
+
+      it 'degrades cleanly to controller-level attribution when a flow file is corrupt or mismatched' do
+        flows_dir = File.join(index_dir, 'flows')
+        FileUtils.mkdir_p(flows_dir)
+        File.write(File.join(flows_dir, Woods::FilenameUtils.flow_filename('OrdersController', 'create')), '{broken')
+
+        record_request('sess1', controller: 'OrdersController', action: 'create',
+                                method: 'POST', path: '/orders')
+
+        doc = assembler.assemble('sess1', depth: 1)
+
+        expect(doc.side_effects).to eq(
+          [{ type: :job, identifier: 'SyncOrderJob', trigger_step: 'OrdersController#create', scope: :controller }]
+        )
+      end
     end
 
     it 'builds a dependency map' do

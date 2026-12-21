@@ -120,7 +120,7 @@ module Woods
           lines << '### Side Effects'
           lines << ''
           @side_effects.each do |effect|
-            lines << "- #{effect[:type]}: #{effect[:identifier]} (triggered by #{effect[:trigger_step]})"
+            lines << "- #{effect[:type]}: #{effect[:identifier]} (#{effect_attribution(effect)})"
           end
           lines << ''
         end
@@ -195,7 +195,7 @@ module Woods
         if @side_effects.any?
           lines << '<side_effects>'
           @side_effects.each do |effect|
-            lines << "#{effect[:identifier]} (triggered by #{effect[:trigger_step]}, #{effect[:type]})"
+            lines << "#{effect[:identifier]} (#{effect_attribution(effect)}, #{effect[:type]})"
           end
           lines << '</side_effects>'
         end
@@ -214,6 +214,14 @@ module Woods
       end
 
       private
+
+      def effect_attribution(effect)
+        if effect[:scope].to_s == 'controller'
+          "controller-level dependency of #{effect[:trigger_step]}"
+        else
+          "triggered by #{effect[:trigger_step]}"
+        end
+      end
 
       # Escape a value for use inside a double-quoted attribute in
       # {#to_context}'s markup.

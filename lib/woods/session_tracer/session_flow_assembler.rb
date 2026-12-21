@@ -2,6 +2,8 @@
 
 require 'json'
 require 'set'
+require_relative '../filename_utils'
+require_relative '../index_file'
 require_relative '../token_utils'
 require_relative 'session_flow_document'
 require_relative 'unit_resolver'
@@ -60,6 +62,7 @@ module Woods
         dependency_map = {}
         seen_units = Set.new
         resolver = UnitResolver.new(@reader)
+        flow_cache = {}
 
         requests.each_with_index do |req, idx|
           step = build_step(req, idx)
@@ -81,7 +84,7 @@ module Woods
 
           step[:unit_refs] = [controller_id]
           deps = resolve_dependencies(controller_id, seen_units, context_pool,
-                                      side_effects, step, dependency_map, depth, resolver)
+                                      side_effects, step, dependency_map, depth, resolver, flow_cache)
           step[:unit_refs].concat(deps)
         end
 
@@ -113,12 +116,19 @@ module Woods
 
       # Resolve dependencies for a unit, separating sync deps from async side effects.
       #
+      # When a precomputed flow exists for the step's `Controller#action`,
+      # async side effects are scoped strictly to jobs/mailers reached by that
+      # action's flow (`scope: :action`). Otherwise controller-wide async
+      # dependencies are retained and labeled `scope: :controller` so callers
+      # do not mistake a controller-wide edge for an action-proven trigger.
+      #
       # @return [Array<String>] Non-async dependency identifiers added
       # rubocop:disable-next Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/ParameterLists, Metrics/PerceivedComplexity
       def resolve_dependencies(unit_id, seen_units, context_pool,
-                               side_effects, step, dependency_map, depth, resolver)
+                               side_effects, step, dependency_map, depth, resolver, flow_cache)
         graph = @reader.dependency_graph
         dep_ids = graph.dependencies_of(unit_id, type: :controller)
+        action_async = precomputed_async_targets(step[:controller], step[:action], flow_cache)
         added = []
 
         dep_ids.each do |dep_id|
@@ -128,10 +138,13 @@ module Woods
           dep_type = dep_unit['type']&.to_s
 
           if ASYNC_TYPES.include?(dep_type)
+            next if action_async && !action_async.include?(dep_id)
+
             effect = {
               type: dep_type.to_sym,
               identifier: dep_id,
-              trigger_step: "#{step[:controller]}##{step[:action]}"
+              trigger_step: "#{step[:controller]}##{step[:action]}",
+              scope: action_async ? :action : :controller
             }
             side_effects << effect
             step[:side_effects] << effect
@@ -152,6 +165,62 @@ module Woods
         dependency_map[unit_id] = all_deps if all_deps.any?
 
         added
+      end
+
+      # Async unit identifiers (`job` / `mailer`) reached by a precomputed flow
+      # for `controller#action`, or nil when no valid precomputed flow exists.
+      def precomputed_async_targets(controller, action, cache)
+        return nil unless @reader.respond_to?(:payload_dir)
+        return nil if controller.to_s.empty? || action.to_s.empty?
+
+        entry_point = "#{controller}##{action}"
+        return cache[entry_point] if cache.key?(entry_point)
+
+        cache[entry_point] = read_flow_async_targets(controller, action, entry_point)
+      end
+
+      def read_flow_async_targets(controller, action, entry_point)
+        relative = File.join('flows', Woods::FilenameUtils.flow_filename(controller, action))
+        text = Woods::IndexFile.read_if_present(@reader.payload_dir, relative)
+        return nil unless text
+
+        data = Woods::IndexFile.parse_json(text, relative, expect: Hash)
+        return nil unless data['entry_point'] == entry_point && data['steps'].is_a?(Array)
+
+        collect_flow_async_targets(data['steps'])
+      rescue JSON::ParserError, EncodingError, SystemCallError, IOError, Woods::IndexFile::Refused
+        nil
+      end
+
+      def collect_flow_async_targets(steps)
+        targets = Set.new
+        steps.each do |flow_step|
+          next unless flow_step.is_a?(Hash)
+
+          if ASYNC_TYPES.include?(flow_step['type'].to_s)
+            unit_name = flow_step['unit'].to_s.split('#', 2).first
+            targets.add(unit_name) unless unit_name.empty?
+          end
+          collect_operation_async_targets(flow_step['operations'], targets)
+        end
+        targets
+      end
+
+      def collect_operation_async_targets(operations, targets)
+        pending = Array(operations).dup
+        while (op = pending.pop)
+          next unless op.is_a?(Hash)
+
+          record_async_operation(op, targets)
+          %w[operations then_ops else_ops].each { |key| pending.concat(Array(op[key])) if op[key].is_a?(Array) }
+        end
+      end
+
+      def record_async_operation(operation, targets)
+        return unless operation['type'] == 'async' || operation['mailer_action']
+
+        target = operation['target'].to_s.delete_prefix('::')
+        targets.add(target) unless target.empty?
       end
 
       # Expand transitive dependencies (depth 2+).
