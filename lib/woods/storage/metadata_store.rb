@@ -579,10 +579,7 @@ module Woods
         def transaction(&block)
           return yield if @db.transaction_active?
 
-          @db.transaction(:immediate, &block)
-        rescue StandardError
-          rollback_owned_transaction!
-          raise
+          run_owned_immediate_transaction(&block)
         end
 
         # Reads only grouped type counts from the local SQLite database.
@@ -596,6 +593,13 @@ module Woods
         end
 
         private
+
+        def run_owned_immediate_transaction(&block)
+          @db.transaction(:immediate, &block)
+        rescue StandardError
+          rollback_owned_transaction!
+          raise
+        end
 
         # Bounded retry around a contended standalone write, mirroring
         # {Woods::Temporal::SnapshotStore#with_lock_retry}: SQLite skips the

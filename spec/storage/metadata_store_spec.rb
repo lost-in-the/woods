@@ -481,6 +481,16 @@ RSpec.describe Woods::Storage::MetadataStore do
 
           expect(store.count).to eq(1)
         end
+
+        it 'leaves a caller-owned transaction open after a rescued nested error' do
+          db.transaction(:immediate) do
+            store.store('User', { type: 'model' })
+            expect { store.transaction { raise IOError, 'inner failure' } }.to raise_error(IOError, 'inner failure')
+            expect(db.transaction_active?).to be(true)
+          end
+
+          expect(store.all_identifiers).to eq(['User'])
+        end
       end
 
       # L22 — the type column backs find_by_type, but an absent key fell

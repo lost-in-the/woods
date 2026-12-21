@@ -35,22 +35,22 @@ module Woods
         @connection = connection
       end
 
-      # Whether the current schema migrations ledger exists and no pre-rename
-      # legacy ledger remains to be adopted. Read-only check used to avoid
-      # acquiring a write lock on already-migrated boots.
+      # Whether the current ledger is already authoritative. Warn if a
+      # leftover legacy ledger also exists, without acquiring a write lock.
       #
       # @return [Boolean]
       def ready?
-        table_exists?(TABLE_NAME) && !table_exists?(LEGACY_TABLE_NAME)
+        return false unless table_exists?(TABLE_NAME)
+
+        warn_about_both_ledgers if table_exists?(LEGACY_TABLE_NAME)
+        true
       end
 
       # Create the schema migrations table if it does not exist.
       #
       # Adopts a pre-rename ledger first, so applied versions carried over from
       # the `codebase_index` era are honoured instead of replayed. When the
-      # current ledger already exists and no legacy ledger remains, returns
-      # without issuing DDL so read-only/already-migrated boots take no write
-      # lock.
+      # current ledger already exists, returns without issuing DDL.
       #
       # @return [void]
       def ensure_table!
@@ -110,13 +110,14 @@ module Woods
       def adopt_legacy_table!
         return unless table_exists?(LEGACY_TABLE_NAME)
 
-        if table_exists?(TABLE_NAME)
-          warn "[woods] both #{LEGACY_TABLE_NAME} and #{TABLE_NAME} exist; using #{TABLE_NAME} and " \
-               "leaving the legacy ledger in place — drop #{LEGACY_TABLE_NAME} once its versions are reconciled"
-          return
-        end
+        return if ready?
 
         @connection.execute("ALTER TABLE #{LEGACY_TABLE_NAME} RENAME TO #{TABLE_NAME}")
+      end
+
+      def warn_about_both_ledgers
+        warn "[woods] both #{LEGACY_TABLE_NAME} and #{TABLE_NAME} exist; using #{TABLE_NAME} and " \
+             "leaving the legacy ledger in place — drop #{LEGACY_TABLE_NAME} once its versions are reconciled"
       end
 
       # @param name [String] Table name

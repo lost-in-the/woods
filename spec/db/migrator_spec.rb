@@ -89,6 +89,54 @@ RSpec.describe Woods::Db::Migrator do
       expect(db).not_to have_received(:transaction)
     end
 
+    it 'warns about both ledgers without waiting for the writer lock on an already-migrated database' do
+      Dir.mktmpdir('woods-migrator-dual-ledger') do |dir|
+        path = File.join(dir, 'woods.sqlite3')
+        writer = SQLite3::Database.new(path)
+        reader = SQLite3::Database.new(path)
+        reader.busy_timeout = 1
+        described_class.new(connection: writer).migrate!
+        writer.execute('CREATE TABLE codebase_index_schema_migrations (version INTEGER PRIMARY KEY)')
+
+        writer.transaction(:immediate) do
+          expect { expect(described_class.new(connection: reader).migrate!).to be_empty }
+            .to output(/both codebase_index_schema_migrations and woods_schema_migrations exist/).to_stderr
+        end
+      ensure
+        reader&.close
+        writer&.close
+      end
+    end
+
+    it 'does not report migrations another connection committed during a retry' do
+      Dir.mktmpdir('woods-migrator-retry') do |dir|
+        path = File.join(dir, 'woods.sqlite3')
+        first = SQLite3::Database.new(path)
+        second = SQLite3::Database.new(path)
+        contender = described_class.new(connection: first)
+        winner = described_class.new(connection: second)
+        fail_commit = true
+        allow(first).to receive(:commit).and_wrap_original do |commit|
+          if fail_commit
+            fail_commit = false
+            raise SQLite3::BusyException, 'simulated busy commit'
+          end
+
+          commit.call
+        end
+        allow(first).to receive(:rollback).and_wrap_original do |rollback|
+          rollback.call
+          expect(winner.migrate!).to eq([1, 2, 3, 4, 5, 6, 7])
+        end
+
+        expect(contender.migrate!).to be_empty
+        expect(contender.schema_version.applied_versions).to eq([1, 2, 3, 4, 5, 6, 7])
+      ensure
+        second&.close
+        first&.close
+      end
+    end
+
     it 'serializes concurrent migrations across separate SQLite connections' do
       Dir.mktmpdir('woods-migrator-concurrency') do |dir|
         db_path = File.join(dir, 'woods.sqlite3')

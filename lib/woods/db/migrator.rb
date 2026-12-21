@@ -79,6 +79,7 @@ module Woods
       def apply_migration(migration)
         applied = false
         with_immediate_transaction do
+          applied = false
           unless @schema_version.applied?(migration::VERSION)
             migration.up(@connection)
             @schema_version.record_version(migration::VERSION)
@@ -95,9 +96,7 @@ module Woods
       def ensure_schema_version_table!
         return if with_lock_retry { @schema_version.ready? }
 
-        with_immediate_transaction do
-          @schema_version.ensure_table! unless @schema_version.ready?
-        end
+        with_immediate_transaction { @schema_version.ensure_table! }
       end
 
       def with_immediate_transaction(&block)
