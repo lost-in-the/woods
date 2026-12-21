@@ -216,8 +216,11 @@ module Woods
       private
 
       def effect_attribution(effect)
-        if effect[:scope].to_s == 'controller'
+        case effect[:scope].to_s
+        when 'controller'
           "controller-level dependency of #{effect[:trigger_step]}"
+        when 'action'
+          "possible side effect of #{effect[:trigger_step]}"
         else
           "triggered by #{effect[:trigger_step]}"
         end

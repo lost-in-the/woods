@@ -212,14 +212,17 @@ module Woods
           next unless op.is_a?(Hash)
 
           record_async_operation(op, targets)
-          %w[operations then_ops else_ops].each { |key| pending.concat(Array(op[key])) if op[key].is_a?(Array) }
+          %w[nested operations then_ops else_ops].each { |key| pending.concat(Array(op[key])) if op[key].is_a?(Array) }
         end
       end
 
       def record_async_operation(operation, targets)
-        return unless operation['type'] == 'async' || operation['mailer_action']
-
-        target = operation['target'].to_s.delete_prefix('::')
+        raw = if operation['mailer_action']
+                operation['mailer_action'].to_s.split('#', 2).first
+              elsif operation['type'] == 'async'
+                operation['target'].to_s.split('.', 2).first
+              end
+        target = raw.to_s.delete_prefix('::')
         targets.add(target) unless target.empty?
       end
 

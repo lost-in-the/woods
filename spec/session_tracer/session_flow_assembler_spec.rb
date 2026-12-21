@@ -236,8 +236,63 @@ RSpec.describe Woods::SessionTracer::SessionFlowAssembler do
           [{ type: :job, identifier: 'SyncOrderJob', trigger_step: 'OrdersController#create', scope: :action }]
         )
         expect(doc.side_effects).to eq(doc.steps[1][:side_effects])
-        expect(doc.to_markdown).to include('triggered by OrdersController#create')
+        expect(doc.to_markdown).to include('possible side effect of OrdersController#create')
+        expect(doc.to_context).to include('possible side effect of OrdersController#create')
+        expect(doc.to_markdown).not_to include('triggered by OrdersController#create')
+        expect(doc.to_context).not_to include('triggered by OrdersController#create')
         expect(doc.to_markdown).not_to include('OrdersController#index)')
+      end
+
+      it 'labels mutually exclusive conditional branches as possible side effects in markdown and context' do
+        write_index_unit('OrderMailer', type: 'mailer',
+                                        source_code: "class OrderMailer < ApplicationMailer\n  def failed; end\nend")
+        write_index_files('mailer' => ['OrderMailer'])
+        write_manifest('controllers' => 1, 'models' => 2, 'services' => 1, 'jobs' => 1, 'mailers' => 1)
+        unit_struct = Struct.new(:identifier, :type, :file_path, :namespace, :dependencies, keyword_init: true)
+        orders_deps = [{ target: 'Order' }, { target: 'OrderPolicy' }, { target: 'SyncOrderJob' },
+                       { target: 'OrderMailer' }]
+        graph.register(unit_struct.new(identifier: 'OrdersController', type: :controller, file_path: 'a',
+                                       namespace: nil, dependencies: orders_deps))
+        graph.register(unit_struct.new(identifier: 'OrderMailer', type: :mailer, file_path: 'f', namespace: nil,
+                                       dependencies: []))
+        write_graph(graph)
+        write_flow('OrdersController', 'create', steps: [
+                     {
+                       unit: 'OrdersController#create',
+                       type: 'controller',
+                       operations: [
+                         {
+                           type: 'conditional',
+                           kind: 'if',
+                           condition: 'order.paid?',
+                           then_ops: [{ type: 'async', target: 'SyncOrderJob', method: 'perform_later' }],
+                           else_ops: [{ type: 'call', mailer_action: 'OrderMailer#failed' }]
+                         }
+                       ]
+                     }
+                   ])
+
+        record_request('sess1', controller: 'OrdersController', action: 'create',
+                                method: 'POST', path: '/orders', status: 302)
+
+        doc = assembler.assemble('sess1', depth: 1)
+
+        expect(doc.side_effects).to eq(
+          [
+            { type: :job, identifier: 'SyncOrderJob', trigger_step: 'OrdersController#create', scope: :action },
+            { type: :mailer, identifier: 'OrderMailer', trigger_step: 'OrdersController#create', scope: :action }
+          ]
+        )
+        expect(doc.to_markdown).to include(
+          '- job: SyncOrderJob (possible side effect of OrdersController#create)',
+          '- mailer: OrderMailer (possible side effect of OrdersController#create)'
+        )
+        expect(doc.to_context).to include(
+          'SyncOrderJob (possible side effect of OrdersController#create, job)',
+          'OrderMailer (possible side effect of OrdersController#create, mailer)'
+        )
+        expect(doc.to_markdown).not_to include('triggered by')
+        expect(doc.to_context).not_to include('triggered by')
       end
 
       it 'degrades cleanly to controller-level attribution when a flow file is corrupt or mismatched' do
