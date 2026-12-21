@@ -18,6 +18,8 @@ require 'woods/rake_helpers'
 # the generation manifest as `extractor_timings` (LOS-130). A field run can
 # then say which family pays for a slow extraction without a profiler.
 RSpec.describe Woods::Extractor, 'extractor timings' do
+  include_context 'isolated Woods runtime'
+
   let(:tmpdir) { Dir.mktmpdir('woods_timings') }
   let(:rails_root) { Pathname.new(tmpdir) }
   let(:output_dir) { File.join(tmpdir, 'output') }
@@ -58,7 +60,6 @@ RSpec.describe Woods::Extractor, 'extractor timings' do
 
   after do
     FileUtils.rm_rf(tmpdir)
-    Woods.configuration = Woods::Configuration.new
     Woods::ModelNameCache.reset!
   end
 

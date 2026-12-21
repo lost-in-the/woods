@@ -14,6 +14,8 @@ require 'woods'
 require 'woods/extractor'
 
 RSpec.describe Woods::Extractor, 'concurrent extraction' do
+  include_context 'isolated Woods runtime'
+
   let(:tmpdir) { Dir.mktmpdir('woods_test') }
   let(:rails_root) { Pathname.new(tmpdir) }
   let(:output_dir) { File.join(tmpdir, 'output') }
@@ -35,7 +37,6 @@ RSpec.describe Woods::Extractor, 'concurrent extraction' do
 
   after do
     FileUtils.rm_rf(tmpdir)
-    Woods.configuration = Woods::Configuration.new
     Woods::ModelNameCache.reset!
   end
 

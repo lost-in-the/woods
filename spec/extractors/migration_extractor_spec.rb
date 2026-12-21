@@ -174,10 +174,30 @@ RSpec.describe Woods::Extractors::MigrationExtractor do
       expect(units.first.metadata[:database]).to eq('cable')
     end
 
+    it 'uses the logical secondary directory name for migrations in an in-app directory alias' do
+      create_file('db/shared_migrations/20240101000000_create_invoices.rb', <<~RUBY)
+        class CreateInvoices < ActiveRecord::Migration[7.1]
+          def change
+            create_table :invoices
+          end
+        end
+      RUBY
+      File.symlink('shared_migrations', Rails.root.join('db/billing_migrate'))
+
+      units = described_class.new.extract_all
+      expect(units.map(&:identifier)).to eq(['billing:CreateInvoices'])
+      expect(units.first.metadata[:database]).to eq('billing')
+    end
+
     it 'keeps same-named migrations distinct across primary and secondary DBs during full and incremental runs' do
       require 'active_support/core_ext/time/calculations'
+      require 'woods'
       require 'woods/extractor'
       require 'woods/mcp/index_reader'
+
+      configuration = Woods::Configuration.new
+      configuration.concurrent_extraction = true
+      allow(Woods).to receive(:configuration).and_return(configuration)
 
       primary_rel = 'db/migrate/20240101000000_create_events.rb'
       billing_rel = 'db/billing_migrate/20240201000000_create_events.rb'

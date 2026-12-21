@@ -1508,11 +1508,11 @@ expanded mailer and schedule identities in an existing index.
 
 ### MigrationExtractor
 
-**What it captures:** ActiveRecord migration files from `db/migrate` and multi-DB `db/*_migrate` directories.
+**What it captures:** ActiveRecord migration files from `db/migrate` and multi-DB `db/?*_migrate` directories.
 Extracts DDL metadata, affected tables, risk indicators, and reversibility.
 
 **Key details:**
-- Scans `db/migrate/*.rb` and `db/*_migrate/*.rb`.
+- Scans `db/migrate/*.rb` and `db/?*_migrate/*.rb`, which requires a nonempty database name for secondary directories.
   Primary migrations in `db/migrate` keep their bare class-name identifier, such as `CreateEvents`.
   Secondary migrations in `db/<name>_migrate` get a stable `<name>:<ClassName>` ID, such as `billing:CreateEvents`.
   They also record the database name in `metadata[:database]`.
@@ -1594,7 +1594,7 @@ namespace.
 - Edges: table → table for each foreign key (`via: :foreign_key`). Inbound: model → table (`via: :table`), migration → table (`via: :migrates`), view → table (`via: :view_source`), external consumer → table (`via: :reads_table`, `via: :writes_table`)
 - The unit has no `file_path`. The live schema is its source
 - Table units score zero in PageRank and are left out of the hub, orphan, dead-end and cross-database lists. `graph_analysis.json` lists tables no model reads under `unmodelled_tables`
-- Incremental runs refresh the entire extractor on changes to schema dumps or files in `db/migrate` or `db/*_migrate`.
+- Incremental runs refresh the entire extractor on changes to schema dumps or files in `db/migrate` or `db/?*_migrate`.
   Changes to files under `app/models` can also trigger this refresh.
   The same refresh re-runs migrations, database views and external consumers.
   A model whose `table` edge then disagrees with the live schema is re-extracted; other models are left alone.
@@ -1634,7 +1634,7 @@ namespace.
   When nothing tells them apart, the reason is also `not defined in the model or its concerns`.
 - The file method returns an array, like `ScheduledJobExtractor`, so it cannot use incremental file-based dispatch.
   Any `.rb` change under the scanned model directories triggers a wholesale refresh.
-  Changes to `db/schema.rb`, `db/structure.sql`, `db/migrate/**` or `db/*_migrate/**` also trigger a wholesale refresh.
+  Changes to `db/schema.rb`, `db/structure.sql`, `db/migrate/**` or `db/?*_migrate/**` also trigger a wholesale refresh.
   This keeps the recorded columns written by callbacks aligned with the schema.
 
 ---

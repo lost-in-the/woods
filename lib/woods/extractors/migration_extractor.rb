@@ -162,8 +162,10 @@ module Woods
       end
 
       def secondary_migration_database(file_path)
-        root = File.realpath(Rails.root.to_s)
-        full = File.realpath(File.expand_path(file_path.to_s, root))
+        # The configured directory names the database. SourceFile has already
+        # checked the resolved path independently before reading the file.
+        root = File.expand_path(Rails.root.to_s)
+        full = File.expand_path(file_path.to_s, root)
         relative = Pathname.new(full).relative_path_from(Pathname.new(root)).to_s
         match = SECONDARY_MIGRATE_PATTERN.match(relative)
         match ? match[1] : nil
