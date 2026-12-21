@@ -34,14 +34,16 @@ RSpec.describe Woods::Extractors::StateAccessScanner do
       result = described_class.scan(source)
 
       expect(result[:initialize_ivars]).to eq(%w[@distribution @request])
-      expect(result[:initialize_reads]).to eq(['Request.find'])
-      expect(result[:transactions]).to eq([{ receiver: 'ActiveRecord::Base', method: 'transaction', line: 8 }])
-      expect(result[:locks]).to eq([{ receiver: 'Request.find(@request.id)', method: 'lock!', line: 9 }])
-      expect(result[:reloads]).to eq([{ receiver: '@request', method: 'reload', line: 10 }])
-      expect(result[:database_read_shapes]).to eq(point_lookup: ['find'])
+      expect(result[:initialize_read_candidates]).to eq(['Request.find'])
+      expect(result[:transaction_candidates]).to eq(
+        [{ receiver: 'ActiveRecord::Base', method: 'transaction', line: 8 }]
+      )
+      expect(result[:lock_candidates]).to eq([{ receiver: 'Request.find(@request.id)', method: 'lock!', line: 9 }])
+      expect(result[:reload_candidates]).to eq([{ receiver: '@request', method: 'reload', line: 10 }])
+      expect(result[:read_shape_candidates]).to eq(point_lookup: ['find'])
     end
 
-    it 'records with_lock as both a transaction and a lock on the exact receiver' do
+    it 'records with_lock as both a transaction and a lock candidate on the exact receiver' do
       source = <<~RUBY
         class SafeFulfillmentService
           def initialize(request)
@@ -58,9 +60,39 @@ RSpec.describe Woods::Extractors::StateAccessScanner do
 
       result = described_class.scan(source)
 
-      expect(result[:transactions]).to eq([{ receiver: '@request', method: 'with_lock', line: 7 }])
-      expect(result[:locks]).to eq([{ receiver: '@request', method: 'with_lock', line: 7 }])
-      expect(result[:callback_bypassing_writes]).to eq(['update_column'])
+      expect(result[:transaction_candidates]).to eq([{ receiver: '@request', method: 'with_lock', line: 7 }])
+      expect(result[:lock_candidates]).to eq([{ receiver: '@request', method: 'with_lock', line: 7 }])
+      expect(result[:callback_bypassing_write_candidates]).to eq(['update_column'])
+    end
+
+    it 'excludes update_attribute (which runs callbacks) while capturing update_column' do
+      source = <<~RUBY
+        class StatusUpdateService
+          def call(record)
+            record.update_attribute(:status, 'queued')
+            record.update_column(:synced_at, Time.current)
+          end
+        end
+      RUBY
+
+      result = described_class.scan(source)
+
+      expect(result[:callback_bypassing_write_candidates]).to eq(['update_column'])
+    end
+
+    it 'labels plain-Ruby name matches as read_shape_candidates rather than proven DB reads' do
+      source = <<~RUBY
+        class TallyService
+          def call(items)
+            items.count
+          end
+        end
+      RUBY
+
+      result = described_class.scan(source)
+
+      expect(result).to eq(read_shape_candidates: { scan_or_aggregate: ['count'] })
+      expect(result).not_to have_key(:database_read_shapes)
     end
 
     it 'separates point lookups from scans/aggregates and captures callback-bypassing SQL writes' do
@@ -77,11 +109,11 @@ RSpec.describe Woods::Extractors::StateAccessScanner do
 
       result = described_class.scan(source)
 
-      expect(result[:database_read_shapes]).to eq(
+      expect(result[:read_shape_candidates]).to eq(
         point_lookup: ['find_by!'],
         scan_or_aggregate: %w[count where]
       )
-      expect(result[:callback_bypassing_writes]).to eq(%w[insert_all update_all])
+      expect(result[:callback_bypassing_write_candidates]).to eq(%w[insert_all update_all])
     end
 
     it 'ignores comments, strings, deferred lambdas/procs, defined?, and nested defs inside initialize' do

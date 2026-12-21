@@ -1354,10 +1354,10 @@ RSpec.describe Woods::Extractors::JobExtractor do
       state = described_class.new.extract_job_file(path).metadata[:state_access]
 
       expect(state).to include(
-        locks: [{ receiver: 'Account', method: 'lock', line: 5 }],
-        reloads: [{ receiver: 'account', method: 'reload', line: 6 }],
-        database_read_shapes: { point_lookup: ['find'], scan_or_aggregate: %w[count where] },
-        callback_bypassing_writes: ['delete_all']
+        lock_candidates: [{ receiver: 'Account', method: 'lock', line: 5 }],
+        reload_candidates: [{ receiver: 'account', method: 'reload', line: 6 }],
+        read_shape_candidates: { point_lookup: ['find'], scan_or_aggregate: %w[count where] },
+        callback_bypassing_write_candidates: ['delete_all']
       )
     end
   end

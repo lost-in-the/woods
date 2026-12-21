@@ -4,13 +4,22 @@ require_relative '../parse_cache'
 
 module Woods
   module Extractors
-    # Extracts static syntactic state-access, concurrency, and query-shape facts
-    # from Ruby service and job source code using Prism (via {ParseCache}).
+    # Extracts static syntactic state-access, concurrency, and query-shape
+    # candidates from Ruby service and job source code using Prism (via
+    # {ParseCache}).
     #
-    # Connects pre-transaction state loads (`initialize_ivars`, `initialize_reads`),
-    # transaction and lock boundaries (`transactions`, `locks`), receiver refresh
-    # calls (`reloads`), read selection shapes (`database_read_shapes`), and
-    # callback-bypassing SQL writes (`callback_bypassing_writes`).
+    # Connects syntactic pre-transaction ivar writes (`initialize_ivars`) with
+    # static method-name candidates for pre-transaction reads
+    # (`initialize_read_candidates`), transaction and lock boundaries
+    # (`transaction_candidates`, `lock_candidates`), receiver refresh calls
+    # (`reload_candidates`), read selection shapes (`read_shape_candidates`),
+    # and callback-bypassing SQL writes (`callback_bypassing_write_candidates`).
+    #
+    # Because receivers are not type-resolved, every `*_candidates` field is a
+    # static name match rather than proof of an Active Record query or lock
+    # (for example, `items.count` matches `count`). `update_attribute` is
+    # excluded from `CALLBACK_BYPASSING_WRITES` because it skips validations,
+    # not callbacks.
     #
     # Returns +nil+ when none of these signals appear, keeping pure-Ruby units
     # free of empty metadata scaffolding.
@@ -36,7 +45,7 @@ module Woods
       CALLBACK_BYPASSING_WRITES = %i[
         update_all delete_all touch_all
         insert_all insert_all! upsert upsert_all
-        update_column update_columns update_attribute
+        update_column update_columns
         increment! decrement! update_counters reset_counters
       ].freeze
 
@@ -149,13 +158,13 @@ module Woods
         def build_result
           result = {}
           add_sorted(result, :initialize_ivars, @initialize_ivars)
-          add_sorted(result, :initialize_reads, @initialize_reads)
-          add_list(result, :transactions, @transactions)
-          add_list(result, :locks, @locks)
-          add_list(result, :reloads, @reloads)
+          add_sorted(result, :initialize_read_candidates, @initialize_reads)
+          add_list(result, :transaction_candidates, @transactions)
+          add_list(result, :lock_candidates, @locks)
+          add_list(result, :reload_candidates, @reloads)
           shapes = build_read_shapes
-          result[:database_read_shapes] = shapes unless shapes.empty?
-          add_sorted(result, :callback_bypassing_writes, @bypass_writes)
+          result[:read_shape_candidates] = shapes unless shapes.empty?
+          add_sorted(result, :callback_bypassing_write_candidates, @bypass_writes)
           result.empty? ? nil : result
         end
 

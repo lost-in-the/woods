@@ -742,11 +742,11 @@ RSpec.describe Woods::Extractors::ServiceExtractor do
 
       expect(state).to include(
         initialize_ivars: ['@request'],
-        initialize_reads: ['Request.find'],
-        transactions: [{ receiver: '@request', method: 'with_lock', line: 7 }],
-        locks: [{ receiver: '@request', method: 'with_lock', line: 7 }],
-        database_read_shapes: { point_lookup: ['find'], scan_or_aggregate: ['where'] },
-        callback_bypassing_writes: ['update_all']
+        initialize_read_candidates: ['Request.find'],
+        transaction_candidates: [{ receiver: '@request', method: 'with_lock', line: 7 }],
+        lock_candidates: [{ receiver: '@request', method: 'with_lock', line: 7 }],
+        read_shape_candidates: { point_lookup: ['find'], scan_or_aggregate: ['where'] },
+        callback_bypassing_write_candidates: ['update_all']
       )
     end
 
