@@ -217,12 +217,13 @@ RSpec.describe Woods::FlowAnalysis::OperationExtractor do
       expect(ops.size).to eq(1)
       expect(ops[0][:type]).to eq(:transaction)
       expect(ops[0][:receiver]).to eq('Checkout')
+      expect(ops[0]).not_to have_key(:method)
       expect(ops[0][:nested].size).to eq(2)
       expect(ops[0][:nested][0][:method]).to eq('lock!')
       expect(ops[0][:nested][1][:method]).to eq('find_or_create_by!')
     end
 
-    it 'extracts with_lock as transaction type' do
+    it 'extracts with_lock as transaction type with method metadata' do
       source = <<~RUBY
         def process
           record.with_lock do
@@ -236,6 +237,7 @@ RSpec.describe Woods::FlowAnalysis::OperationExtractor do
       expect(ops.size).to eq(1)
       expect(ops[0][:type]).to eq(:transaction)
       expect(ops[0][:receiver]).to eq('record')
+      expect(ops[0][:method]).to eq('with_lock')
     end
 
     it 'extracts async enqueue calls' do
