@@ -351,6 +351,20 @@ RSpec.describe Woods::SessionTracer::SessionFlowAssembler do
         )
       end
 
+      [{ ambiguous_candidates: ['::'] }, { mailer_action: '#deliver_later' }].each do |invalid_evidence|
+        it "falls back to controller dependencies when #{invalid_evidence.keys.first} is unusable" do
+          operation = { type: 'async', target: 'SyncOrderJob', method: 'perform_later' }.merge(invalid_evidence)
+          write_flow('OrdersController', 'create', steps: [
+                       { unit: 'OrdersController#create', type: 'controller', operations: [operation] }
+                     ])
+          record_request('sess1', controller: 'OrdersController', action: 'create', method: 'POST', path: '/orders')
+
+          expect(assembler.assemble('sess1', depth: 1).side_effects).to eq(
+            [{ type: :job, identifier: 'SyncOrderJob', trigger_step: 'OrdersController#create', scope: :controller }]
+          )
+        end
+      end
+
       it 'keeps ambiguous namespaced candidates as controller-level without guessing or admitting unrelated jobs' do
         write_index_unit('Billing::SyncOrderJob', type: 'job',
                                                   source_code: "class Billing::SyncOrderJob < ApplicationJob\nend")

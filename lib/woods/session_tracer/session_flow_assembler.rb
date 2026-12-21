@@ -278,8 +278,8 @@ module Woods
 
       def record_async_operation?(operation, result)
         candidates = operation['ambiguous_candidates']
-        return true if candidates && record_ambiguous_candidates?(candidates, result)
-        return true if operation['mailer_action'] && record_mailer_action?(operation['mailer_action'], result)
+        return record_ambiguous_candidates?(candidates, result) if candidates
+        return record_mailer_action?(operation['mailer_action'], result) if operation['mailer_action']
         return true unless operation['type'] == 'async'
 
         record_async_target?(operation['target'], result)
