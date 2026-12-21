@@ -1324,6 +1324,7 @@ module Woods
               total_nodes: reader.dependency_graph.structural_node_count,
               results: ranked.first(effective_limit)
             }
+            result[:filtered_total] = ranked.size if type_set
             respond.call(renderer.render(:pagerank, result))
           end
         end
@@ -1478,6 +1479,7 @@ module Woods
           coerce_int = method(:coerce_integer)
           coerce = method(:coerce_array)
           stale_check = method(:stale_index_result?)
+          build_retrieve = method(:build_retrieve_response)
           degraded_response = method(:degraded_retrieval_response)
           corpus_status = method(:retriever_corpus_status)
           warming_response = method(:hydration_warming_response)
@@ -1637,16 +1639,7 @@ module Woods
                   tool: 'codebase_retrieve'
                 )
               end
-              if evidence != 'full' || (result.respond_to?(:applied_scope) && result.applied_scope)
-                ::MCP::Tool::Response.new(
-                  [{ type: 'text', text: result.context }],
-                  structured_content: { text: result.context,
-                                        data: { applied_scope: result.applied_scope, sources: result.sources } },
-                  meta: { applied_scope: result.applied_scope }
-                )
-              else
-                respond.call(result.context)
-              end
+              build_retrieve.call(result, evidence, respond)
             else
               respond_err.call(
                 'Semantic search is disabled — no embedding provider is configured. ' \
@@ -1704,6 +1697,31 @@ module Woods
           trace.ranked_count.to_i.positive? &&
             trace.skipped_missing_metadata.to_i.positive? &&
             Array(result.sources).empty?
+        end
+
+        def build_retrieve_response(result, evidence, respond)
+          stale_skipped = partial_stale_candidates(result)
+          applied_scope = result.respond_to?(:applied_scope) ? result.applied_scope : nil
+          return respond.call(result.context) if evidence == 'full' && !applied_scope && stale_skipped.zero?
+
+          data = { applied_scope: applied_scope, sources: result.sources }
+          meta = { applied_scope: applied_scope }
+          if stale_skipped.positive?
+            data[:stale_candidates_skipped] = stale_skipped
+            meta[:stale_candidates_skipped] = stale_skipped
+          end
+          ::MCP::Tool::Response.new(
+            [{ type: 'text', text: result.context }],
+            structured_content: { text: result.context, data: data },
+            meta: meta
+          )
+        end
+
+        def partial_stale_candidates(result)
+          trace = result.respond_to?(:trace) ? result.trace : nil
+          return 0 unless trace
+
+          trace.skipped_missing_metadata.to_i
         end
 
         # Typed degraded-metadata response for codebase_retrieve (M6/M8). A
@@ -1771,7 +1789,8 @@ module Woods
               required: ['entry_point']
             }
           ) do |entry_point:, server_context:, depth: nil|
-            max_depth = coerce_int.call(depth) || 3
+            requested_depth = coerce_int.call(depth)
+            max_depth = requested_depth || 3
             entry_unit = Woods::FlowAssembler.model_event(entry_point)&.first || entry_point.split('#', 2).first
             unless reader.find_unit(entry_unit)
               suggestions = reader.suggest_identifiers(entry_unit)
@@ -1784,10 +1803,12 @@ module Woods
             end
 
             # Prefer the precomputed flow JSON written by FlowPrecomputer during
-            # extraction (gated on `config.precompute_flows`) — it avoids
-            # re-parsing source on every request. Fall back to query-time
-            # reassembly when no precomputed document exists.
-            flow_doc = load_precomputed.call(reader.payload_dir, entry_point)
+            # extraction (gated on `config.precompute_flows`) when no explicit
+            # depth override was requested or it matches the requested depth —
+            # avoiding re-parsing source on every request while honoring
+            # explicit depth overrides.
+            precomputed = load_precomputed.call(reader.payload_dir, entry_point)
+            flow_doc = precomputed if precomputed && (requested_depth.nil? || precomputed.max_depth == requested_depth)
             flow_doc ||= begin
               graph = reader.dependency_graph
               assembler = Woods::FlowAssembler.new(graph: graph, extracted_dir: reader.payload_dir.to_s)

@@ -845,6 +845,30 @@ RSpec.describe Woods::MCP::Server do
       expect(text).to include('7 more entry points not shown')
       expect(text).to include('7 more boundary connections not shown')
     end
+
+    it 'does not silently truncate boundary edges at 20 ahead of member_limit' do
+      nodes = {}
+      edges = {}
+      reverse = Hash.new { |h, k| h[k] = [] }
+      6.times { |i| nodes["Core::Unit#{i}"] = { 'type' => 'model' } }
+      25.times do |i|
+        ctl = "Web#{i.to_s.rjust(2, '0')}::Ctl"
+        nodes[ctl] = { 'type' => 'controller' }
+        edges[ctl] = [{ 'target' => 'Core::Unit0', 'via' => 'code_reference' }]
+        reverse['Core::Unit0'] << ctl
+      end
+      File.write(File.join(edge_dir, 'dependency_graph.json'),
+                 JSON.pretty_generate(nodes: nodes, edges: edges, reverse: reverse))
+      wide_server = described_class.build(index_dir: edge_dir, response_format: :json)
+
+      default_core = core_cluster(wide_server)
+      expect(default_core['boundary_edges'].size).to eq(25)
+      expect(default_core).not_to have_key('boundary_edges_omitted')
+
+      capped_core = core_cluster(wide_server, member_limit: 22)
+      expect(capped_core['boundary_edges'].size).to eq(22)
+      expect(capped_core['boundary_edges_omitted']).to eq(3)
+    end
   end
 
   describe 'tool: pagerank' do
@@ -865,9 +889,17 @@ RSpec.describe Woods::MCP::Server do
     it 'filters by type' do
       response = call_tool(server, 'pagerank', types: ['model'])
       data = parse_response(response)
+      expect(data['total_nodes']).to eq(3)
+      expect(data['filtered_total']).to eq(2)
       data['results'].each do |r|
         expect(r['type']).to eq('model')
       end
+    end
+
+    it 'omits filtered_total when types filter is not supplied' do
+      response = call_tool(server, 'pagerank')
+      data = parse_response(response)
+      expect(data).not_to have_key('filtered_total')
     end
 
     it 'coerces string types parameter to array' do
@@ -1152,12 +1184,14 @@ RSpec.describe Woods::MCP::Server do
           )
         end
 
-        it 'returns the context unchanged rather than the stale-index error' do
+        it 'returns the context unchanged rather than the stale-index error while disclosing skipped count' do
           response = call_tool(server_with_retriever, 'codebase_retrieve', query: 'User model')
 
           expect(response.error?).to be(false)
           text = response_text(response)
           expect(text).to include('User (model)')
+          expect(response.meta[:stale_candidates_skipped]).to eq(1)
+          expect(response.structured_content.dig(:data, :stale_candidates_skipped)).to eq(1)
         end
       end
 
@@ -1955,6 +1989,14 @@ RSpec.describe Woods::MCP::Server do
         expect(data['entry_point']).to eq('PostsController#create')
         expect(data['steps']).not_to be_empty
         expect(data['steps'].first['operations'].size).to eq(2)
+      end
+
+      it 'reassembles via FlowAssembler when the caller requests a depth different from precomputed max_depth' do
+        [0, 1, 5].each do |requested_depth|
+          call_tool(precomputed_server, 'trace_flow', entry_point: 'PostsController#create', depth: requested_depth)
+          expect(mock_assembler).to have_received(:assemble)
+            .with('PostsController#create', max_depth: requested_depth)
+        end
       end
 
       it 'falls back to FlowAssembler when no precomputed JSON exists for the entry point' do

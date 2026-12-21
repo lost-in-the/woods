@@ -275,10 +275,32 @@ RSpec.describe Woods::GraphAnalyzer do
                                dependencies: [{ type: :model, target: 'Destination' }]))
       graph.register(make_unit(type: :model, identifier: 'Destination'))
 
-      expect(analyzer.bridges(sample_size: 50)).to contain_exactly(
-        { identifier: 'Long1', type: :model, score: 1 },
-        { identifier: 'Long2', type: :model, score: 1 },
-        { identifier: 'Via', type: :model, score: 1 }
+      expect(analyzer.bridges(sample_size: 50)).to eq(
+        [
+          { identifier: 'Long1', type: :model, score: 1 },
+          { identifier: 'Long2', type: :model, score: 1 },
+          { identifier: 'Via', type: :model, score: 1 }
+        ]
+      )
+    end
+
+    it 'breaks equal bridge scores deterministically by identifier ascending' do
+      graph.register(make_unit(type: :model, identifier: 'S1',
+                               dependencies: [{ type: :model, target: 'Zeta' }]))
+      graph.register(make_unit(type: :model, identifier: 'Zeta',
+                               dependencies: [{ type: :model, target: 'T1' }]))
+      graph.register(make_unit(type: :model, identifier: 'T1'))
+      graph.register(make_unit(type: :model, identifier: 'S2',
+                               dependencies: [{ type: :model, target: 'Alpha' }]))
+      graph.register(make_unit(type: :model, identifier: 'Alpha',
+                               dependencies: [{ type: :model, target: 'T2' }]))
+      graph.register(make_unit(type: :model, identifier: 'T2'))
+
+      expect(analyzer.bridges(sample_size: 100)).to eq(
+        [
+          { identifier: 'Alpha', type: :model, score: 1 },
+          { identifier: 'Zeta', type: :model, score: 1 }
+        ]
       )
     end
 
@@ -619,6 +641,20 @@ RSpec.describe Woods::GraphAnalyzer do
       counts = clusters.map { |c| c[:member_count] }
 
       expect(counts).to eq(counts.sort.reverse)
+    end
+
+    it 'returns all boundary edges when boundary_edge_limit is nil and defaults to 20' do
+      3.times { |i| graph.register(make_unit(type: :model, identifier: "Core::Unit#{i}")) }
+      25.times do |i|
+        graph.register(make_unit(type: :controller, identifier: "Web#{i.to_s.rjust(2, '0')}::Ctl",
+                                 dependencies: [{ type: :model, target: 'Core::Unit0' }]))
+      end
+
+      default_core = analyzer.domain_clusters(min_size: 1).find { |c| c[:name] == 'Core' }
+      full_core = analyzer.domain_clusters(min_size: 1, boundary_edge_limit: nil).find { |c| c[:name] == 'Core' }
+
+      expect(default_core[:boundary_edges].size).to eq(20)
+      expect(full_core[:boundary_edges].size).to eq(25)
     end
   end
 

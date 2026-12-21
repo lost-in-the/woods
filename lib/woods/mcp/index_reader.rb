@@ -486,7 +486,8 @@ module Woods
         end
         return cached if cached
 
-        clusters = Woods::GraphAnalyzer.new(dependency_graph).domain_clusters(min_size: min_size, types: types)
+        clusters = Woods::GraphAnalyzer.new(dependency_graph)
+                                       .domain_clusters(min_size: min_size, types: types, boundary_edge_limit: nil)
         @cache_mutex.synchronize do
           return clusters unless @cache_epoch == epoch
           return @domain_clusters_cache[key] if @domain_clusters_cache.key?(key)
