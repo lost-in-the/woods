@@ -1007,6 +1007,90 @@ RSpec.describe Woods::Extractors::CachingExtractor do
       expect(calls.map { |c| [c[:type], c[:key_pattern], c[:store]] })
         .to eq([[:read, '"hit"', 'good_store']])
     end
+
+    it 'clears local store bindings on compound &&= and operator reassignments' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        class Widget
+          def run(path)
+            s = WidgetConnection.cache_store
+            s.read("before_and_write")
+            s &&= File.open(path)
+            s.write("hello")
+
+            other = WidgetConnection.cache_store
+            other += 1
+            other.write("after_op_write")
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| [c[:type], c[:key_pattern], c[:store]] })
+        .to eq([[:read, '"before_and_write"', 's']])
+    end
+
+    it 'visits executable receiver/index expressions in multi-assignment targets once while clearing targets' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        class Widget
+          def run(rows, values)
+            s = WidgetConnection.cache_store
+            rows[s.read("key")], s = values
+            s.write("after_multi_clear")
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| [c[:type], c[:key_pattern], c[:store]] })
+        .to eq([[:read, '"key"', 's']])
+    end
+
+    it 'does not apply deferred closure writes at definition time while still scanning closure bodies' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        class Widget
+          def run
+            store = WidgetConnection.cache_store
+            a = -> { store.read("in_stabby"); store = nil; store.write("dropped_in_stabby") }
+            b = lambda { store = nil }
+            c = proc { store = nil }
+            d = Proc.new { store = nil }
+            store.read("hit")
+            [a, b, c, d]
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| [c[:type], c[:key_pattern], c[:store]] }).to eq(
+        [
+          [:read, '"in_stabby"', 'store'],
+          [:read, '"hit"', 'store']
+        ]
+      )
+    end
+
+    it 'tracks captured locals across deeply nested blocks with linear scope work' do
+      build_nested = lambda do |depth|
+        opening = Array.new(depth) { |i| "tap do |v#{i}|\n  store.read(\"k#{i}\")\n" }.join
+        closing = "end\n" * depth
+        "def run\n  store = WidgetConnection.cache_store\n#{opening}#{closing}end\n"
+      end
+
+      measure_work = lambda do |depth|
+        source = build_nested.call(depth)
+        root = Prism.parse(source).value
+        nodes = Woods::Extractors::CacheStoreCalls.send(:all_nodes, root)
+        bound = Woods::Extractors::CacheStoreCalls.send(:bound_names, nodes)
+        scope = Woods::Extractors::CacheStoreCalls.const_get(:ScopeStack).new(root)
+        entries = []
+        Woods::Extractors::CacheStoreCalls.send(:walk_node, root, bound, scope, entries)
+        [entries.size, scope.work_count]
+      end
+
+      small_entries, small_work = measure_work.call(20)
+      large_entries, large_work = measure_work.call(200)
+
+      expect(small_entries).to eq(20)
+      expect(large_entries).to eq(200)
+      expect(large_work).to be <= small_work * 12
+    end
   end
 
   # ── Comments ─────────────────────────────────────────────────────────

@@ -61,6 +61,144 @@ module Woods
 
       ATTR_READERS = %i[attr_reader attr_accessor].freeze
 
+      # Lexically scoped local-variable stack with O(1) lookup, write, push,
+      # pop, and transactional rollback for deferred closures (`->`, `lambda`,
+      # `proc`, `Proc.new`). Each isolated scope (`ProgramNode`, `DefNode`,
+      # `ClassNode`, `ModuleNode`, `SingletonClassNode`) pushes a fresh {Env},
+      # while blocks push frames onto the current {Env} and register only their
+      # own newly declared locals in `@owners`, giving direct O(1) access to
+      # each local's owning frame without copying or scanning enclosing frames.
+      class ScopeStack
+        # One isolated lexical root (top-level, class/module, or method body).
+        class Env
+          def initialize
+            @frames = []
+            @owners = {}
+            @undo_stack = []
+          end
+
+          def push_frame(locals, counter)
+            owned = Array(locals)
+            frame = { owned: owned, bindings: {} }
+            @frames << frame
+            counter.step
+            owned.each do |name|
+              (@owners[name] ||= []) << frame
+              counter.step
+            end
+          end
+
+          def pop_frame(counter)
+            frame = @frames.pop
+            return unless frame
+
+            counter.step
+            frame[:owned].each do |name|
+              stack = @owners[name]
+              stack.pop
+              @owners.delete(name) if stack.empty?
+              counter.step
+            end
+          end
+
+          def push_deferred(counter)
+            @undo_stack << []
+            counter.step
+          end
+
+          def pop_deferred(counter)
+            trail = @undo_stack.pop
+            return unless trail
+
+            counter.step
+            trail.reverse_each do |bindings, name, existed, old_value|
+              existed ? bindings[name] = old_value : bindings.delete(name)
+              counter.step
+            end
+          end
+
+          def lookup(name, counter)
+            counter.step
+            owner = @owners[name]&.last
+            owner ? owner[:bindings][name] : nil
+          end
+
+          def write(name, origin, counter, or_write: false)
+            counter.step
+            owner = @owners[name]&.last || @frames.last
+            return unless owner
+
+            bindings = owner[:bindings]
+            record_undo(bindings, name) unless @undo_stack.empty?
+            if origin
+              bindings[name] = or_write ? (bindings[name] || origin) : origin
+            elsif !or_write
+              bindings.delete(name)
+            end
+          end
+
+          private
+
+          def record_undo(bindings, name)
+            @undo_stack.last << [bindings, name, bindings.key?(name), bindings[name]]
+          end
+        end
+
+        attr_reader :work_count
+
+        def initialize(root_node)
+          @envs = []
+          @work_count = 0
+          push_env(root_node)
+        end
+
+        def step
+          @work_count += 1
+        end
+
+        def push_env(node)
+          env = Env.new
+          @envs << env
+          env.push_frame(node_locals(node), self)
+        end
+
+        def pop_env
+          @envs.pop
+          step
+        end
+
+        def push_block(node)
+          @envs.last.push_frame(node_locals(node), self)
+        end
+
+        def pop_block
+          @envs.last.pop_frame(self)
+        end
+
+        def push_deferred
+          @envs.last.push_deferred(self)
+        end
+
+        def pop_deferred
+          @envs.last.pop_deferred(self)
+        end
+
+        def lookup(name)
+          @envs.last.lookup(name, self)
+        end
+
+        def write(name, origin, or_write: false)
+          @envs.last.write(name, origin, self, or_write: or_write)
+        end
+
+        private
+
+        def node_locals(node)
+          node.respond_to?(:locals) ? node.locals : []
+        end
+      end
+      private_constant :ScopeStack
+
       # @param code [String] Ruby source with comments blanked
       # @return [Array<Hash>] Cache call entries in source order, each with
       #   :type, :key_pattern, :ttl, :options, :store, :store_origin, and
@@ -72,109 +210,144 @@ module Woods
         nodes = all_nodes(root).sort_by { |node| node.location.start_offset }
         bound = bound_names(nodes)
         entries = []
-        walk_node(root, bound, [new_frame(root)], entries)
+        walk_node(root, bound, ScopeStack.new(root), entries)
         entries.sort_by! { |offset, _| offset }
         entries.map(&:last)
       end
 
-      def new_frame(node)
-        locals = node.respond_to?(:locals) ? node.locals.to_set : Set.new
-        { owned: locals, bindings: {} }
-      end
-
-      def lookup_local(frames, name)
-        frames.reverse_each do |frame|
-          return frame[:bindings][name] if frame[:owned].include?(name)
-        end
-        nil
-      end
-
-      def write_local(frames, name, origin, or_write: false)
-        frame = frames.reverse_each.find { |f| f[:owned].include?(name) } || frames.last
-        if origin
-          frame[:bindings][name] = or_write ? (frame[:bindings][name] || origin) : origin
-        elsif !or_write
-          frame[:bindings].delete(name)
-        end
-      end
-
-      def walk_node(root, bound, initial_frames, entries)
-        stack = [[:visit, root, initial_frames]]
+      def walk_node(root, bound, scope, entries)
+        stack = [[:visit, root]]
         until stack.empty?
-          op, node, frames = stack.pop
-          next unless node
+          op, node = stack.pop
+          dispatch_op(op, node, stack, bound, scope, entries)
+        end
+        scope
+      end
 
-          case op
-          when :bind_local
-            origin = store_origin(node.value) || receiver_origin(node.value, bound, frames)
-            write_local(frames, node.name, origin, or_write: node.is_a?(Prism::LocalVariableOrWriteNode))
-          when :clear_multi
-            clear_multi_write_locals(node, frames)
-          when :visit
-            push_visit(stack, node, bound, frames, entries)
-          end
+      def dispatch_op(action, node, stack, bound, scope, entries)
+        case action
+        when :visit then push_visit(stack, node, bound, scope, entries) if node
+        when :visit_deferred_block then push_block_visit(stack, node, deferred: true) if node
+        when :bind_local then bind_local_node(node, bound, scope)
+        when :clear_local then scope.write(node.name, nil)
+        when :clear_multi then clear_multi_write_locals(node, scope)
+        when :push_env then scope.push_env(node)
+        when :pop_env then scope.pop_env
+        when :push_block then scope.push_block(node)
+        when :pop_block then scope.pop_block
+        when :push_deferred then scope.push_deferred
+        when :pop_deferred then scope.pop_deferred
         end
       end
 
-      def push_visit(stack, node, bound, frames, entries)
+      def bind_local_node(node, bound, scope)
+        origin = store_origin(node.value) || receiver_origin(node.value, bound, scope)
+        scope.write(node.name, origin, or_write: node.is_a?(Prism::LocalVariableOrWriteNode))
+      end
+
+      def push_visit(stack, node, bound, scope, entries)
         case node
         when Prism::ProgramNode
-          stack << [:visit, node.statements, frames]
+          stack << [:visit, node.statements]
         when Prism::ClassNode, Prism::ModuleNode
-          stack << [:visit, node.body, [new_frame(node)]] if entries
-          stack << [:visit, node.superclass, frames] if node.is_a?(Prism::ClassNode)
-          stack << [:visit, node.constant_path, frames]
+          push_isolated_body(stack, node, node.body) if entries
+          stack << [:visit, node.superclass] if node.is_a?(Prism::ClassNode)
+          stack << [:visit, node.constant_path]
         when Prism::SingletonClassNode
-          stack << [:visit, node.body, [new_frame(node)]] if entries
-          stack << [:visit, node.expression, frames]
+          push_isolated_body(stack, node, node.body) if entries
+          stack << [:visit, node.expression]
         when Prism::DefNode
-          if entries
-            def_frames = [new_frame(node)]
-            stack << [:visit, node.body, def_frames]
-            stack << [:visit, node.parameters, def_frames]
-          end
-          stack << [:visit, node.receiver, frames]
-        when Prism::BlockNode, Prism::LambdaNode
-          child_frames = frames + [new_frame(node)]
-          stack << [:visit, node.body, child_frames]
-          stack << [:visit, node.parameters, child_frames]
-        when Prism::LocalVariableWriteNode, Prism::LocalVariableOrWriteNode
-          stack << [:bind_local, node, frames]
-          stack << [:visit, node.value, frames]
+          push_def_body(stack, node) if entries
+          stack << [:visit, node.receiver]
+        when Prism::BlockNode
+          push_block_visit(stack, node, deferred: false)
+        when Prism::LambdaNode
+          push_block_visit(stack, node, deferred: true)
+        when Prism::LocalVariableWriteNode, Prism::LocalVariableOrWriteNode, Prism::LocalVariableAndWriteNode
+          stack << [:bind_local, node]
+          stack << [:visit, node.value]
+        when Prism::LocalVariableOperatorWriteNode
+          stack << [:clear_local, node]
+          stack << [:visit, node.value]
         when Prism::MultiWriteNode
-          stack << [:clear_multi, node, frames]
-          stack << [:visit, node.value, frames]
+          push_multi_write(stack, node)
         when Prism::CallNode
-          if entries && (found = entry(node, bound, frames))
+          if entries && (found = entry(node, bound, scope))
             entries << [node.location.start_offset, found]
           end
-          push_children(stack, node, frames)
+          push_call_children(stack, node)
         else
-          push_children(stack, node, frames)
+          push_children(stack, node)
         end
       end
 
-      def push_children(stack, node, frames)
-        node.compact_child_nodes.reverse_each { |child| stack << [:visit, child, frames] }
+      def push_isolated_body(stack, node, body)
+        stack << [:pop_env]
+        stack << [:visit, body]
+        stack << [:push_env, node]
       end
 
-      def clear_multi_write_locals(root, frames)
+      def push_def_body(stack, node)
+        stack << [:pop_env]
+        stack << [:visit, node.body]
+        stack << [:visit, node.parameters]
+        stack << [:push_env, node]
+      end
+
+      def push_block_visit(stack, node, deferred:)
+        stack << [:pop_deferred] if deferred
+        stack << [:pop_block]
+        stack << [:visit, node.body]
+        stack << [:visit, node.parameters]
+        stack << [:push_block, node]
+        stack << [:push_deferred] if deferred
+      end
+
+      def push_multi_write(stack, node)
+        stack << [:clear_multi, node]
+        stack << [:visit, node.value]
+        (node.lefts + [node.rest].compact + node.rights).reverse_each do |target|
+          stack << [:visit, target]
+        end
+      end
+
+      def push_call_children(stack, node)
+        return push_children(stack, node) unless deferred_block_call?(node)
+
+        stack << [:visit_deferred_block, node.block]
+        stack << [:visit, node.arguments]
+        stack << [:visit, node.receiver]
+      end
+
+      def deferred_block_call?(node)
+        return false unless node.block.is_a?(Prism::BlockNode)
+
+        recv = node.receiver&.slice&.delete_prefix('::')
+        ((recv.nil? || recv == 'Kernel') && %i[lambda proc].include?(node.name)) ||
+          (node.name == :new && recv == 'Proc')
+      end
+
+      def push_children(stack, node)
+        node.compact_child_nodes.reverse_each { |child| stack << [:visit, child] }
+      end
+
+      def clear_multi_write_locals(root, scope)
         pending = root.lefts + [root.rest].compact + root.rights
         while (target = pending.pop)
           if target.is_a?(Prism::LocalVariableTargetNode)
-            write_local(frames, target.name, nil)
+            scope.write(target.name, nil)
           elsif target.is_a?(Prism::MultiTargetNode)
             pending.concat(target.lefts + [target.rest].compact + target.rights)
-          elsif target.is_a?(Prism::SplatNode) && target.expression.is_a?(Prism::LocalVariableTargetNode)
-            write_local(frames, target.expression.name, nil)
+          elsif target.is_a?(Prism::SplatNode) && target.expression
+            pending << target.expression
           end
         end
       end
 
-      def entry(node, bound, frames)
+      def entry(node, bound, scope)
         return unless node.is_a?(Prism::CallNode) && STORE_METHODS.key?(node.name) && node.receiver
 
-        origin = receiver_origin(node.receiver, bound, frames)
+        origin = receiver_origin(node.receiver, bound, scope)
         return unless origin
 
         described = CacheCallArguments.describe(node)
@@ -250,9 +423,9 @@ module Woods
       end
 
       def def_local_origin(def_node, name, bound)
-        def_frames = [new_frame(def_node)]
-        walk_node(def_node.body, bound, def_frames, nil)
-        lookup_local(def_frames, name)
+        scope = ScopeStack.new(def_node)
+        walk_node(def_node.body, bound, scope, nil)
+        scope.lookup(name)
       end
 
       def link_alias(old_name, new_name, edges)
@@ -299,10 +472,10 @@ module Woods
 
       # @return [String, nil] The origin of a receiver: its binding's origin,
       #   or its own source when it is a store expression chained directly
-      def receiver_origin(receiver, bound, frames)
+      def receiver_origin(receiver, bound, scope)
         inner = unwrap(receiver)
         if inner.is_a?(Prism::LocalVariableReadNode)
-          lookup_local(frames, inner.name)
+          scope.lookup(inner.name)
         elsif (kind = READS[inner.class])
           bound[kind][inner.name]
         elsif bare_call?(inner) && bound[:method].key?(inner.name)
@@ -338,10 +511,12 @@ module Woods
         end
         node
       end
-      private_class_method :new_frame, :lookup_local, :write_local, :walk_node, :push_visit, :push_children,
-                           :clear_multi_write_locals, :entry, :all_nodes, :bound_names, :propagate_methods,
-                           :link_def, :def_local_origin, :link_alias, :link_call, :literal_name, :returned_origin,
-                           :last_expression, :bare_call?, :receiver_origin, :store_origin, :factory?, :unwrap
+      private_class_method :walk_node, :dispatch_op, :bind_local_node, :push_visit, :push_isolated_body,
+                           :push_def_body, :push_block_visit, :push_multi_write, :push_call_children,
+                           :deferred_block_call?, :push_children, :clear_multi_write_locals, :entry, :all_nodes,
+                           :bound_names, :propagate_methods, :link_def, :def_local_origin, :link_alias, :link_call,
+                           :literal_name, :returned_origin, :last_expression, :bare_call?, :receiver_origin,
+                           :store_origin, :factory?, :unwrap
     end
   end
 end
