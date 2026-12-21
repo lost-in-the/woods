@@ -146,4 +146,23 @@ RSpec.describe Woods::Impact::MetadataRisks do
       expect(result['unknowns']).to include(include('kind' => 'foreign_key_capture_completeness_unavailable'))
     end
   end
+
+  it 'does not flag unchanged foreign keys as dropped when a newer generation adds optional FK fields' do
+    legacy = { 'from_table' => 'invoices', 'to_table' => 'accounts', 'column' => 'account_id' }
+    enriched = legacy.merge('primary_key' => 'id', 'on_delete' => 'cascade',
+                            'on_update' => nil, 'deferrable' => 'deferred')
+
+    expect(evaluate({ 'foreign_keys' => [legacy] }, { 'foreign_keys' => [enriched] }, 'model')['risks']).to eq([])
+    expect(evaluate({ 'foreign_keys' => [enriched] }, { 'foreign_keys' => [legacy] }, 'model')['risks']).to eq([])
+  end
+
+  it 'still detects a dropped or altered foreign key when both endpoints publish the optional FK fields' do
+    before_fk = { 'from_table' => 'invoices', 'to_table' => 'accounts', 'column' => 'account_id',
+                  'on_delete' => 'cascade' }
+    after_fk = before_fk.merge('on_delete' => 'nullify')
+
+    result = evaluate({ 'foreign_keys' => [before_fk] }, { 'foreign_keys' => [after_fk] }, 'database_table')
+    expect(result['risks']).to include(include('kind' => 'dropped_foreign_key',
+                                               'evidence' => include('removed' => [before_fk])))
+  end
 end
