@@ -928,7 +928,13 @@ successful empty diff. These checks apply to both JSON and SQLite stores.
 }
 ```
 
-**What you'll get:** A chronological list of snapshot versions showing when the `User` unit's source changed.
+**What you'll get:** Snapshot versions for `User`, newest first.
+Each entry is compared with the next older returned entry of the same `unit_type`.
+`changed` is `true` if the source, metadata, or dependencies hash differs.
+`changed_facets` lists which hashes differ: `"source"`, `"metadata"`, or `"dependencies"`.
+If all three hashes match, the entry has `changed: false` and `changed_facets: []`.
+The oldest returned entry for each unit type has `changed: true` and `changed_facets: []`.
+That entry is the comparison baseline, not evidence that a hash changed.
 
 ---
 

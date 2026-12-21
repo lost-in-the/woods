@@ -104,12 +104,39 @@ RSpec.describe 'Watcher reconciliation across publication' do
     end
   end
 
+  def stub_aged_stat(paths, timestamp)
+    aged_set = Array(paths).to_set
+    allow(File).to receive(:stat).and_wrap_original do |original, file_path|
+      real_stat = original.call(file_path)
+      next real_stat unless aged_set.include?(file_path.to_s)
+
+      aged = Time.at(timestamp)
+      double('File::Stat',
+             mtime: aged, ctime: aged, file?: real_stat.file?, size: real_stat.size,
+             dev: real_stat.dev, ino: real_stat.ino)
+    end
+  end
+
   it 'uses recorded dirty paths even when an editor restores an older mtime' do
     publish_with_edit(prepare, :write_source_inputs, mtime: clock.to_i - 10)
+    stub_aged_stat(source, clock.to_i - 10)
 
     daemon.run
 
     expect(consumer).to have_received(:extract_changed).with([source])
+  end
+
+  it 'catches a stopped-daemon edit with a backdated mtime via ctime' do
+    prepare.send(:publish_generation, 'full')
+    File.write(source, 'restored from older checkout')
+    stamp_source(clock.to_i - 120)
+
+    expect(File.mtime(source).to_f).to be < clock.to_i
+    expect(File.ctime(source).to_f).to be >= clock.to_i
+
+    daemon.run
+
+    expect(consumer).to have_received(:extract_changed).with([source]).once
   end
 
   it 'uses an oversized manifest capture boundary without repeating catch-up or forcing full extraction' do
@@ -206,15 +233,17 @@ RSpec.describe 'Watcher reconciliation across publication' do
 
     before do
       # Indexed siblings, untouched since: the start-up scan walks them first.
-      3.times do |index|
+      aged_siblings = 3.times.map do |index|
         path = File.join(root, "app/models/model_#{index}.rb")
         FileUtils.mkdir_p(File.dirname(path))
         File.write(path, "class Model#{index}; end")
         File.utime(Time.at(clock.to_i - 10), Time.at(clock.to_i - 10), path)
+        path
       end
       prepare.send(:publish_generation, 'full')
       File.write(source, 'before')
       stamp_source(clock.to_i + 60)
+      stub_aged_stat(aged_siblings, clock.to_i - 10)
     end
 
     it 'schedules no work for it and logs how many candidates the digest check dropped' do

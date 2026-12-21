@@ -28,6 +28,9 @@ module Woods
       # file or absent before opening ({IndexFile.regular_file?}).
       DATABASE_FILES = %w[woods.sqlite3 woods.sqlite3-wal woods.sqlite3-shm woods.sqlite3-journal].freeze
 
+      # Hash facets compared across snapshot versions, in stable order matching {#diff}.
+      HASH_FACETS = %i[source metadata dependencies].freeze
+
       # @param connection [Object] Database connection supporting #execute and #get_first_row
       # @param validate_schema [Boolean] If true (default), probe both required
       #   tables at construction time and raise a descriptive error pointing at
@@ -245,7 +248,8 @@ module Woods
         }
       end
 
-      # Mark changed flag on history entries by comparing source hashes.
+      # Mark changed flag and changed_facets on history entries by comparing
+      # source, metadata, and dependencies hashes (matching {#diff}).
       #
       # @param entries [Array<Hash>]
       # @return [Array<Hash>]
@@ -253,7 +257,14 @@ module Woods
         entries.group_by { |entry| entry[:unit_type] }.each_value do |versions|
           versions.each_with_index do |entry, index|
             older = versions[index + 1]
-            entry[:changed] = older.nil? || entry[:source_hash] != older[:source_hash]
+            if older.nil?
+              entry[:changed] = true
+              entry[:changed_facets] = []
+            else
+              facets = HASH_FACETS.reject { |facet| entry[:"#{facet}_hash"] == older[:"#{facet}_hash"] }
+              entry[:changed] = facets.any?
+              entry[:changed_facets] = facets
+            end
           end
         end
         entries
