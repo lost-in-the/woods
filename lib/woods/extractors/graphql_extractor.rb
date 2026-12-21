@@ -525,7 +525,7 @@ module Woods
           complexity: extract_complexity(source),
 
           # Enum values (if applicable)
-          enum_values: extract_enum_values(source, runtime_class),
+          enum_values: extract_enum_values(source, runtime_class, class_name),
 
           # Union members (if applicable)
           union_members: extract_union_members(source, runtime_class),
@@ -799,10 +799,12 @@ module Woods
       #
       # @param source [String]
       # @param runtime_class [Class, nil]
+      # @param class_name [String] qualified identity of the selected declaration
       # @return [Array<Hash>]
-      def extract_enum_values(source, runtime_class)
-        if runtime_class.respond_to?(:values) && runtime_class.values.is_a?(Hash)
-          return runtime_class.values.map do |name, value_obj|
+      def extract_enum_values(source, runtime_class, class_name)
+        values = reflected_enum_values(runtime_class)
+        if values.is_a?(Hash)
+          return values.map do |name, value_obj|
             {
               name: name,
               value: value_obj.respond_to?(:value) ? value_obj.value : name,
@@ -811,17 +813,33 @@ module Woods
           end
         end
 
-        extract_enum_values_from_source(source)
+        extract_enum_values_from_source(source, class_name)
       rescue StandardError
-        extract_enum_values_from_source(source)
+        extract_enum_values_from_source(source, class_name)
       end
 
-      def extract_enum_values_from_source(source)
+      def reflected_enum_values(runtime_class)
+        runtime_class.values if runtime_class.respond_to?(:values)
+      end
+
+      def extract_enum_values_from_source(source, class_name)
+        return [] unless source.include?('value')
+
         values = []
-        source.to_s.scan(/value\s+["'](\w+)["'](?:.*?description:\s*["']([^"']+)["'])?/) do |name, desc|
-          values << { name: name, description: desc }
+        each_declaration(source) do |kind, _written, qualified, node|
+          next unless kind == 'class' && qualified == class_name && node&.body.is_a?(Prism::StatementsNode)
+
+          values.concat(node.body.body.filter_map { |statement| enum_value_declaration(statement) })
         end
         values
+      end
+
+      def enum_value_declaration(node)
+        return unless node.is_a?(Prism::CallNode) && node.name == :value
+        return unless node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
+
+        match = node.location.slice.match(/\bvalue\s+["'](\w+)["'](?:.*?description:\s*["']([^"']+)["'])?/)
+        { name: match[1], description: match[2] } if match
       end
 
       # Extract union member types

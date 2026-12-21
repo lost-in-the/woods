@@ -1505,6 +1505,36 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
       expect(arguments.map { |a| a[:name] }).to eq(%w[limit])
     end
 
+    it 'only uses enum values declared by the requested class when reflection fails' do
+      source = <<~RUBY
+        module Other
+          class Status < Types::BaseEnum
+            value "IGNORED"
+          end
+        end
+
+        module Types
+          class Status < BaseEnum
+            value "OPEN", description: "Accepts orders"
+            class Nested < BaseEnum
+              value "NESTED"
+            end
+          end
+
+          class Priority < BaseEnum
+            value "HIGH"
+          end
+        end
+      RUBY
+      runtime_class = Class.new do
+        def self.values = raise(StandardError, 'broken enum')
+      end
+
+      metadata = extractor.send(:build_metadata, source, 'Types::Status', :graphql_type, runtime_class)
+
+      expect(metadata.fetch(:enum_values)).to eq([{ name: 'OPEN', description: 'Accepts orders' }])
+    end
+
     it 'falls back to source parsing when runtime enum or union reflection raises' do
       enum_source = <<~RUBY
         class StatusEnum < Types::BaseEnum
@@ -1523,7 +1553,7 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
       broken_union = double('BrokenUnion')
       allow(broken_union).to receive(:possible_types).and_raise(StandardError, 'boom')
 
-      expect(extractor.send(:extract_enum_values, enum_source, broken_enum).map { |v| v[:name] })
+      expect(extractor.send(:extract_enum_values, enum_source, broken_enum, 'StatusEnum').map { |v| v[:name] })
         .to eq(%w[OPEN CLOSED])
       expect(extractor.send(:extract_union_members, union_source, broken_union))
         .to eq(%w[Types::PostType Types::CommentType])

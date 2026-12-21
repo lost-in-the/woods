@@ -241,6 +241,10 @@ module Woods
       end
 
       def bind_local_node(node, bound, scope)
+        # A conditional write cannot establish a store binding without evidence
+        # that the local already holds a truthy value (a known store here).
+        return if node.is_a?(Prism::LocalVariableAndWriteNode) && !scope.lookup(node.name)
+
         origin = store_origin(node.value) || receiver_origin(node.value, bound, scope)
         scope.write(node.name, origin, or_write: node.is_a?(Prism::LocalVariableOrWriteNode))
       end

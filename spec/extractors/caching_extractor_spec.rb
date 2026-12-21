@@ -1028,6 +1028,29 @@ RSpec.describe Woods::Extractors::CachingExtractor do
         .to eq([[:read, '"before_and_write"', 's']])
     end
 
+    it 'does not bind a cache store through &&= when the incoming local is nil or false' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        class Widget
+          def run
+            missing = nil
+            missing &&= WidgetConnection.cache_store
+            missing&.read("missing")
+
+            disabled = false
+            disabled &&= WidgetConnection.cache_store
+            disabled.read("disabled")
+
+            store = WidgetConnection.cache_store
+            store &&= SecondaryConnection.cache_store
+            store.read("present")
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) })
+        .to eq([['"present"', 'SecondaryConnection.cache_store']])
+    end
+
     it 'visits executable receiver/index expressions in multi-assignment targets once while clearing targets' do
       calls = extract(<<~RUBY).metadata[:cache_calls]
         class Widget
