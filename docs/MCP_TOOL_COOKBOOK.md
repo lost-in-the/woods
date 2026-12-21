@@ -650,6 +650,10 @@ Woods does not measure runtime performance. Trace the code path directly instead
 | `lifecycle` | a model event's callback chain as a `sequenceDiagram` (`event`: create, update or destroy) | 0 is the event's own chain (default); 1 and 2 follow its async hops (`perform_later`, `deliver_later`) into the jobs and mailers they reach, from flow data assembled over the published units | 150 participants and messages |
 | `impact` | the change impact report's flowchart for the unit as a planned change | reverse dependency hops of the report, 0 to 10, default 2 | the report renderer's 60 nodes and 120 edges |
 
+**Neighbourhood filters.** `types` checks the unit a hop would reach, and `via` checks the edge's mechanism.
+Both filters apply at every hop, not just to the final drawing.
+The tool never traverses an excluded edge, so it won't draw units that are reachable only through excluded edges.
+
 **Over the budget.** A diagram over its budget is refused, never truncated. The answer is an `over_budget` error naming the size, the budget and the depth; retry with a smaller depth or narrower filters.
 
 **Errors.** A depth outside the kind's range, a kind the unit cannot have (a lifecycle of a job) or an option the kind does not take is `invalid_params`. An unknown unit is `not_found`. The structured data of every answer records `kind`, `identifier`, `type`, `depth`, `budget`, `size` and `generation`.
@@ -695,6 +699,10 @@ diagram(kind: "lifecycle", identifier: "Post", event: "create", depth: 1)
 ```
 
 **What you'll get:** Models ranked by PageRank score. Higher scores mean more units depend on them, these are your core domain objects. Touching these files has the widest blast radius.
+
+`total_nodes` is the count of structural nodes in the full graph, regardless of the `types` filter or `limit`.
+With `types`, `filtered_total` counts matching ranked units before `limit` caps the displayed results.
+Without a `types` filter, the response omits `filtered_total`.
 
 ---
 
@@ -928,7 +936,13 @@ successful empty diff. These checks apply to both JSON and SQLite stores.
 }
 ```
 
-**What you'll get:** A chronological list of snapshot versions showing when the `User` unit's source changed.
+**What you'll get:** Snapshot versions for `User`, newest first.
+Each entry is compared with the next older returned entry of the same `unit_type`.
+`changed` is `true` if the source, metadata, or dependencies hash differs.
+`changed_facets` lists which hashes differ: `"source"`, `"metadata"`, or `"dependencies"`.
+If all three hashes match, the entry has `changed: false` and `changed_facets: []`.
+The oldest returned entry for each unit type has `changed: true` and `changed_facets: []`.
+That entry is the comparison baseline, not evidence that a hash changed.
 
 ---
 

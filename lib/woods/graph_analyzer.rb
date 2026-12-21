@@ -246,7 +246,7 @@ module Woods
       accumulate_bridge_scores(pairs, scores)
 
       scores
-        .sort_by { |_idx, score| -score }
+        .sort_by { |idx, score| [-score, @indexed_ids[idx]] }
         .first(limit)
         .map do |idx, score|
           identifier = @indexed_ids[idx]
@@ -370,9 +370,10 @@ module Woods
     # @param min_size [Integer] Minimum units per cluster before merging (default: 3)
     # @param types [Array<String>, nil] Filter to these unit types (default: all)
     # @param only [#call, nil] a further filter, called with each node's identifier and metadata
+    # @param boundary_edge_limit [Integer, nil] Maximum boundary edges per cluster (default: 20; nil for all)
     # @return [Array<Hash>] Clusters sorted by member count descending.
     #   Each hash: { name:, hub:, members:, member_count:, entry_points:, boundary_edges:, types: }
-    def domain_clusters(min_size: 3, types: nil, only: nil)
+    def domain_clusters(min_size: 3, types: nil, only: nil, boundary_edge_limit: 20)
       nodes = graph_nodes
       return [] if nodes.empty?
 
@@ -398,7 +399,7 @@ module Woods
       merge_small_clusters(clusters, min_size, nodes, membership)
 
       pagerank_scores = self.pagerank_scores
-      enrich_clusters(clusters, nodes, pagerank_scores)
+      enrich_clusters(clusters, nodes, pagerank_scores, boundary_edge_limit: boundary_edge_limit)
 
       # Sort by member count descending
       clusters.values
@@ -918,7 +919,7 @@ module Woods
     end
 
     # Enrich clusters with hub, entry points, boundary edges, and type breakdown.
-    def enrich_clusters(clusters, nodes, pagerank_scores)
+    def enrich_clusters(clusters, nodes, pagerank_scores, boundary_edge_limit: 20)
       clusters.each_value do |cluster|
         # Sorted, like orphans/dead_ends/hubs. Members accumulate in graph
         # registration order, and an incremental run appends where a full
@@ -965,9 +966,10 @@ module Woods
             boundary << { from: dep, to: id, via: 'dependent' }
           end
         end
-        # Deduplicate and limit boundary edges
-        cluster[:boundary_edges] = boundary.uniq { |e| [e[:from], e[:to]] }
-                                           .sort_by { |e| [e[:from].to_s, e[:to].to_s] }.first(20)
+        # Deduplicate and optionally limit boundary edges
+        edges = boundary.uniq { |e| [e[:from], e[:to]] }
+                        .sort_by { |e| [e[:from].to_s, e[:to].to_s] }
+        cluster[:boundary_edges] = boundary_edge_limit ? edges.first(boundary_edge_limit) : edges
 
         # Type breakdown
         type_counts = members.each_with_object(Hash.new(0)) do |id, counts|
