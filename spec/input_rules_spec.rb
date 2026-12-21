@@ -105,7 +105,11 @@ RSpec.describe Woods::InputRules do
     end
     paths += Woods::ReloadPolicy::RESTART_PATHS + Woods::ReloadPolicy::RESTART_DIRECTORIES.map { |dir| "#{dir}/x.rb" }
     paths += %w[config/settings.yml config/settings.yaml config/settings/local.yml .env .env.local
-                config/cable.yaml config/sidekiq_cron.yml README.md config/locales/en.yml]
+                config/cable.yaml config/sidekiq_cron.yml README.md config/locales/en.yml
+                db/billing_migrate/20240101000000_create_invoices.rb
+                db/billing_migrate/archive/20200101000000_old.rb
+                db/_migrate/20240101000000_empty.rb
+                db/billing_migrate/notes.txt]
     paths.uniq!
     script = 'source "$1"; shift; for path in "$@"; do woods_input_action "$path"; printf "\\n"; done'
     projection = File.expand_path('../plugin/hooks/woods-input-rules.sh', __dir__)
