@@ -33,6 +33,20 @@ RSpec.describe ParallelRspec do
     it 'never returns an empty group' do
       expect(described_class.split(%w[only_spec.rb], {}, 4)).to eq([['only_spec.rb']])
     end
+
+    it 'balances zero-second files evenly without producing empty groups' do
+      files = %w[a_spec.rb b_spec.rb c_spec.rb d_spec.rb e_spec.rb f_spec.rb]
+      timings = files.to_h { |file| [file, 0.0] }
+
+      groups = described_class.split(files, timings, 3)
+
+      expect(groups.map(&:size)).to eq([2, 2, 2])
+      expect(groups.flatten).to match_array(files)
+    end
+
+    it 'rejects nonpositive process counts' do
+      expect { described_class.split(%w[a_spec.rb], {}, 0) }.to raise_error(ArgumentError, /positive/)
+    end
   end
 
   describe '.timings_from' do
@@ -59,6 +73,20 @@ RSpec.describe ParallelRspec do
         end
 
         expect(described_class.timings_from(*paths)).to eq('spec/a_spec.rb' => 1.0, 'spec/b_spec.rb' => 2.0)
+      end
+    end
+
+    it 'prefers group timing sidecars outside the rspec-*.json glob when present' do
+      Dir.mktmpdir do |dir|
+        report = File.join(dir, 'rspec-1.json')
+        sidecar_dir = File.join(dir, 'timings')
+        FileUtils.mkdir_p(sidecar_dir)
+        File.write(report, JSON.generate('examples' => [{ 'file_path' => './spec/a_spec.rb', 'run_time' => 0.1 }]))
+        File.write(File.join(sidecar_dir, 'rspec-1.json'),
+                   JSON.generate('files' => { 'spec/a_spec.rb' => 18.42 }))
+
+        expect(Dir[File.join(dir, 'rspec-*.json')]).to eq([report])
+        expect(described_class.timings_from(report)).to eq('spec/a_spec.rb' => 18.42)
       end
     end
   end
@@ -121,6 +149,20 @@ RSpec.describe ParallelRspec do
 
         expect(status).to be_success, output
         expect(output).to include('2 examples, 0 failures')
+        timings = described_class.timings_from(*Dir[File.join(dir, 'report', 'rspec-*.json')])
+        expect(timings.keys).to all(end_with('_spec.rb'))
+      end
+    end
+
+    it 'records outermost group setup time in timing sidecars' do
+      Dir.mktmpdir do |dir|
+        write_spec(dir, 'setup_spec.rb', "before(:all) { sleep 0.15 }\nit('runs') { expect(1).to eq(1) }")
+
+        output, status = run_script(dir, 'setup_spec.rb')
+
+        expect(status).to be_success, output
+        reports = Dir[File.join(dir, 'report', 'rspec-*.json')]
+        expect(described_class.timings_from(*reports).values.first).to be >= 0.12
       end
     end
   end

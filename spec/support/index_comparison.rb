@@ -254,11 +254,13 @@ module IndexComparison # rubocop:disable Metrics/ModuleLength
   # @param known [Hash] per-example known differences, see {KNOWN_SOURCE_INPUT_DIFFERENCES}
   def differences(incremental_dir, full_dir, masks: DEFAULT_MASKS, known: {})
     active = active_masks(masks)
-    found = compare(incremental_dir, full_dir, masks: masks, known: known)
-    report = mask_report(active) + known_report(known)
-    warn(report) if found.empty? && ENV['WOODS_DIFF_MASKS'] == '1'
-    return found if found.empty?
+    found = compare_with_active(incremental_dir, full_dir, active, known: known)
+    if found.empty?
+      warn(mask_report(active) + known_report(known)) if ENV['WOODS_DIFF_MASKS'] == '1'
+      return found
+    end
 
+    report = mask_report(active) + known_report(known)
     warn("IndexComparison: #{incremental_dir} differs from #{full_dir}\n  #{found.join("\n  ")}\n#{report}")
     found + ["not compared: #{(active.map(&:name) + known.keys).join(', ')} " \
              '(reasons on stderr and in IndexComparison::MASKS)']
@@ -274,24 +276,45 @@ module IndexComparison # rubocop:disable Metrics/ModuleLength
   # {differences} without the report: the raw list, for a caller that expects some.
   #
   # @return [Array<String>]
-  def compare(incremental_dir, full_dir, masks: DEFAULT_MASKS, known: {}) # rubocop:disable Metrics/AbcSize
+  def compare(incremental_dir, full_dir, masks: DEFAULT_MASKS, known: {})
+    compare_with_active(incremental_dir, full_dir, active_masks(masks), known: known)
+  end
+
+  # Run every per-artifact comparator with a single comparison-scoped cache for
+  # resolved payload directories and parsed manifests.
+  def compare_with_active(incremental_dir, full_dir, active, known: {}) # rubocop:disable Metrics/AbcSize
     unknown = known.keys - KNOWN_SOURCE_INPUT_DIFFERENCES.keys
     raise ArgumentError, "no known source-input difference named #{unknown.join(', ')}" if unknown.any?
 
-    active = active_masks(masks)
-    nothing_compared(incremental_dir, full_dir) +
-      unit_differences(incremental_dir, full_dir, active) +
-      type_index_differences(incremental_dir, full_dir, active) +
-      graph_differences(incremental_dir, full_dir, active) +
-      manifest_differences(incremental_dir, full_dir, active) +
-      skipped_files_differences(incremental_dir, full_dir) +
-      source_reference_differences(incremental_dir, full_dir, active) +
-      commit_table_differences(incremental_dir, full_dir, active) +
-      source_input_differences(incremental_dir, full_dir, active, known) +
-      analysis_differences(incremental_dir, full_dir, active) +
-      flow_differences(incremental_dir, full_dir, active) +
-      summary_differences(incremental_dir) +
-      summary_differences(full_dir)
+    with_comparison_cache do
+      nothing_compared(incremental_dir, full_dir) +
+        unit_differences(incremental_dir, full_dir, active) +
+        type_index_differences(incremental_dir, full_dir, active) +
+        graph_differences(incremental_dir, full_dir, active) +
+        manifest_differences(incremental_dir, full_dir, active) +
+        skipped_files_differences(incremental_dir, full_dir) +
+        source_reference_differences(incremental_dir, full_dir, active) +
+        commit_table_differences(incremental_dir, full_dir, active) +
+        source_input_differences(incremental_dir, full_dir, active, known) +
+        analysis_differences(incremental_dir, full_dir, active) +
+        flow_differences(incremental_dir, full_dir, active) +
+        summary_differences(incremental_dir) +
+        summary_differences(full_dir)
+    end
+  end
+
+  # Cache payload_dir and manifest.json lookups for the duration of a single
+  # comparison so repeat reads within one diff skip redundant JSON parses while
+  # never leaking stale state across comparisons.
+  def with_comparison_cache
+    previous_dirs = @comparison_payload_dirs
+    previous_manifests = @comparison_manifests
+    @comparison_payload_dirs = {}
+    @comparison_manifests = {}
+    yield
+  ensure
+    @comparison_payload_dirs = previous_dirs
+    @comparison_manifests = previous_manifests
   end
 
   # Resolve names to masks. An `:artifact` or `:representation`
@@ -661,10 +684,19 @@ module IndexComparison # rubocop:disable Metrics/ModuleLength
   # directory and names it from generation.json; comparing the flat root would
   # compare whatever a pre-payload run happened to leave there.
   def payload_dir(dir)
-    Woods::Generation.new(output_dir: dir).payload_dir.to_s
+    return Woods::Generation.new(output_dir: dir).payload_dir.to_s unless @comparison_payload_dirs
+
+    @comparison_payload_dirs[dir] ||= Woods::Generation.new(output_dir: dir).payload_dir.to_s
   end
 
   def read_json(dir, relative)
+    if relative == 'manifest.json' && @comparison_manifests
+      return @comparison_manifests[dir] if @comparison_manifests.key?(dir)
+
+      text = read_text(dir, relative)
+      return @comparison_manifests[dir] = text && JSON.parse(text)
+    end
+
     text = read_text(dir, relative)
     text && JSON.parse(text)
   end

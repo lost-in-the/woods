@@ -25,7 +25,8 @@ module CiLocalEnvironment
   PULL_REQUEST_ROWS = %w[lint unit rails-4.0-8.1].freeze
   COMMAND_INPUTS = %w[.github/workflows/ci.yml script/ci-local script/ci_local_environment.rb
                       script/parallel-booted script/parallel_booted.rb
-                      script/parallel-rspec script/parallel_rspec.rb script/parallel_rspec_timings.json
+                      script/parallel-rspec script/parallel_rspec.rb script/parallel_rspec_timing_formatter.rb
+                      script/parallel_rspec_timings.json script/parallel_tmpdir.rb
                       bin/rake bin/rubocop bin/rspec .rspec spec/spec_helper.rb
                       spec/ci/ci_local_environment_spec.rb].freeze
   RUNTIME_KEYS = %w[ruby_engine ruby_version ruby_revision ruby_platform gem_platform rubygems].freeze
