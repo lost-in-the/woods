@@ -47,7 +47,7 @@ module Woods
         @connection = connection
         configure_connection!
         @schema_version = SchemaVersion.new(connection: connection)
-        with_lock_retry { @schema_version.ensure_table! }
+        ensure_schema_version_table!
       end
 
       # Run all pending migrations.
@@ -88,12 +88,39 @@ module Woods
         applied
       end
 
+      # Keep the read-only fast path for already-migrated databases, but take
+      # an immediate write lock before creating or adopting a legacy ledger and
+      # recheck under that lock so concurrent boots never race on renaming the
+      # legacy table.
+      def ensure_schema_version_table!
+        return if with_lock_retry { @schema_version.ready? }
+
+        with_immediate_transaction do
+          @schema_version.ensure_table! unless @schema_version.ready?
+        end
+      end
+
       def with_immediate_transaction(&block)
         if !@connection.respond_to?(:transaction) || transaction_active?
           yield
         else
-          with_lock_retry { @connection.transaction(:immediate, &block) }
+          with_lock_retry { run_owned_immediate_transaction(&block) }
         end
+      end
+
+      def run_owned_immediate_transaction(&block)
+        @connection.transaction(:immediate, &block)
+      rescue StandardError
+        rollback_owned_transaction!
+        raise
+      end
+
+      def rollback_owned_transaction!
+        return unless transaction_active? && @connection.respond_to?(:rollback)
+
+        @connection.rollback
+      rescue StandardError
+        nil
       end
 
       def configure_connection!

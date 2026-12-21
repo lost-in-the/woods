@@ -580,6 +580,9 @@ module Woods
           return yield if @db.transaction_active?
 
           @db.transaction(:immediate, &block)
+        rescue StandardError
+          rollback_owned_transaction!
+          raise
         end
 
         # Reads only grouped type counts from the local SQLite database.
@@ -630,6 +633,14 @@ module Woods
 
         def sqlite_busy_snapshot?(error)
           error.respond_to?(:code) && error.code == SQLITE_BUSY_SNAPSHOT
+        end
+
+        def rollback_owned_transaction!
+          return unless @db.respond_to?(:transaction_active?) && @db.transaction_active? && @db.respond_to?(:rollback)
+
+          @db.rollback
+        rescue StandardError
+          nil
         end
 
         # JSON1 extracts Boolean scalars as integers; use their JSON type to

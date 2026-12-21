@@ -388,8 +388,12 @@ RSpec.describe Woods::Embedding::Indexer do
         db&.close
       end
 
-      it 'rolls back the batch metadata transaction when a mid-batch metadata write fails' do
+      it 'rolls back batch metadata without mutating or pruning vectors when a mid-batch metadata write fails' do
         sqlite = Woods::Storage::MetadataStore::SQLite.new(database: ':memory:')
+        sqlite.store('User', { 'identifier' => 'User', 'type' => 'model', 'version' => 'prior' })
+        vector_store.store('User', [0.9, 0.9, 0.9, 0.9], { type: 'model', identifier: 'User' })
+        vector_store.store('User#chunk_99', [0.8, 0.8, 0.8, 0.8], { type: 'model', identifier: 'User' })
+
         writes = 0
         allow(sqlite).to receive(:store).and_wrap_original do |original, id, metadata|
           writes += 1
@@ -403,7 +407,12 @@ RSpec.describe Woods::Embedding::Indexer do
                                       output_dir: output_dir, batch_size: 2)
 
         expect { indexer.index_all }.to raise_error(SQLite3::IOException, 'disk full')
-        expect(sqlite.count).to eq(0)
+        expect(sqlite.count).to eq(1)
+        expect(sqlite.find('User')['version']).to eq('prior')
+        stored_vectors = vector_store.each_entry.to_h { |id, vec, _| [id, vec] }
+        expect(stored_vectors['User']).to eq([0.9, 0.9, 0.9, 0.9])
+        expect(stored_vectors).to have_key('User#chunk_99')
+        expect(stored_vectors).not_to have_key('PostsController')
       end
     end
 

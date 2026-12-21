@@ -35,6 +35,15 @@ module Woods
         @connection = connection
       end
 
+      # Whether the current schema migrations ledger exists and no pre-rename
+      # legacy ledger remains to be adopted. Read-only check used to avoid
+      # acquiring a write lock on already-migrated boots.
+      #
+      # @return [Boolean]
+      def ready?
+        table_exists?(TABLE_NAME) && !table_exists?(LEGACY_TABLE_NAME)
+      end
+
       # Create the schema migrations table if it does not exist.
       #
       # Adopts a pre-rename ledger first, so applied versions carried over from
@@ -45,7 +54,7 @@ module Woods
       #
       # @return [void]
       def ensure_table!
-        return if table_exists?(TABLE_NAME) && !table_exists?(LEGACY_TABLE_NAME)
+        return if ready?
 
         adopt_legacy_table!
         @connection.execute(<<~SQL)

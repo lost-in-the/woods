@@ -123,6 +123,88 @@ RSpec.describe Woods::Db::Migrator do
         connections&.each(&:close)
       end
     end
+
+    it 'serializes concurrent boots starting from a populated legacy migration ledger' do
+      Dir.mktmpdir('woods-migrator-legacy-concurrency') do |dir|
+        db_path = File.join(dir, 'woods.sqlite3')
+        seed = SQLite3::Database.new(db_path)
+        begin
+          seed.execute(<<~SQL)
+            CREATE TABLE codebase_index_schema_migrations (
+              version INTEGER PRIMARY KEY NOT NULL,
+              applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+          SQL
+          described_class::MIGRATIONS.first(5).each do |migration|
+            migration.up(seed)
+            seed.execute('INSERT INTO codebase_index_schema_migrations (version) VALUES (?)', [migration::VERSION])
+          end
+          %w[units edges embeddings snapshots snapshot_units].each do |suffix|
+            seed.execute("ALTER TABLE woods_#{suffix} RENAME TO codebase_#{suffix}")
+          end
+        ensure
+          seed.close
+        end
+
+        connections = 2.times.map do
+          SQLite3::Database.new(db_path).tap { |conn| conn.results_as_hash = true }
+        end
+        ready = Queue.new
+        start = Queue.new
+        results = Queue.new
+        errors = Queue.new
+
+        threads = connections.map do |conn|
+          Thread.new do
+            ready << true
+            start.pop
+            results << described_class.new(connection: conn).migrate!
+          rescue StandardError => e
+            errors << e
+          end
+        end
+
+        2.times { ready.pop }
+        2.times { start << true }
+        threads.each(&:join)
+
+        expect(errors).to be_empty
+        applied_sets = 2.times.map { results.pop }
+        expect(applied_sets.flatten.sort).to eq([6, 7])
+        expect(described_class.new(connection: connections.first).schema_version.applied_versions)
+          .to eq([1, 2, 3, 4, 5, 6, 7])
+        legacy = connections.first.execute(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name='codebase_index_schema_migrations'"
+        )
+        expect(legacy).to be_empty
+      ensure
+        connections&.each(&:close)
+      end
+    end
+
+    it 'rolls back the owned transaction when COMMIT raises so a subsequent migrate! commits cleanly' do
+      migrator
+      allow(db).to receive(:commit).and_raise(SQLite3::BusyException, 'database is locked')
+
+      expect { migrator.migrate! }.to raise_error(SQLite3::BusyException, 'database is locked')
+      expect(db.transaction_active?).to be(false)
+      expect(migrator.schema_version.applied_versions).to eq([])
+
+      allow(db).to receive(:commit).and_call_original
+      expect(migrator.migrate!).to eq([1, 2, 3, 4, 5, 6, 7])
+      expect(db.transaction_active?).to be(false)
+      expect(migrator.schema_version.applied_versions).to eq([1, 2, 3, 4, 5, 6, 7])
+    end
+
+    it 'preserves a caller-owned transaction on failure instead of rolling it back prematurely' do
+      migrator
+      allow(migrator.schema_version).to receive(:record_version).and_raise(SQLite3::IOException, 'caller tx fail')
+
+      db.transaction(:immediate) do
+        expect { migrator.migrate! }.to raise_error(SQLite3::IOException, 'caller tx fail')
+        expect(db.transaction_active?).to be(true)
+      end
+    end
   end
 
   describe 'woods_units schema' do
