@@ -1602,5 +1602,67 @@ RSpec.describe Woods::FlowAssembler do
       expect(flow.steps.map { |step| step[:type] }).to include('cycle')
       expect(flow.steps.find { |step| step[:type] == 'cycle' }[:unit]).to eq('Order')
     end
+
+    it 'keeps one step per callback registration when the same method runs on multiple hooks' do
+      write_unit(
+        'Post',
+        type: 'model',
+        metadata: {
+          callbacks: [
+            { type: 'before_create', filter: 'audit', conditions: {} },
+            { type: 'after_create', filter: 'audit', conditions: {} }
+          ]
+        },
+        source_code: <<~RUBY
+          class Post < ApplicationRecord
+            def audit
+              AuditService.record(self)
+            end
+          end
+        RUBY
+      )
+
+      write_unit('AuditService', type: 'service', source_code: <<~RUBY)
+        class AuditService
+          def self.record(post)
+            Metrics.track(post)
+          end
+        end
+      RUBY
+
+      stub_graph_defaults
+      allow(graph).to receive(:node_exists?).with('AuditService').and_return(true)
+
+      flow = described_class.new(graph: graph, extracted_dir: extracted_dir).assemble('Post@create')
+
+      expect(flow.steps.map { |step| step[:unit] }).to eq([
+                                                            'Post@create',
+                                                            'Post#audit',
+                                                            'AuditService',
+                                                            'Post#audit'
+                                                          ])
+    end
+
+    it 'expands all registered callbacks on a model event even beyond MAX_METHODS_PER_UNIT' do
+      callback_names = (1..35).map { |idx| "cb_#{idx}" }
+      methods_source = callback_names.map { |name| "  def #{name}\n    Metrics.track(:#{name})\n  end" }.join("\n")
+
+      write_unit(
+        'Post',
+        type: 'model',
+        metadata: {
+          callbacks: callback_names.map { |name| { type: 'before_create', filter: name, conditions: {} } }
+        },
+        source_code: "class Post < ApplicationRecord\n#{methods_source}\nend\n"
+      )
+
+      stub_graph_defaults
+
+      flow = described_class.new(graph: graph, extracted_dir: extracted_dir).assemble('Post@create')
+
+      expect(flow.steps.map { |step| step[:unit] }).to eq(
+        ['Post@create'] + callback_names.map { |name| "Post##{name}" }
+      )
+    end
   end
 end

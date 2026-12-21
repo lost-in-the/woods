@@ -843,7 +843,11 @@ them for its **delta**:
   entirely.
 - **Untouched controllers' entries carry forward** from the previous
   generation, which payload seeding hardlinks into the run's payload
-  directory.
+  directory. Because default `trace_flow` prefers precomputed files on disk,
+  upgrading Woods across changes to flow operations or step expansion (such as
+  `with_lock` preservation or per-method port expansion) requires one full
+  `woods:extract` so untouched controllers do not continue serving pre-upgrade
+  flow documents.
 
 Re-assembly is scoped further, because a flow document only reaches
 `FlowPrecomputer::DEFAULT_MAX_DEPTH` units. The run walks the pre-change graph

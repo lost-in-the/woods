@@ -217,16 +217,22 @@ module Woods
       FlowDocument.new(entry_point: entry_point, route: nil, max_depth: max_depth, steps: steps)
     end
 
-    # Each defined callback runs on its own method port, so distinct callbacks
-    # on the same model or concern expand without clearing visited units; units
-    # they reach through the same method are still expanded once.
+    # Each defined callback registration gets its own top-level step in chain
+    # order, even when the same method is registered on multiple hooks or a
+    # model declares more than {MAX_METHODS_PER_UNIT} callbacks. Deduplication
+    # and the per-unit method cap still govern recursive calls reached from
+    # inside those callbacks, and `path` still detects genuine cycles.
     def expand_callbacks(unit_id, operations, steps, max_depth)
       visited = Set.new
       operations.each do |operation|
         next if operation[:unexpanded]
 
         owner = operation[:defined_in] || unit_id
-        expand("#{owner}##{operation[:method]}", steps, visited, depth: 1, max_depth: max_depth)
+        expand(
+          "#{owner}##{operation[:method]}",
+          steps, visited,
+          depth: 1, max_depth: max_depth, explicit_entry: true
+        )
       end
     end
 
@@ -301,7 +307,10 @@ module Woods
     #   resolve to a bare unit id and so cannot encode it in +identifier+
     #   itself. `identifier`'s own `#method` suffix (entry points) wins when
     #   both are present.
-    def expand(identifier, steps, visited, depth:, max_depth:, path: Set.new, method_name: nil)
+    # @param explicit_entry [Boolean] true for explicit callback registrations
+    #   in {#expand_callbacks} so deduplication and {MAX_METHODS_PER_UNIT} apply
+    #   to recursive calls without dropping registered callback steps.
+    def expand(identifier, steps, visited, depth:, max_depth:, path: Set.new, method_name: nil, explicit_entry: false)
       return if depth > max_depth
 
       # Parse identifier into unit name and optional method
@@ -320,9 +329,9 @@ module Woods
       end
 
       # Already expanded through another branch — dedup, not a cycle.
-      return if already_visited?(visited, unit_id, method_name)
+      return if !explicit_entry && already_visited?(visited, unit_id, method_name)
 
-      visited.add(visit_key)
+      visited.add(visit_key) unless explicit_entry
       path.add(visit_key)
 
       begin
