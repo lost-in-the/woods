@@ -175,6 +175,7 @@ RSpec.describe Woods::Extractors::MigrationExtractor do
     end
 
     it 'keeps same-named migrations distinct across primary and secondary DBs during full and incremental runs' do
+      require 'active_support/core_ext/time/calculations'
       require 'woods/extractor'
       require 'woods/mcp/index_reader'
 
