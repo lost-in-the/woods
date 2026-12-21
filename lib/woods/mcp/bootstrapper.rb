@@ -123,6 +123,8 @@ module Woods
 
           db = SQLite3::Database.new(db_path)
           db.results_as_hash = true
+          db.busy_timeout = Woods::Db::Migrator::DEFAULT_BUSY_TIMEOUT_MS
+          db.extended_result_codes = true if db.respond_to?(:extended_result_codes=)
 
           Woods::Db::Migrator.new(connection: db).migrate!
           Woods::Temporal::SnapshotStore.new(connection: db)

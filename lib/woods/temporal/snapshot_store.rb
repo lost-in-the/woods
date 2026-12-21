@@ -36,6 +36,7 @@ module Woods
       def initialize(connection:, validate_schema: true)
         @db = connection
         @db.busy_timeout = 5_000 if @db.respond_to?(:busy_timeout=)
+        @db.extended_result_codes = true if @db.respond_to?(:extended_result_codes=)
         validate_schema! if validate_schema
       end
 
@@ -131,24 +132,37 @@ module Woods
       # Attempts for {#with_lock_retry}, including the first.
       LOCK_ATTEMPTS = 3
 
+      # SQLite extended error code SQLITE_BUSY_SNAPSHOT.
+      SQLITE_BUSY_SNAPSHOT = 517
+
       # SQLite skips the busy handler when it detects a lock-order deadlock
       # (this connection holds SHARED and asks for RESERVED while another
       # already holds RESERVED), so `BEGIN IMMEDIATE` can raise "database is
       # locked" at once despite busy_timeout. Two extractions capturing into
       # one metadata database hit that on CI. A short bounded retry lets the
-      # other writer finish; anything else, or a non-SQLite connection,
-      # raises straight through.
+      # other writer finish once the failed transaction has rolled back.
+      #
+      # Never retry in place if a transaction is still active on this
+      # connection: retrying inside an open transaction (including on
+      # SQLITE_BUSY_SNAPSHOT) cannot succeed until the transaction rolls back.
       def with_lock_retry
         attempt = 0
         begin
           attempt += 1
           yield
         rescue StandardError => e
-          raise unless sqlite_busy?(e) && attempt < LOCK_ATTEMPTS
+          raise unless retryable_sqlite_busy?(e) && attempt < LOCK_ATTEMPTS
 
           sleep(0.05 * attempt)
           retry
         end
+      end
+
+      def retryable_sqlite_busy?(error)
+        return false unless sqlite_busy?(error)
+        return false if @db.respond_to?(:transaction_active?) && @db.transaction_active?
+
+        true
       end
 
       def sqlite_busy?(error)

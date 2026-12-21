@@ -443,6 +443,14 @@ RSpec.describe Woods::Storage::MetadataStore do
       describe '#transaction' do
         let(:db) { store.instance_variable_get(:@db) }
 
+        it 'uses an immediate transaction so busy_timeout serializes writers up front' do
+          allow(db).to receive(:transaction).and_call_original
+
+          store.transaction { store.store('User', { type: 'model' }) }
+
+          expect(db).to have_received(:transaction).with(:immediate).once
+        end
+
         it 'commits the block as one unit' do
           store.transaction do
             store.store('User', { type: 'model' })
@@ -681,6 +689,53 @@ RSpec.describe Woods::Storage::MetadataStore do
         allow(store).to receive(:sleep)
 
         expect { store.store('User', { type: 'model' }) }.to raise_error(SQLite3::BusyException)
+      end
+
+      it 'does not retry in place on SQLITE_BUSY_SNAPSHOT (517) inside an active transaction' do
+        Dir.mktmpdir('woods-metadata-wal-snapshot') do |dir|
+          db_path = File.join(dir, 'metadata.sqlite3')
+          wal_store = described_class.new(database: db_path)
+          db1 = wal_store.instance_variable_get(:@db)
+          db1.execute('PRAGMA journal_mode = WAL')
+          wal_store.store('Seed', { type: 'model' })
+
+          db2 = SQLite3::Database.new(db_path)
+          db2.busy_timeout = 100
+          db1.busy_timeout = 100
+          expect(wal_store).not_to receive(:sleep)
+
+          db1.execute('BEGIN DEFERRED')
+          db1.execute('SELECT count(*) FROM units')
+
+          db2.transaction(:immediate) do
+            db2.execute(
+              'INSERT INTO units (id, type, data, updated_at) VALUES (?, ?, ?, ?)',
+              ['Other', 'model', '{"type":"model"}', '2026-01-01T00:00:00Z']
+            )
+          end
+
+          expect { wal_store.store('Conflict', { type: 'model' }) }
+            .to raise_error(SQLite3::BusyException) { |err| expect(err.code).to eq(517) }
+        ensure
+          db1.rollback if db1&.transaction_active?
+          db2&.close
+          db1&.close
+        end
+      end
+
+      it 'never retries an error with extended code SQLITE_BUSY_SNAPSHOT (517)' do
+        db = store.instance_variable_get(:@db)
+        snapshot_error = SQLite3::BusyException.new('database is locked')
+        allow(snapshot_error).to receive(:code).and_return(517)
+        attempts = 0
+        allow(db).to receive(:execute) do
+          attempts += 1
+          raise snapshot_error
+        end
+        expect(store).not_to receive(:sleep)
+
+        expect { store.store('User', { type: 'model' }) }.to raise_error(SQLite3::BusyException)
+        expect(attempts).to eq(1)
       end
     end
   end

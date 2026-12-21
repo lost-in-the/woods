@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'tmpdir'
 require 'woods/db/migrator'
 require 'sqlite3'
 
@@ -47,6 +48,80 @@ RSpec.describe Woods::Db::Migrator do
       # Second run applies nothing
       result2 = migrator.migrate!
       expect(result2).to eq([])
+    end
+
+    it 'configures a default busy_timeout before migrating when unset, and preserves caller timeouts' do
+      described_class.new(connection: db)
+      expect(db.get_first_value('PRAGMA busy_timeout')).to eq(described_class::DEFAULT_BUSY_TIMEOUT_MS)
+
+      custom_db = SQLite3::Database.new(':memory:')
+      custom_db.busy_timeout = 250
+      described_class.new(connection: custom_db)
+      expect(custom_db.get_first_value('PRAGMA busy_timeout')).to eq(250)
+    ensure
+      custom_db&.close
+    end
+
+    it 'rolls back both schema DDL and ledger state when a migration fails mid-way' do
+      allow(migrator.schema_version).to receive(:record_version).and_wrap_original do |original, version|
+        raise SQLite3::IOException, 'simulated ledger failure' if version == 2
+
+        original.call(version)
+      end
+
+      expect { migrator.migrate! }.to raise_error(SQLite3::IOException, 'simulated ledger failure')
+
+      expect(migrator.schema_version.applied_versions).to eq([1])
+      tables = db.execute("SELECT name FROM sqlite_master WHERE type='table'").flatten
+      expect(tables).to include('woods_units')
+      expect(tables).not_to include('woods_edges')
+
+      allow(migrator.schema_version).to receive(:record_version).and_call_original
+      expect(migrator.migrate!).to eq([2, 3, 4, 5, 6, 7])
+    end
+
+    it 'takes no write transaction when the database is already migrated' do
+      migrator.migrate!
+      allow(db).to receive(:transaction).and_call_original
+
+      second = described_class.new(connection: db)
+      expect(second.migrate!).to eq([])
+      expect(db).not_to have_received(:transaction)
+    end
+
+    it 'serializes concurrent migrations across separate SQLite connections' do
+      Dir.mktmpdir('woods-migrator-concurrency') do |dir|
+        db_path = File.join(dir, 'woods.sqlite3')
+        connections = 2.times.map do
+          SQLite3::Database.new(db_path).tap { |conn| conn.results_as_hash = true }
+        end
+        ready = Queue.new
+        start = Queue.new
+        results = Queue.new
+        errors = Queue.new
+
+        threads = connections.map do |conn|
+          Thread.new do
+            ready << true
+            start.pop
+            results << described_class.new(connection: conn).migrate!
+          rescue StandardError => e
+            errors << e
+          end
+        end
+
+        2.times { ready.pop }
+        2.times { start << true }
+        threads.each(&:join)
+
+        expect(errors).to be_empty
+        applied_sets = 2.times.map { results.pop }
+        expect(applied_sets.flatten.sort).to eq([1, 2, 3, 4, 5, 6, 7])
+        expect(described_class.new(connection: connections.first).schema_version.applied_versions)
+          .to eq([1, 2, 3, 4, 5, 6, 7])
+      ensure
+        connections&.each(&:close)
+      end
     end
   end
 

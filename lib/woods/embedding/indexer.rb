@@ -605,7 +605,7 @@ module Woods
       def embed_batches(units, checkpoint, stats, incremental:)
         batch_count = 0
         units.each_slice(@batch_size) do |batch|
-          metadata_transaction { process_batch(batch, checkpoint, stats, incremental: incremental) }
+          process_batch(batch, checkpoint, stats, incremental: incremental)
           batch_count += 1
           save_checkpoint(checkpoint) if interval_checkpoints? && (batch_count % @checkpoint_interval).zero?
         end
@@ -613,8 +613,10 @@ module Woods
 
       # One metadata-store transaction per batch (N-ip-3): SQLite then pays
       # one journal commit per batch rather than one autocommit per record,
-      # and a batch whose embedding fails after its records were stored rolls
-      # them back instead of leaving partial rows. `respond_to?` is safe here,
+      # and a mid-batch metadata failure rolls the batch back atomically.
+      # Metadata is persisted only after {#embed_and_store} succeeds so a
+      # failed embedding batch leaves no partial rows and SQLite never holds
+      # a write lock across provider network I/O. `respond_to?` is safe here,
       # unlike for the Interface's raising stubs (B-108): the Interface's
       # +transaction+ is a real, yielding default.
       def metadata_transaction(&block)
@@ -647,7 +649,6 @@ module Woods
           # Every unit passes through here, embedded or skipped, so this is the
           # authoritative "what the index holds this run" set.
           @current_identifiers << storage_id(unit_data)
-          persist_unit_metadata(unit_data)
           if incremental && checkpoint_satisfied?(unit_data, checkpoint)
             stats[:skipped] += 1
             next
@@ -656,6 +657,15 @@ module Woods
         end
 
         embed_and_store(to_embed, checkpoint, stats)
+        persist_batch_metadata(batch)
+      end
+
+      def persist_batch_metadata(batch)
+        return unless @metadata_store
+
+        metadata_transaction do
+          batch.each { |unit_data| persist_unit_metadata(unit_data) }
+        end
       end
 
       # May this unit's embedding be skipped?

@@ -38,10 +38,15 @@ module Woods
       # Create the schema migrations table if it does not exist.
       #
       # Adopts a pre-rename ledger first, so applied versions carried over from
-      # the `codebase_index` era are honoured instead of replayed.
+      # the `codebase_index` era are honoured instead of replayed. When the
+      # current ledger already exists and no legacy ledger remains, returns
+      # without issuing DDL so read-only/already-migrated boots take no write
+      # lock.
       #
       # @return [void]
       def ensure_table!
+        return if table_exists?(TABLE_NAME) && !table_exists?(LEGACY_TABLE_NAME)
+
         adopt_legacy_table!
         @connection.execute(<<~SQL)
           CREATE TABLE IF NOT EXISTS #{TABLE_NAME} (
