@@ -409,6 +409,13 @@ module Woods
         # Mirrors {Woods::Temporal::SnapshotStore::LOCK_ATTEMPTS}.
         LOCK_ATTEMPTS = 3
 
+        # SQLite extended error code SQLITE_BUSY_SNAPSHOT. Raised immediately in
+        # WAL mode when a DEFERRED read transaction tries to upgrade to a write
+        # after another connection committed. Retrying the statement in place
+        # always fails again without honouring busy_timeout until the
+        # transaction rolls back.
+        SQLITE_BUSY_SNAPSHOT = 517
+
         # @param database [String, Pathname] Database file, or ":memory:" for an explicit in-memory store
         # @raise [Woods::IndexFile::Refused] when the database or a journal is a link or not a regular file
         def initialize(database:)
@@ -430,6 +437,7 @@ module Woods
           # immediately on the second writer (O2). Same value as the twin
           # {Woods::Temporal::SnapshotStore}.
           @db.busy_timeout = 5_000
+          @db.extended_result_codes = true if @db.respond_to?(:extended_result_codes=)
           create_table
         end
 
@@ -561,15 +569,17 @@ module Woods
 
         # @see Interface#transaction
         #
-        # One BEGIN/COMMIT around the block; a block that raises is rolled
-        # back and its error re-raised. An already-open transaction is joined
-        # rather than nested (SQLite has no nested BEGIN). Busy waits are the
-        # connection's busy_timeout: nothing in here is retried, since the
-        # block's side effects (embedding calls) must not run twice.
+        # One BEGIN IMMEDIATE / COMMIT around the block; a block that raises is
+        # rolled back and its error re-raised. Acquiring RESERVED up front lets
+        # busy_timeout serialize concurrent writers instead of triggering a
+        # mid-transaction DEFERRED upgrade deadlock or SQLITE_BUSY_SNAPSHOT
+        # (517). An already-open transaction is joined rather than nested
+        # (SQLite has no nested BEGIN). Nothing in here is retried, since
+        # caller-supplied blocks may carry non-idempotent side effects.
         def transaction(&block)
           return yield if @db.transaction_active?
 
-          @db.transaction(&block)
+          run_owned_immediate_transaction(&block)
         end
 
         # Reads only grouped type counts from the local SQLite database.
@@ -584,27 +594,57 @@ module Woods
 
         private
 
-        # Bounded retry around a contended write, mirroring
+        def run_owned_immediate_transaction(&block)
+          @db.transaction(:immediate, &block)
+        rescue StandardError
+          rollback_owned_transaction!
+          raise
+        end
+
+        # Bounded retry around a contended standalone write, mirroring
         # {Woods::Temporal::SnapshotStore#with_lock_retry}: SQLite skips the
         # busy handler when it detects a lock-order deadlock, so a write can
         # raise "database is locked" at once despite the busy timeout. A
-        # short bounded retry lets the other writer finish; anything else,
-        # or a non-SQLite connection, raises straight through.
+        # short bounded retry lets the other writer finish.
+        #
+        # Retrying in place is never safe inside an active transaction or on
+        # SQLITE_BUSY_SNAPSHOT (517): SQLite will keep failing immediately until
+        # the enclosing transaction rolls back, so propagate immediately.
         def with_lock_retry
           attempt = 0
           begin
             attempt += 1
             yield
           rescue StandardError => e
-            raise unless sqlite_busy?(e) && attempt < LOCK_ATTEMPTS
+            raise unless retryable_sqlite_busy?(e) && attempt < LOCK_ATTEMPTS
 
             sleep(0.05 * attempt)
             retry
           end
         end
 
+        def retryable_sqlite_busy?(error)
+          return false unless sqlite_busy?(error)
+          return false if @db.respond_to?(:transaction_active?) && @db.transaction_active?
+          return false if sqlite_busy_snapshot?(error)
+
+          true
+        end
+
         def sqlite_busy?(error)
           defined?(SQLite3::BusyException) && error.is_a?(SQLite3::BusyException)
+        end
+
+        def sqlite_busy_snapshot?(error)
+          error.respond_to?(:code) && error.code == SQLITE_BUSY_SNAPSHOT
+        end
+
+        def rollback_owned_transaction!
+          return unless @db.respond_to?(:transaction_active?) && @db.transaction_active? && @db.respond_to?(:rollback)
+
+          @db.rollback
+        rescue StandardError
+          nil
         end
 
         # JSON1 extracts Boolean scalars as integers; use their JSON type to

@@ -356,6 +356,64 @@ RSpec.describe Woods::Embedding::Indexer do
         expect(sqlite.count).to eq(2)
         expect(sqlite.find('ZebraService')).to be_nil
       end
+
+      it 'does not hold the SQLite write transaction open across provider.embed_batch' do
+        db_path = File.join(output_dir, 'metadata.sqlite3')
+        sqlite = Woods::Storage::MetadataStore::SQLite.new(database: db_path)
+        db = sqlite.instance_variable_get(:@db)
+        tx_active_during_embed = []
+        concurrent_write_ok = false
+
+        observing_provider = Class.new(stub_provider_class) do
+          define_method(:embed_batch) do |texts|
+            tx_active_during_embed << db.transaction_active?
+            other = Woods::Storage::MetadataStore::SQLite.new(database: db_path)
+            other.store('ConcurrentWriter', { type: 'service' })
+            concurrent_write_ok = true
+            other.instance_variable_get(:@db).close
+            super(texts)
+          end
+        end
+
+        indexer = described_class.new(provider: observing_provider.new, text_preparer: text_preparer,
+                                      vector_store: vector_store, metadata_store: sqlite,
+                                      output_dir: output_dir, batch_size: 2)
+        indexer.index_all
+
+        expect(tx_active_during_embed).to eq([false])
+        expect(concurrent_write_ok).to be(true)
+        expect(sqlite.find('ConcurrentWriter')['type']).to eq('service')
+        expect(sqlite.find('User')['type']).to eq('model')
+      ensure
+        db&.close
+      end
+
+      it 'rolls back batch metadata without mutating or pruning vectors when a mid-batch metadata write fails' do
+        sqlite = Woods::Storage::MetadataStore::SQLite.new(database: ':memory:')
+        sqlite.store('User', { 'identifier' => 'User', 'type' => 'model', 'version' => 'prior' })
+        vector_store.store('User', [0.9, 0.9, 0.9, 0.9], { type: 'model', identifier: 'User' })
+        vector_store.store('User#chunk_99', [0.8, 0.8, 0.8, 0.8], { type: 'model', identifier: 'User' })
+
+        writes = 0
+        allow(sqlite).to receive(:store).and_wrap_original do |original, id, metadata|
+          writes += 1
+          raise SQLite3::IOException, 'disk full' if writes == 2
+
+          original.call(id, metadata)
+        end
+
+        indexer = described_class.new(provider: provider, text_preparer: text_preparer,
+                                      vector_store: vector_store, metadata_store: sqlite,
+                                      output_dir: output_dir, batch_size: 2)
+
+        expect { indexer.index_all }.to raise_error(SQLite3::IOException, 'disk full')
+        expect(sqlite.count).to eq(1)
+        expect(sqlite.find('User')['version']).to eq('prior')
+        stored_vectors = vector_store.each_entry.to_h { |id, vec, _| [id, vec] }
+        expect(stored_vectors['User']).to eq([0.9, 0.9, 0.9, 0.9])
+        expect(stored_vectors).to have_key('User#chunk_99')
+        expect(stored_vectors).not_to have_key('PostsController')
+      end
     end
 
     it 'is a no-op when metadata_store is nil (pre-persistence-arc hosts)' do

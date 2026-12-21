@@ -12,7 +12,7 @@ module Woods
           CreateSnapshotUnits.up(connection) if sql.nil?
           return if sql&.match?(/UNIQUE\s*\(snapshot_id, identifier, unit_type\)/i)
 
-          connection.transaction do
+          in_transaction(connection) do
             create_table(connection)
             connection.execute('INSERT INTO woods_snapshot_units_typed SELECT * FROM woods_snapshot_units')
             connection.execute('DROP TABLE woods_snapshot_units')
@@ -21,6 +21,16 @@ module Woods
             connection.execute('CREATE INDEX idx_snapshot_units_snapshot ON woods_snapshot_units(snapshot_id)')
           end
         end
+
+        def self.in_transaction(connection, &block)
+          if (connection.respond_to?(:transaction_active?) && connection.transaction_active?) ||
+             !connection.respond_to?(:transaction)
+            yield
+          else
+            connection.transaction(:immediate, &block)
+          end
+        end
+        private_class_method :in_transaction
 
         def self.create_table(connection)
           connection.execute(<<~SQL)
