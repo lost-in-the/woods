@@ -2,6 +2,8 @@
 
 require 'json'
 require 'set'
+require_relative '../filename_utils'
+require_relative '../index_file'
 require_relative '../token_utils'
 require_relative 'session_flow_document'
 require_relative 'unit_resolver'
@@ -60,6 +62,7 @@ module Woods
         dependency_map = {}
         seen_units = Set.new
         resolver = UnitResolver.new(@reader)
+        flow_cache = {}
 
         requests.each_with_index do |req, idx|
           step = build_step(req, idx)
@@ -81,7 +84,7 @@ module Woods
 
           step[:unit_refs] = [controller_id]
           deps = resolve_dependencies(controller_id, seen_units, context_pool,
-                                      side_effects, step, dependency_map, depth, resolver)
+                                      side_effects, step, dependency_map, depth, resolver, flow_cache)
           step[:unit_refs].concat(deps)
         end
 
@@ -113,12 +116,19 @@ module Woods
 
       # Resolve dependencies for a unit, separating sync deps from async side effects.
       #
+      # When a precomputed flow exists for the step's `Controller#action`,
+      # async side effects are scoped strictly to jobs/mailers reached by that
+      # action's flow (`scope: :action`). Otherwise controller-wide async
+      # dependencies are retained and labeled `scope: :controller` so callers
+      # do not mistake a controller-wide edge for an action-proven trigger.
+      #
       # @return [Array<String>] Non-async dependency identifiers added
       # rubocop:disable-next Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/ParameterLists, Metrics/PerceivedComplexity
       def resolve_dependencies(unit_id, seen_units, context_pool,
-                               side_effects, step, dependency_map, depth, resolver)
+                               side_effects, step, dependency_map, depth, resolver, flow_cache)
         graph = @reader.dependency_graph
         dep_ids = graph.dependencies_of(unit_id, type: :controller)
+        action_async = precomputed_async_targets(step[:controller], step[:action], flow_cache)
         added = []
 
         dep_ids.each do |dep_id|
@@ -128,10 +138,14 @@ module Woods
           dep_type = dep_unit['type']&.to_s
 
           if ASYNC_TYPES.include?(dep_type)
+            scope = async_effect_scope(dep_id, action_async)
+            next unless scope
+
             effect = {
               type: dep_type.to_sym,
               identifier: dep_id,
-              trigger_step: "#{step[:controller]}##{step[:action]}"
+              trigger_step: "#{step[:controller]}##{step[:action]}",
+              scope: scope
             }
             side_effects << effect
             step[:side_effects] << effect
@@ -152,6 +166,155 @@ module Woods
         dependency_map[unit_id] = all_deps if all_deps.any?
 
         added
+      end
+
+      def async_effect_scope(dep_id, action_async)
+        return :controller unless action_async
+        return :action if action_async[:resolved].include?(dep_id)
+        return :controller if action_async[:ambiguous].include?(dep_id)
+        return :controller if action_async[:unresolved_short].any? { |short| dep_id.end_with?("::#{short}") }
+
+        nil
+      end
+
+      # Async unit identifiers (`job` / `mailer`) reached by a precomputed flow
+      # for `controller#action`, or nil when no valid precomputed flow exists.
+      def precomputed_async_targets(controller, action, cache)
+        return nil unless @reader.respond_to?(:payload_dir)
+        return nil if controller.to_s.empty? || action.to_s.empty?
+
+        entry_point = "#{controller}##{action}"
+        return cache[entry_point] if cache.key?(entry_point)
+
+        cache[entry_point] = read_flow_async_targets(controller, action, entry_point)
+      end
+
+      def read_flow_async_targets(controller, action, entry_point)
+        relative = File.join('flows', Woods::FilenameUtils.flow_filename(controller, action))
+        text = Woods::IndexFile.read_if_present(@reader.payload_dir, relative)
+        return nil unless text
+
+        data = Woods::IndexFile.parse_json(text, relative, expect: Hash)
+        return nil unless data['entry_point'] == entry_point && data['steps'].is_a?(Array)
+
+        collect_flow_async_targets(data['steps'])
+      rescue JSON::ParserError, EncodingError, SystemCallError, IOError, Woods::IndexFile::Refused
+        nil
+      end
+
+      def collect_flow_async_targets(steps)
+        result = { resolved: Set.new, ambiguous: Set.new, unresolved_short: Set.new }
+        expanded_steps = Set.new
+
+        steps.each do |flow_step|
+          return nil unless valid_flow_step?(flow_step)
+
+          record_step_async_target(flow_step, result[:resolved], expanded_steps)
+          return nil unless collect_operation_async_targets?(flow_step['operations'], result)
+        end
+
+        prune_resolved_short_targets(result[:unresolved_short], expanded_steps)
+        result
+      end
+
+      def valid_flow_step?(flow_step)
+        return false unless flow_step.is_a?(Hash)
+
+        unit = flow_step['unit']
+        return false unless unit.is_a?(String) && !unit.split('#', 2).first.to_s.delete_prefix('::').empty?
+
+        ops = flow_step['operations']
+        ops.nil? || ops.is_a?(Array)
+      end
+
+      def record_step_async_target(flow_step, resolved, expanded_steps)
+        return unless ASYNC_TYPES.include?(flow_step['type'].to_s)
+
+        unit_name = flow_step['unit'].split('#', 2).first.delete_prefix('::')
+        resolved.add(unit_name)
+        expanded_steps.add(unit_name)
+      end
+
+      def collect_operation_async_targets?(operations, result)
+        pending = Array(operations).dup
+        until pending.empty?
+          op = pending.pop
+          return false unless valid_flow_operation?(op)
+
+          return false unless record_async_operation?(op, result)
+          return false unless enqueue_nested_operations?(op, pending)
+        end
+        true
+      end
+
+      def valid_flow_operation?(operation)
+        operation.is_a?(Hash) &&
+          optional_string?(operation['target']) &&
+          optional_non_empty_string?(operation['mailer_action']) &&
+          optional_string_list?(operation['ambiguous_candidates'])
+      end
+
+      def optional_string?(value)
+        value.nil? || value.is_a?(String)
+      end
+
+      def optional_non_empty_string?(value)
+        value.nil? || (value.is_a?(String) && !value.empty?)
+      end
+
+      def optional_string_list?(value)
+        value.nil? || (value.is_a?(Array) && value.all? { |entry| entry.is_a?(String) && !entry.empty? })
+      end
+
+      def enqueue_nested_operations?(operation, pending)
+        %w[nested operations then_ops else_ops].each do |key|
+          next unless operation.key?(key) && !operation[key].nil?
+          return false unless operation[key].is_a?(Array)
+
+          pending.concat(operation[key])
+        end
+        true
+      end
+
+      def record_async_operation?(operation, result)
+        candidates = operation['ambiguous_candidates']
+        return record_ambiguous_candidates?(candidates, result) if candidates
+        return record_mailer_action?(operation['mailer_action'], result) if operation['mailer_action']
+        return true unless operation['type'] == 'async'
+
+        record_async_target?(operation['target'], result)
+      end
+
+      def record_ambiguous_candidates?(candidates, result)
+        names = candidates.map { |name| name.delete_prefix('::') }.reject { |name| name.strip.empty? }
+        return false if names.empty?
+
+        result[:ambiguous].merge(names)
+        true
+      end
+
+      def record_mailer_action?(mailer_action, result)
+        target = mailer_action.split('#', 2).first.to_s.delete_prefix('::')
+        return false if target.strip.empty?
+
+        result[:resolved].add(target)
+        true
+      end
+
+      def record_async_target?(raw_target, result)
+        raw = raw_target.to_s.split('.', 2).first.to_s
+        target = raw.delete_prefix('::')
+        return false if target.strip.empty?
+
+        result[:resolved].add(target)
+        result[:unresolved_short].add(target) if !raw.start_with?('::') && !target.include?('::')
+        true
+      end
+
+      def prune_resolved_short_targets(unresolved_short, expanded_steps)
+        unresolved_short.delete_if do |short|
+          expanded_steps.any? { |unit| unit == short || unit.end_with?("::#{short}") }
+        end
       end
 
       # Expand transitive dependencies (depth 2+).
