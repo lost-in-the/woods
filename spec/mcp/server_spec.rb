@@ -865,9 +865,17 @@ RSpec.describe Woods::MCP::Server do
     it 'filters by type' do
       response = call_tool(server, 'pagerank', types: ['model'])
       data = parse_response(response)
+      expect(data['total_nodes']).to eq(3)
+      expect(data['filtered_total']).to eq(2)
       data['results'].each do |r|
         expect(r['type']).to eq('model')
       end
+    end
+
+    it 'omits filtered_total when types filter is not supplied' do
+      response = call_tool(server, 'pagerank')
+      data = parse_response(response)
+      expect(data).not_to have_key('filtered_total')
     end
 
     it 'coerces string types parameter to array' do
@@ -1152,12 +1160,14 @@ RSpec.describe Woods::MCP::Server do
           )
         end
 
-        it 'returns the context unchanged rather than the stale-index error' do
+        it 'returns the context unchanged rather than the stale-index error while disclosing skipped count' do
           response = call_tool(server_with_retriever, 'codebase_retrieve', query: 'User model')
 
           expect(response.error?).to be(false)
           text = response_text(response)
           expect(text).to include('User (model)')
+          expect(response.meta[:stale_candidates_skipped]).to eq(1)
+          expect(response.structured_content.dig(:data, :stale_candidates_skipped)).to eq(1)
         end
       end
 
