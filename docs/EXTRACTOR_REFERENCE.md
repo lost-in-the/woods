@@ -443,7 +443,35 @@ or as `empty` when it holds no tables.
   So is a dead declaration when a concern defines a live scope of the same name.
 - Chunks every model into semantic sections: `:summary`, `:associations`, `:callbacks`, `:validations`, `:scopes`, `:methods`
 - **Runtime-generated method detection:** Because extraction runs inside a booted Rails process, `instance_methods(false)` captures every method Rails generates dynamically, enum predicates (`status_active?`, `status_pending?`), association builders (`build_profile`, `create_line_item!`), attribute accessors, and dynamically registered scopes. Static analysis tools cannot see these methods because they only exist after Rails processes the DSL declarations at boot time
-- **Database partition (multi-DB apps).** `metadata[:database]` is `klass.connection_db_config.name` (Rails 6.1+; `nil` on 6.0). Because reflection climbs to the abstract class that declared `connects_to`, a concrete model that only inherits its connection still reports the right database. Each association entry carries `from_db`, `to_db`, `through_db` (the has_many :through join model's database, guarded the same way and nil for a plain association), and `disable_joins`; `metadata[:foreign_keys]` lists `{ from_table, to_table, column }`, the target table's owning database is resolved separately by the graph-level `cross_database_edges` report (see [Internals](INTERNALS.md#graphanalyzer-structural-metrics)), not stored per model. That report never picks an owner living in the foreign key's own source database, even when another database also claims the table; only when every owner sits elsewhere, across more than one database, does it come back ambiguous rather than guessing. The graph node carries `database`, `table`, and `foreign_key_tables`, and association edges carry `through`, `through_db`, and `disable_joins`. `consolidate_dependencies` keeps the first edge per `[type, target]`, so a model with two associations to the same target keeps only the first edge's `through`/`through_db`/`disable_joins`.
+- `metadata[:virtual_attributes]` lists sorted Active Record attribute names that are not table columns.
+  It is empty when there is no table or Woods cannot read the attribute names or columns.
+- `metadata[:stored_attributes]` maps store names to sorted, unique accessor names from Rails'
+  `store` and `store_accessor` declarations.
+  Both store and accessor names are strings; the map is empty when there are no reported mappings.
+- `metadata[:active_storage_attachments]` combines Rails' attachment reflections with a source scan for
+  `has_one_attached` and `has_many_attached` declarations.
+  Reflection can capture attachments inherited from a parent class or defined in an included concern.
+  Each entry has `name` and `type`, and a matching name and type appear only once.
+  A source-only match does not prove Rails registered the attachment.
+- `metadata[:foreign_keys]` entries always include `from_table`, `to_table`, and `column`.
+  The optional fields are strings when emitted:
+  - `primary_key` is omitted when the reader is unavailable or returns `nil`, an empty string, or the default `id`.
+  - `on_delete`, `on_update`, and `deferrable` are omitted when their reader is unavailable or returns `nil` or `false`.
+- **Database partition (multi-DB apps).** `metadata[:database]` is `klass.connection_db_config.name`
+  (Rails 6.1+; `nil` on 6.0).
+  Because reflection climbs to the abstract class that declared `connects_to`, a concrete model that only inherits
+  its connection still reports the right database.
+  Each association entry carries `from_db`, `to_db`, `through_db` (the `has_many :through` join model's database,
+  guarded the same way and `nil` for a plain association), and `disable_joins`.
+  The target table's owning database is resolved by the graph-level `cross_database_edges` report
+  (see [Internals](INTERNALS.md#graphanalyzer-structural-metrics)), not stored per model.
+  That report never picks an owner living in the foreign key's own source database, even when another database also
+  claims the table; only when every owner sits elsewhere, across more than one database, does it come back
+  ambiguous rather than guessing.
+  The graph node carries `database`, `table`, and `foreign_key_tables`, and association edges carry `through`,
+  `through_db`, and `disable_joins`.
+  `consolidate_dependencies` keeps the first edge per `[type, target]`, so a model with two associations to the same
+  target keeps only the first edge's `through`/`through_db`/`disable_joins`.
 
 **Multi-database configuration Woods reads.** Woods needs nothing beyond the Rails configuration the app already has. Both shapes below produce `metadata[:database]` values of `primary` and `analytics`.
 
@@ -1586,11 +1614,12 @@ namespace.
   and `virtual` flags when reported), `indexes` (with optional `expression`, `where`, `using`, `type`, `include`,
   `orders`, `opclasses`, and `comment` when reported), `foreign_keys`, `check_constraints`, `primary_key`, `database`,
   `model`, `models`, `model_less`
-- Each `foreign_keys` entry is `{ from_table, to_table, column, primary_key, name }` plus `on_delete`, `on_update`,
-  and optional `deferrable` when the connection reports them: a lowercase string (`cascade`, `nullify`, `restrict`,
-  `deferred`, `immediate`) or `null` when none was declared.
-  An adapter or Rails version whose foreign key definitions lack the readers leaves those keys out; an absent key means
-  unknown, never a default action
+- Each `foreign_keys` entry includes `{ from_table, to_table, column, primary_key, name }`.
+  Unlike model foreign keys, table foreign keys include each of `on_delete` and `on_update` when its reader exists.
+  Each action is a string such as `cascade`, `nullify`, or `restrict`, or `null` when no action was declared.
+  A missing action reader leaves the key out; that means the action is unknown, not that it has a default value.
+  `deferrable` is a string such as `deferred` or `immediate` when reported.
+  It is omitted, never `null`, when its reader is unavailable or returns `false` or `nil`.
 - `model` is the Active Record class that owns the table, or nil. Inheritance roots own a table; subclasses share it. `model_less: true` marks a table no model owns: a legacy table, another application's table, a join or backup table
 - `schema_migrations` and `ar_internal_metadata` are skipped. Views are not tables and get no unit here
 - Edges: table → table for each foreign key (`via: :foreign_key`). Inbound: model → table (`via: :table`), migration → table (`via: :migrates`), view → table (`via: :view_source`), external consumer → table (`via: :reads_table`, `via: :writes_table`)
