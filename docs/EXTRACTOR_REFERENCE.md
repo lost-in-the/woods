@@ -1512,10 +1512,11 @@ expanded mailer and schedule identities in an existing index.
 Extracts DDL metadata, affected tables, risk indicators, and reversibility.
 
 **Key details:**
-- Scans `db/migrate/*.rb` and `db/*_migrate/*.rb`. Primary migrations (`db/migrate`) keep their bare class-name
-  identifier (e.g. `CreateEvents`), while secondary migrations (`db/<name>_migrate`) receive a stable database-prefixed
-  identifier (`<name>:<ClassName>`, e.g. `billing:CreateEvents`) and `metadata[:database]`, keeping same-named
-  migrations across databases distinct without relaxing the collision guard.
+- Scans `db/migrate/*.rb` and `db/*_migrate/*.rb`.
+  Primary migrations in `db/migrate` keep their bare class-name identifier, such as `CreateEvents`.
+  Secondary migrations in `db/<name>_migrate` get a stable `<name>:<ClassName>` ID, such as `billing:CreateEvents`.
+  They also record the database name in `metadata[:database]`.
+  The prefix keeps same-named migrations across databases distinct without relaxing the collision guard.
 - Extracts: tables created/dropped/modified, columns added/removed, indexes, references
 - Risk indicators: data migrations (manual SQL or bulk updates), irreversible operations (`remove_column` without type), `execute` calls with raw SQL
 - **Table edges resolve against the live schema.** Every table a migration creates, alters, drops or references gets a `via: :migrates` edge to that table's `database_table` unit. A model edge (`via: :table_name` for a changed table, `via: :reference` for a referenced one) is kept only when a model owns the table today, and it names that owner. No class name is derived from a table name, so a migration for a renamed or removed model no longer carries a dangling model edge.
@@ -1593,8 +1594,9 @@ namespace.
 - Edges: table → table for each foreign key (`via: :foreign_key`). Inbound: model → table (`via: :table`), migration → table (`via: :migrates`), view → table (`via: :view_source`), external consumer → table (`via: :reads_table`, `via: :writes_table`)
 - The unit has no `file_path`. The live schema is its source
 - Table units score zero in PageRank and are left out of the hub, orphan, dead-end and cross-database lists. `graph_analysis.json` lists tables no model reads under `unmodelled_tables`
-- Incremental runs re-run the extractor wholesale, together with migrations, database views and external consumers,
-  when a schema dump, a file under `db/migrate` or `db/*_migrate`, or a file under `app/models` changes.
+- Incremental runs refresh the entire extractor on changes to schema dumps or files in `db/migrate` or `db/*_migrate`.
+  Changes to files under `app/models` can also trigger this refresh.
+  The same refresh re-runs migrations, database views and external consumers.
   A model whose `table` edge then disagrees with the live schema is re-extracted; other models are left alone.
   **A schema change applied with no file change needs a full extraction**
 - On Rails 6.0 there is no `connection_db_config`; the database name comes from the pool's connection specification matched against the configured databases. That path is untested in CI
@@ -1630,10 +1632,10 @@ namespace.
   A class that is not loaded gives `unanalysed: class not loaded`; no definition is read by name.
   Same-name definitions on one line are told apart as model callbacks' are.
   When nothing tells them apart, the reason is also `not defined in the model or its concerns`.
-- Returns an array from the file method (like `ScheduledJobExtractor`), cannot be used in the incremental file-based
-  dispatch map; incremental re-extraction re-runs it wholesale on any `.rb` change under the model directories it scans,
-  and on a schema change (`db/schema.rb`, `db/structure.sql`, `db/migrate/**`, `db/*_migrate/**`), since a callback's
-  columns written depend on the columns
+- The file method returns an array, like `ScheduledJobExtractor`, so it cannot use incremental file-based dispatch.
+  Any `.rb` change under the scanned model directories triggers a wholesale refresh.
+  Changes to `db/schema.rb`, `db/structure.sql`, `db/migrate/**` or `db/*_migrate/**` also trigger a wholesale refresh.
+  This keeps the recorded columns written by callbacks aligned with the schema.
 
 ---
 
