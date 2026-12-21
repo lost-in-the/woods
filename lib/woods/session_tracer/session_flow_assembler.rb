@@ -138,13 +138,14 @@ module Woods
           dep_type = dep_unit['type']&.to_s
 
           if ASYNC_TYPES.include?(dep_type)
-            next if action_async && !action_async.include?(dep_id)
+            scope = async_effect_scope(dep_id, action_async)
+            next unless scope
 
             effect = {
               type: dep_type.to_sym,
               identifier: dep_id,
               trigger_step: "#{step[:controller]}##{step[:action]}",
-              scope: action_async ? :action : :controller
+              scope: scope
             }
             side_effects << effect
             step[:side_effects] << effect
@@ -165,6 +166,15 @@ module Woods
         dependency_map[unit_id] = all_deps if all_deps.any?
 
         added
+      end
+
+      def async_effect_scope(dep_id, action_async)
+        return :controller unless action_async
+        return :action if action_async[:resolved].include?(dep_id)
+        return :controller if action_async[:ambiguous].include?(dep_id)
+        return :controller if action_async[:unresolved_short].any? { |short| dep_id.end_with?("::#{short}") }
+
+        nil
       end
 
       # Async unit identifiers (`job` / `mailer`) reached by a precomputed flow
@@ -193,37 +203,110 @@ module Woods
       end
 
       def collect_flow_async_targets(steps)
-        targets = Set.new
+        result = { resolved: Set.new, ambiguous: Set.new, unresolved_short: Set.new }
+        expanded_steps = Set.new
+
         steps.each do |flow_step|
-          next unless flow_step.is_a?(Hash)
+          return nil unless valid_flow_step?(flow_step)
 
-          if ASYNC_TYPES.include?(flow_step['type'].to_s)
-            unit_name = flow_step['unit'].to_s.split('#', 2).first
-            targets.add(unit_name) unless unit_name.empty?
-          end
-          collect_operation_async_targets(flow_step['operations'], targets)
+          record_step_async_target(flow_step, result[:resolved], expanded_steps)
+          return nil unless collect_operation_async_targets?(flow_step['operations'], result)
         end
-        targets
+
+        prune_resolved_short_targets(result[:unresolved_short], expanded_steps)
+        result
       end
 
-      def collect_operation_async_targets(operations, targets)
+      def valid_flow_step?(flow_step)
+        return false unless flow_step.is_a?(Hash)
+
+        unit = flow_step['unit']
+        return false unless unit.is_a?(String) && !unit.split('#', 2).first.to_s.delete_prefix('::').empty?
+
+        ops = flow_step['operations']
+        ops.nil? || ops.is_a?(Array)
+      end
+
+      def record_step_async_target(flow_step, resolved, expanded_steps)
+        return unless ASYNC_TYPES.include?(flow_step['type'].to_s)
+
+        unit_name = flow_step['unit'].split('#', 2).first.delete_prefix('::')
+        resolved.add(unit_name)
+        expanded_steps.add(unit_name)
+      end
+
+      def collect_operation_async_targets?(operations, result)
         pending = Array(operations).dup
-        while (op = pending.pop)
-          next unless op.is_a?(Hash)
+        until pending.empty?
+          op = pending.pop
+          return false unless valid_flow_operation?(op)
 
-          record_async_operation(op, targets)
-          %w[nested operations then_ops else_ops].each { |key| pending.concat(Array(op[key])) if op[key].is_a?(Array) }
+          record_async_operation(op, result)
+          return false unless enqueue_nested_operations?(op, pending)
         end
+        true
       end
 
-      def record_async_operation(operation, targets)
-        raw = if operation['mailer_action']
-                operation['mailer_action'].to_s.split('#', 2).first
-              elsif operation['type'] == 'async'
-                operation['target'].to_s.split('.', 2).first
-              end
-        target = raw.to_s.delete_prefix('::')
-        targets.add(target) unless target.empty?
+      def valid_flow_operation?(operation)
+        operation.is_a?(Hash) &&
+          optional_string?(operation['target']) &&
+          optional_non_empty_string?(operation['mailer_action']) &&
+          optional_string_list?(operation['ambiguous_candidates'])
+      end
+
+      def optional_string?(value)
+        value.nil? || value.is_a?(String)
+      end
+
+      def optional_non_empty_string?(value)
+        value.nil? || (value.is_a?(String) && !value.empty?)
+      end
+
+      def optional_string_list?(value)
+        value.nil? || (value.is_a?(Array) && value.all? { |entry| entry.is_a?(String) && !entry.empty? })
+      end
+
+      def enqueue_nested_operations?(operation, pending)
+        %w[nested operations then_ops else_ops].each do |key|
+          next unless operation.key?(key) && !operation[key].nil?
+          return false unless operation[key].is_a?(Array)
+
+          pending.concat(operation[key])
+        end
+        true
+      end
+
+      def record_async_operation(operation, result)
+        candidates = operation['ambiguous_candidates']
+        return record_ambiguous_candidates(candidates, result) if candidates
+        return record_mailer_action(operation['mailer_action'], result) if operation['mailer_action']
+        return unless operation['type'] == 'async'
+
+        record_async_target(operation['target'], result)
+      end
+
+      def record_ambiguous_candidates(candidates, result)
+        candidates.each { |name| result[:ambiguous].add(name.delete_prefix('::')) }
+      end
+
+      def record_mailer_action(mailer_action, result)
+        target = mailer_action.split('#', 2).first.to_s.delete_prefix('::')
+        result[:resolved].add(target) unless target.empty?
+      end
+
+      def record_async_target(raw_target, result)
+        raw = raw_target.to_s.split('.', 2).first.to_s
+        target = raw.delete_prefix('::')
+        return if target.empty?
+
+        result[:resolved].add(target)
+        result[:unresolved_short].add(target) if !raw.start_with?('::') && !target.include?('::')
+      end
+
+      def prune_resolved_short_targets(unresolved_short, expanded_steps)
+        unresolved_short.delete_if do |short|
+          expanded_steps.any? { |unit| unit == short || unit.end_with?("::#{short}") }
+        end
       end
 
       # Expand transitive dependencies (depth 2+).

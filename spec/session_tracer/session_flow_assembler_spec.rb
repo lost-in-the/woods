@@ -309,6 +309,133 @@ RSpec.describe Woods::SessionTracer::SessionFlowAssembler do
           [{ type: :job, identifier: 'SyncOrderJob', trigger_step: 'OrdersController#create', scope: :controller }]
         )
       end
+
+      it 'treats malformed steps or missing step unit as unusable while keeping valid empty flows authoritative' do
+        write_flow('OrdersController', 'index', steps: [])
+        write_flow('OrdersController', 'create', steps: [nil])
+        write_flow('OrdersController', 'update', steps: [{ type: 'job', operations: [] }])
+        write_flow('OrdersController', 'destroy', steps: [
+                     { unit: 'OrdersController#destroy', type: 'controller', operations: [nil] }
+                   ])
+
+        record_request('sess1', controller: 'OrdersController', action: 'index', path: '/orders')
+        record_request('sess1', controller: 'OrdersController', action: 'create', method: 'POST', path: '/orders')
+        record_request('sess1', controller: 'OrdersController', action: 'update', method: 'PATCH', path: '/orders/1')
+        record_request('sess1', controller: 'OrdersController', action: 'destroy', method: 'DELETE', path: '/orders/1')
+
+        doc = assembler.assemble('sess1', depth: 1)
+
+        expect(doc.steps[0][:side_effects]).to eq([])
+        expect(doc.steps[1][:side_effects]).to eq(
+          [{ type: :job, identifier: 'SyncOrderJob', trigger_step: 'OrdersController#create', scope: :controller }]
+        )
+        expect(doc.steps[2][:side_effects]).to eq(
+          [{ type: :job, identifier: 'SyncOrderJob', trigger_step: 'OrdersController#update', scope: :controller }]
+        )
+        expect(doc.steps[3][:side_effects]).to eq(
+          [{ type: :job, identifier: 'SyncOrderJob', trigger_step: 'OrdersController#destroy', scope: :controller }]
+        )
+      end
+
+      it 'keeps ambiguous namespaced candidates as controller-level without guessing or admitting unrelated jobs' do
+        write_index_unit('Billing::SyncOrderJob', type: 'job',
+                                                  source_code: "class Billing::SyncOrderJob < ApplicationJob\nend")
+        write_index_unit('Shipping::SyncOrderJob', type: 'job',
+                                                   source_code: "class Shipping::SyncOrderJob < ApplicationJob\nend")
+        write_index_unit('UnrelatedCleanupJob', type: 'job',
+                                                source_code: "class UnrelatedCleanupJob < ApplicationJob\nend")
+        write_index_files('job' => %w[SyncOrderJob Billing::SyncOrderJob Shipping::SyncOrderJob UnrelatedCleanupJob])
+        write_manifest('controllers' => 1, 'models' => 2, 'services' => 1, 'jobs' => 4)
+
+        unit_struct = Struct.new(:identifier, :type, :file_path, :namespace, :dependencies, keyword_init: true)
+        orders_deps = [
+          { target: 'Order' }, { target: 'OrderPolicy' },
+          { target: 'Billing::SyncOrderJob' }, { target: 'Shipping::SyncOrderJob' },
+          { target: 'UnrelatedCleanupJob' }
+        ]
+        graph.register(unit_struct.new(identifier: 'OrdersController', type: :controller, file_path: 'a',
+                                       namespace: nil, dependencies: orders_deps))
+        %w[Billing::SyncOrderJob Shipping::SyncOrderJob UnrelatedCleanupJob].each do |job_id|
+          graph.register(unit_struct.new(identifier: job_id, type: :job, file_path: job_id,
+                                         namespace: nil, dependencies: []))
+        end
+        write_graph(graph)
+
+        write_flow('OrdersController', 'create', steps: [
+                     {
+                       unit: 'OrdersController#create',
+                       type: 'controller',
+                       operations: [
+                         {
+                           type: 'async',
+                           target: 'SyncOrderJob',
+                           method: 'perform_later',
+                           ambiguous_candidates: %w[Billing::SyncOrderJob Shipping::SyncOrderJob]
+                         }
+                       ]
+                     }
+                   ])
+
+        record_request('sess1', controller: 'OrdersController', action: 'create', method: 'POST', path: '/orders')
+
+        doc = assembler.assemble('sess1', depth: 1)
+
+        expect(doc.side_effects).to eq(
+          [
+            {
+              type: :job, identifier: 'Billing::SyncOrderJob',
+              trigger_step: 'OrdersController#create', scope: :controller
+            },
+            {
+              type: :job, identifier: 'Shipping::SyncOrderJob',
+              trigger_step: 'OrdersController#create', scope: :controller
+            }
+          ]
+        )
+        expect(doc.side_effects.map { |e| e[:identifier] }).not_to include('UnrelatedCleanupJob')
+      end
+
+      it 'falls back to controller scope for an unexpanded short async receiver matching a namespaced dependency' do
+        write_index_unit('Billing::SyncOrderJob', type: 'job',
+                                                  source_code: "class Billing::SyncOrderJob < ApplicationJob\nend")
+        write_index_unit('UnrelatedCleanupJob', type: 'job',
+                                                source_code: "class UnrelatedCleanupJob < ApplicationJob\nend")
+        write_index_files('job' => %w[SyncOrderJob Billing::SyncOrderJob UnrelatedCleanupJob])
+        write_manifest('controllers' => 1, 'models' => 2, 'services' => 1, 'jobs' => 3)
+
+        unit_struct = Struct.new(:identifier, :type, :file_path, :namespace, :dependencies, keyword_init: true)
+        orders_deps = [
+          { target: 'Order' }, { target: 'Billing::SyncOrderJob' }, { target: 'UnrelatedCleanupJob' }
+        ]
+        graph.register(unit_struct.new(identifier: 'OrdersController', type: :controller, file_path: 'a',
+                                       namespace: nil, dependencies: orders_deps))
+        %w[Billing::SyncOrderJob UnrelatedCleanupJob].each do |job_id|
+          graph.register(unit_struct.new(identifier: job_id, type: :job, file_path: job_id,
+                                         namespace: nil, dependencies: []))
+        end
+        write_graph(graph)
+
+        write_flow('OrdersController', 'create', steps: [
+                     {
+                       unit: 'OrdersController#create',
+                       type: 'controller',
+                       operations: [{ type: 'async', target: 'SyncOrderJob', method: 'perform_later' }]
+                     }
+                   ])
+
+        record_request('sess1', controller: 'OrdersController', action: 'create', method: 'POST', path: '/orders')
+
+        doc = assembler.assemble('sess1', depth: 1)
+
+        expect(doc.side_effects).to eq(
+          [
+            {
+              type: :job, identifier: 'Billing::SyncOrderJob',
+              trigger_step: 'OrdersController#create', scope: :controller
+            }
+          ]
+        )
+      end
     end
 
     it 'builds a dependency map' do
