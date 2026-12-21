@@ -1784,10 +1784,12 @@ module Woods
             end
 
             # Prefer the precomputed flow JSON written by FlowPrecomputer during
-            # extraction (gated on `config.precompute_flows`) — it avoids
-            # re-parsing source on every request. Fall back to query-time
-            # reassembly when no precomputed document exists.
-            flow_doc = load_precomputed.call(reader.payload_dir, entry_point)
+            # extraction (gated on `config.precompute_flows`) when it matches
+            # the requested depth — it avoids re-parsing source on every
+            # request. Fall back to query-time reassembly when no precomputed
+            # document exists or the caller requested a different depth.
+            precomputed = load_precomputed.call(reader.payload_dir, entry_point)
+            flow_doc = precomputed if precomputed && precomputed.max_depth == max_depth
             flow_doc ||= begin
               graph = reader.dependency_graph
               assembler = Woods::FlowAssembler.new(graph: graph, extracted_dir: reader.payload_dir.to_s)
