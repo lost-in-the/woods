@@ -274,14 +274,14 @@ Note: `config.extractors` is deprecated (removed in Woods 3.0). It does not cont
 | `engine` | `config/routes.rb`, any file under `config/routes/`, `Gemfile.lock` |
 | `middleware` | `config/application.rb`, `Gemfile.lock`, any file under `config/initializers`/`config/environments` |
 | `scheduled_job` | `config/recurring.yml`, `config/sidekiq_cron.yml`, `config/schedule.rb`, `config/schedule.yml`, `config/sidekiq.yml`, `config/application.rb`, any `.rb` under `config/initializers`/`config/environments` |
-| `state_machine` | model dirs (`.rb`), `db/schema.rb`, `db/structure.sql`, `db/migrate/**`, `db/?*_migrate/**` |
+| `state_machine` | model dirs (`.rb`), `db/schema.rb`, `db/structure.sql`, `db/migrate/**/*.rb`, `db/?*_migrate/**/*.rb` |
 | `factory` | any `.rb` change under `spec/factories`/`test/factories` |
 | `test_support` | any `.rb` change under `config.test_support_paths` or the factory directories |
 | `test_mapping` (wholesale, on top of per-file dispatch) | a test support file, any `.rake` under `lib/tasks`, `config/routes.rb` |
 | `event` | any `.rb` change under a configured event root (`config.event_paths`, default `app/`) |
 | `database_view` | any `.sql` change under `db/views` |
 | `graphql_operation` | any document matching `config.graphql_document_paths`, any `.rb` change under `app/graphql` |
-| `database_table` | schema dumps, `db/migrate`, `db/?*_migrate`, or `app/models` (schema-only changes need full run) |
+| `database_table` | schema dumps, `db/migrate/**/*.rb`, `db/?*_migrate/**/*.rb`, or `app/models` (schema-only changes need full run) |
 | `external_consumer` | the file named by `external_table_consumers_path`, or any `database_table` trigger |
 | `rails_source` | `Gemfile.lock` (only when `include_framework_sources` is enabled) |
 | `js_module` | any module under `config.javascript_paths`; components and templates follow when a registered name moved |
