@@ -582,7 +582,7 @@ automatically.
 | `config/locales/**/*.yml` | i18n |
 | `config/initializers`, `config/environments`, `config/deploy`, `db/seeds`, and `Gemfile`, `Rakefile`, `config/boot.rb`, `config/environment.rb`, `config/importmap.rb`, `config/deploy.rb`, `db/seeds.rb` | configurations |
 | YAML under `config.config_file_paths` (default `config/**/*.yml`, `app/data/**/*.yml`; never `config/locales` or a secret-bearing file) | config_files |
-| `db/migrate/*.rb` (top level only) | migrations |
+| `db/migrate/*.rb`, `db/*_migrate/*.rb` (top level only) | migrations |
 | `lib/**/*.rb` (outside `tasks/` and generator templates) | libs |
 | `spec/**/*_spec.rb`, `test/**/*_test.rb` | test_mappings (that file's unit; see the wholesale triggers below) |
 | `config.documentation_paths` (default `README.md`, `docs/**/*.md`, `doc/**/*.md`, `CLAUDE.md`, `AGENTS.md`, `.claude/rules/**/*.md`, `.claude/skills/**/*.md`, `.github/**/*.md`) | docs |
@@ -607,7 +607,7 @@ cheap, which is what makes wholesale replacement the right shape.
 | `config/recurring.yml`, `config/sidekiq_cron.yml`, `config/schedule.rb`, `config/schedule.yml`, `config/sidekiq.yml` | scheduled_jobs |
 | `app/jobs/**/*.rb`, `app/workers/**/*.rb`, `app/sidekiq/**/*.rb` | scheduled_jobs (a schedule entry's `job_class_resolved` follows whether its class is loaded) |
 | `app/models/**/*.rb` | state_machines |
-| `db/schema.rb`, `db/structure.sql`, `db/migrate/**/*.rb` | state_machines (a transition callback's columns written) |
+| `db/schema.rb`, `db/structure.sql`, `db/migrate/**/*.rb`, `db/*_migrate/**/*.rb` | state_machines |
 | `<root>/**/*.rb` for each `event_paths` root (default `app`) | events |
 | `spec/factories/**`, `test/factories/**` | factories, test_support |
 | files under `config.test_support_paths` (default `spec/support/**`, `spec/*_helper.rb`, `spec/lib/**`, and the same under `test/`; never the test files `test_mappings` claims) | test_support, test_mappings |

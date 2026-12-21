@@ -115,6 +115,60 @@ RSpec.describe Woods::Extractors::MigrationExtractor do
       units = described_class.new.extract_all
       expect(units.map(&:identifier)).to eq(%w[CreateUsers CreatePosts])
     end
+
+    it 'discovers migrations in secondary multi-DB db/*_migrate directories sorted by timestamp' do
+      create_file('db/migrate/20240201000000_create_users.rb', <<~RUBY)
+        class CreateUsers < ActiveRecord::Migration[7.1]
+          def change
+            create_table :users
+          end
+        end
+      RUBY
+      create_file('db/billing_migrate/20240101000000_create_invoices.rb', <<~RUBY)
+        class CreateInvoices < ActiveRecord::Migration[7.1]
+          def change
+            create_table :invoices
+          end
+        end
+      RUBY
+      create_file('db/queue_migrate/20240301000000_create_jobs.rb', <<~RUBY)
+        class CreateJobs < ActiveRecord::Migration[7.1]
+          def change
+            create_table :jobs
+          end
+        end
+      RUBY
+      create_file('db/billing_migrate/archive/20240102000000_archived.rb', <<~RUBY)
+        class Archived < ActiveRecord::Migration[7.1]
+          def change
+            create_table :archived
+          end
+        end
+      RUBY
+      create_file('db/_migrate/20240103000000_empty_prefix.rb', <<~RUBY)
+        class EmptyPrefix < ActiveRecord::Migration[7.1]
+          def change
+            create_table :empty_prefix
+          end
+        end
+      RUBY
+
+      units = described_class.new.extract_all
+      expect(units.map(&:identifier)).to eq(%w[CreateInvoices CreateUsers CreateJobs])
+    end
+
+    it 'extracts secondary db/*_migrate directories even when db/migrate does not exist' do
+      create_file('db/cable_migrate/20240101000000_create_channels.rb', <<~RUBY)
+        class CreateChannels < ActiveRecord::Migration[8.0]
+          def change
+            create_table :channels
+          end
+        end
+      RUBY
+
+      units = described_class.new.extract_all
+      expect(units.map(&:identifier)).to eq(['CreateChannels'])
+    end
   end
 
   # ── Filename Parsing ─────────────────────────────────────────────────

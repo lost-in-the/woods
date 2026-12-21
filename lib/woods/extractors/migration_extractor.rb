@@ -95,20 +95,26 @@ module Woods
       # An explicit join table name among those remaining arguments.
       JOIN_TABLE_NAME_OPTION = /(?:\btable_name:|:table_name\s*+=>)\s*+#{TABLE_NAME}/
 
+      # Secondary Rails multi-DB migration directories (`db/billing_migrate`,
+      # `db/queue_migrate`, `db/cache_migrate`, `db/cable_migrate`).
+      SECONDARY_MIGRATE_GLOB = 'db/?*_migrate'
+
       # @param table_catalog [TableCatalog, nil] defaults to the running application's tables
       def initialize(table_catalog: nil)
         @table_catalog = table_catalog
         @migrate_dir = Rails.root.join('db/migrate')
-        @has_directory = @migrate_dir.directory?
+        @migrate_dirs = discover_migration_directories
+        @has_directory = @migrate_dirs.any?
       end
 
-      # Extract all migration files from db/migrate/
+      # Extract all migration files from db/migrate/ and db/*_migrate/
       #
       # @return [Array<ExtractedUnit>] List of migration units, sorted by timestamp
       def extract_all
         return [] unless @has_directory
 
-        files = Dir[@migrate_dir.join('*.rb')]
+        files = @migrate_dirs.flat_map { |dir| Dir[dir.join('*.rb')] }
+                             .sort_by { |file| [File.basename(file), file] }
         files.filter_map { |file| extract_migration_file(file) }
       end
 
@@ -141,6 +147,16 @@ module Woods
       end
 
       private
+
+      def discover_migration_directories
+        dirs = []
+        dirs << @migrate_dir if @migrate_dir.directory?
+        Dir[Rails.root.join(SECONDARY_MIGRATE_GLOB)].each do |path|
+          candidate = Pathname.new(path)
+          dirs << candidate if candidate.directory?
+        end
+        dirs.uniq
+      end
 
       # ──────────────────────────────────────────────────────────────────────
       # Metadata Extraction

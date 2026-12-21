@@ -149,9 +149,13 @@ RSpec.describe Woods::PathDispatcher do
       expect(dispatcher.whole_app_keys_for('app/controllers/users_controller.rb')).to include(:view_templates)
     end
 
-    it 'matches migrations only at the top level of db/migrate' do
+    it 'matches migrations only at the top level of db/migrate and db/*_migrate' do
       expect(keys_for('db/migrate/20240101000000_create_posts.rb')).to eq([:migrations])
+      expect(keys_for('db/billing_migrate/20240101000000_create_invoices.rb')).to eq([:migrations])
+      expect(keys_for('db/queue_migrate/20240101000000_create_jobs.rb')).to eq([:migrations])
       expect(keys_for('db/migrate/archive/20200101000000_old.rb')).to be_empty
+      expect(keys_for('db/billing_migrate/archive/20200101000000_old.rb')).to be_empty
+      expect(keys_for('db/_migrate/20200101000000_empty.rb')).to be_empty
     end
 
     it 'routes erb templates to the view template and caching extractors' do
@@ -381,7 +385,8 @@ RSpec.describe Woods::PathDispatcher do
     end
 
     it 'triggers a state-machine re-run on a schema change, whose columns decide callback writes (#796)' do
-      %w[db/schema.rb db/structure.sql db/migrate/20260101000000_add_published_at.rb].each do |path|
+      %w[db/schema.rb db/structure.sql db/migrate/20260101000000_add_published_at.rb
+         db/billing_migrate/20260101000000_add_status.rb].each do |path|
         expect(dispatcher.whole_app_keys_for(path)).to include(:state_machines), path
       end
       expect(dispatcher.whole_app_keys_for('db/seeds.rb')).not_to include(:state_machines)

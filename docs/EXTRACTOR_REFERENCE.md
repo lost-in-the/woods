@@ -1508,10 +1508,11 @@ expanded mailer and schedule identities in an existing index.
 
 ### MigrationExtractor
 
-**What it captures:** ActiveRecord migration files from `db/migrate`. Extracts DDL metadata, affected tables, risk indicators, and reversibility.
+**What it captures:** ActiveRecord migration files from `db/migrate` and multi-DB `db/*_migrate` directories.
+Extracts DDL metadata, affected tables, risk indicators, and reversibility.
 
 **Key details:**
-- Scans `db/migrate/*.rb`
+- Scans `db/migrate/*.rb` and `db/*_migrate/*.rb`
 - Extracts: tables created/dropped/modified, columns added/removed, indexes, references
 - Risk indicators: data migrations (manual SQL or bulk updates), irreversible operations (`remove_column` without type), `execute` calls with raw SQL
 - **Table edges resolve against the live schema.** Every table a migration creates, alters, drops or references gets a `via: :migrates` edge to that table's `database_table` unit. A model edge (`via: :table_name` for a changed table, `via: :reference` for a referenced one) is kept only when a model owns the table today, and it names that owner. No class name is derived from a table name, so a migration for a renamed or removed model no longer carries a dangling model edge.
@@ -1589,7 +1590,10 @@ namespace.
 - Edges: table → table for each foreign key (`via: :foreign_key`). Inbound: model → table (`via: :table`), migration → table (`via: :migrates`), view → table (`via: :view_source`), external consumer → table (`via: :reads_table`, `via: :writes_table`)
 - The unit has no `file_path`. The live schema is its source
 - Table units score zero in PageRank and are left out of the hub, orphan, dead-end and cross-database lists. `graph_analysis.json` lists tables no model reads under `unmodelled_tables`
-- Incremental runs re-run the extractor wholesale, together with migrations, database views and external consumers, when a schema dump, a file under `db/migrate`, or a file under `app/models` changes. A model whose `table` edge then disagrees with the live schema is re-extracted; other models are left alone. **A schema change applied with no file change needs a full extraction**
+- Incremental runs re-run the extractor wholesale, together with migrations, database views and external consumers,
+  when a schema dump, a file under `db/migrate` or `db/*_migrate`, or a file under `app/models` changes.
+  A model whose `table` edge then disagrees with the live schema is re-extracted; other models are left alone.
+  **A schema change applied with no file change needs a full extraction**
 - On Rails 6.0 there is no `connection_db_config`; the database name comes from the pool's connection specification matched against the configured databases. That path is untested in CI
 
 ---
@@ -1623,7 +1627,10 @@ namespace.
   A class that is not loaded gives `unanalysed: class not loaded`; no definition is read by name.
   Same-name definitions on one line are told apart as model callbacks' are.
   When nothing tells them apart, the reason is also `not defined in the model or its concerns`.
-- Returns an array from the file method (like `ScheduledJobExtractor`), cannot be used in the incremental file-based dispatch map; incremental re-extraction re-runs it wholesale on any `.rb` change under the model directories it scans, and on a schema change (`db/schema.rb`, `db/structure.sql`, `db/migrate/**`), since a callback's columns written depend on the columns
+- Returns an array from the file method (like `ScheduledJobExtractor`), cannot be used in the incremental file-based
+  dispatch map; incremental re-extraction re-runs it wholesale on any `.rb` change under the model directories it scans,
+  and on a schema change (`db/schema.rb`, `db/structure.sql`, `db/migrate/**`, `db/*_migrate/**`), since a callback's
+  columns written depend on the columns
 
 ---
 

@@ -64,6 +64,9 @@ module Woods
     #   @return [Array<String>, nil] exact relative paths that match
     # @!attribute basenames
     #   @return [Array<String>, nil] file basenames that match anywhere under Rails.root (honors +exclude+)
+    # @!attribute path_patterns
+    #   @return [Array<String>, nil] POSIX ERE regex patterns (strings, never
+    #     Regexp, so rules serialize cleanly) matched against the full path
     # @!attribute matcher
     #   @return [Symbol, nil] name of a {PathDispatcher} predicate that replaces
     #     every other attribute when set. A name, never a Proc: rules are
@@ -71,7 +74,7 @@ module Woods
     #     across processes.
     Rule = Struct.new(
       :extractor_key, :method_name, :dirs, :extensions, :exclude,
-      :require_segment, :recursive, :exact_paths, :basenames, :matcher,
+      :require_segment, :recursive, :exact_paths, :basenames, :path_patterns, :matcher,
       keyword_init: true
     ) do
       # @param relative_path [String] Rails.root-relative path
@@ -79,12 +82,22 @@ module Woods
       def matches?(relative_path)
         return PathDispatcher.public_send(matcher, relative_path) if matcher
         return true if exact_paths&.include?(relative_path)
+        return true if pattern_match?(relative_path)
         return basename_match?(relative_path) if basenames
 
         filters_pass?(relative_path) && under_a_directory?(relative_path)
       end
 
       private
+
+      def pattern_match?(relative_path)
+        return false unless path_patterns
+
+        @compiled_patterns ||= path_patterns.map do |pattern|
+          Regexp.new("\\A(?:#{pattern.delete_prefix('^').delete_suffix('$')})\\z")
+        end
+        @compiled_patterns.any? { |regex| regex.match?(relative_path) }
+      end
 
       def basename_match?(relative_path)
         basenames.include?(File.basename(relative_path)) && !excluded?(relative_path)
@@ -398,7 +411,8 @@ module Woods
           file_rule(:i18n, :extract_i18n_file, ex::I18nExtractor::I18N_DIRECTORIES, extensions: %w[.yml]),
           file_rule(:view_templates, :extract_view_template_file,
                     ex::ViewTemplateExtractor::VIEW_DIRECTORIES, extensions: view_template_extensions),
-          file_rule(:migrations, :extract_migration_file, %w[db/migrate], recursive: false),
+          file_rule(:migrations, :extract_migration_file, %w[db/migrate],
+                    recursive: false, path_patterns: ['^db/[^/]+_migrate/[^/]+\.rb$']),
           # POROs are app/models classes that are *not* ActiveRecord models,
           # plus Ruby no other rule owns (#672). The matcher reads the
           # configured globs at call time, so a memoized rule never goes stale.
@@ -457,6 +471,7 @@ module Woods
       def schema_unit_rules
         [whole_app_rule(:database_tables, %w[db/migrate app/models],
                         extensions: %w[.rb], exact_paths: %w[db/schema.rb db/structure.sql],
+                        path_patterns: ['^db/[^/]+_migrate/.+\.rb$'],
                         matcher: :database_schema_path?),
          whole_app_rule(:external_consumers, [], matcher: :external_consumers_path?)]
       end
@@ -478,6 +493,7 @@ module Woods
                         extensions: %w[.rb]),
          whole_app_rule(:state_machines, %w[db/migrate app/models],
                         extensions: %w[.rb], exact_paths: %w[db/schema.rb db/structure.sql],
+                        path_patterns: ['^db/[^/]+_migrate/.+\.rb$'],
                         matcher: :database_schema_path?),
          whole_app_rule(:factories, Woods::Extractors::FactoryExtractor::FACTORY_DIRECTORIES,
                         extensions: %w[.rb]),
