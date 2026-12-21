@@ -23,8 +23,8 @@ module Woods
     # receiver itself for a chained call). Local variables follow Ruby's
     # lexical scopes (methods, classes/modules, blocks/lambdas, parameter
     # shadowing, and reassignment), while instance/class variables, constants,
-    # and methods remain file-scoped. The file is parsed once and walked
-    # linearly in its AST size.
+    # and methods remain file-scoped. The file is parsed once; the lexical
+    # walk is linear, with targeted rechecks as helper origins become known.
     module CacheStoreCalls
       module_function
 
@@ -123,18 +123,14 @@ module Woods
             owner ? owner[:bindings][name] : nil
           end
 
-          def write(name, origin, counter, or_write: false)
+          def write(name, value, counter)
             counter.step
             owner = @owners[name]&.last || @frames.last
             return unless owner
 
             bindings = owner[:bindings]
             record_undo(bindings, name) unless @undo_stack.empty?
-            if origin
-              bindings[name] = or_write ? (bindings[name] || origin) : origin
-            elsif !or_write
-              bindings.delete(name)
-            end
+            value ? bindings[name] = value : bindings.delete(name)
           end
 
           private
@@ -184,11 +180,16 @@ module Woods
         end
 
         def lookup(name)
+          binding = value(name)
+          binding if binding.is_a?(String)
+        end
+
+        def value(name)
           @envs.last.lookup(name, self)
         end
 
-        def write(name, origin, or_write: false)
-          @envs.last.write(name, origin, self, or_write: or_write)
+        def write(name, value)
+          @envs.last.write(name, value, self)
         end
 
         private
@@ -230,6 +231,8 @@ module Woods
         when :visit_deferred_block then push_block_visit(stack, node, deferred: true) if node
         when :bind_local then bind_local_node(node, bound, scope)
         when :clear_local then scope.write(node.name, nil)
+        when :capture_local_value then capture_local_value(node, bound, scope)
+        when :bind_multi then bind_multi_write_locals(*node, scope)
         when :clear_multi then clear_multi_write_locals(node, scope)
         when :push_env then scope.push_env(node)
         when :pop_env then scope.pop_env
@@ -241,12 +244,34 @@ module Woods
       end
 
       def bind_local_node(node, bound, scope)
-        # A conditional write cannot establish a store binding without evidence
-        # that the local already holds a truthy value (a known store here).
-        return if node.is_a?(Prism::LocalVariableAndWriteNode) && !scope.lookup(node.name)
+        scope.write(node.name, local_value(node.value, bound, scope))
+      end
 
-        origin = store_origin(node.value) || receiver_origin(node.value, bound, scope)
-        scope.write(node.name, origin, or_write: node.is_a?(Prism::LocalVariableOrWriteNode))
+      def local_value(node, bound, scope)
+        node = unwrap(node)
+        case node
+        when Prism::NilNode, Prism::FalseNode then :falsey
+        when Prism::TrueNode, Prism::StringNode, Prism::SymbolNode, Prism::IntegerNode, Prism::FloatNode,
+             Prism::ArrayNode, Prism::HashNode then :truthy
+        when Prism::LocalVariableReadNode, Prism::LocalVariableWriteNode then scope.value(node.name)
+        else
+          store_origin(node) || receiver_origin(node, bound, scope) || constructor_truthiness(node)
+        end
+      end
+
+      def constructor_truthiness(node)
+        :truthy if node.is_a?(Prism::CallNode) && node.name == :new && node.receiver.is_a?(Prism::ConstantReadNode)
+      end
+
+      def push_local_write(stack, node, scope)
+        if node.is_a?(Prism::LocalVariableOrWriteNode) || node.is_a?(Prism::LocalVariableAndWriteNode)
+          prior = scope.value(node.name)
+          truthy = prior == :truthy || prior.is_a?(String)
+          return if node.is_a?(Prism::LocalVariableOrWriteNode) ? truthy : !truthy
+        end
+
+        stack << [:bind_local, node]
+        stack << [:visit, node.value]
       end
 
       def push_visit(stack, node, bound, scope, entries)
@@ -268,8 +293,7 @@ module Woods
         when Prism::LambdaNode
           push_block_visit(stack, node, deferred: true)
         when Prism::LocalVariableWriteNode, Prism::LocalVariableOrWriteNode, Prism::LocalVariableAndWriteNode
-          stack << [:bind_local, node]
-          stack << [:visit, node.value]
+          push_local_write(stack, node, scope)
         when Prism::LocalVariableOperatorWriteNode
           stack << [:clear_local, node]
           stack << [:visit, node.value]
@@ -308,8 +332,17 @@ module Woods
       end
 
       def push_multi_write(stack, node)
-        stack << [:clear_multi, node]
-        stack << [:visit, node.value]
+        if positional_multi_write?(node)
+          values = []
+          stack << [:bind_multi, [node.lefts, values]]
+          node.value.elements.reverse_each do |item|
+            stack << [:capture_local_value, [item, values]]
+            stack << [:visit, item]
+          end
+        else
+          stack << [:clear_multi, node]
+          stack << [:visit, node.value]
+        end
         (node.lefts + [node.rest].compact + node.rights).reverse_each do |target|
           stack << [:visit, target]
         end
@@ -335,6 +368,17 @@ module Woods
         node.compact_child_nodes.reverse_each { |child| stack << [:visit, child] }
       end
 
+      def capture_local_value(payload, bound, scope)
+        item, values = payload
+        values << local_value(item, bound, scope)
+      end
+
+      def bind_multi_write_locals(targets, values, scope)
+        targets.each_with_index do |target, index|
+          scope.write(target.name, values.fetch(index, :falsey)) if target.is_a?(Prism::LocalVariableTargetNode)
+        end
+      end
+
       def clear_multi_write_locals(root, scope)
         pending = root.lefts + [root.rest].compact + root.rights
         while (target = pending.pop)
@@ -346,6 +390,12 @@ module Woods
             pending << target.expression
           end
         end
+      end
+
+      def positional_multi_write?(root)
+        return false if root.rest || !root.rights.empty? || root.lefts.any?(Prism::MultiTargetNode)
+
+        root.value.is_a?(Prism::ArrayNode) && root.value.elements.none?(Prism::SplatNode)
       end
 
       def entry(node, bound, scope)
@@ -389,35 +439,52 @@ module Woods
 
       # Methods that reach a bound store through another name: a reader of a
       # bound instance variable, constant, or its own local variable; an attr
-      # reader; a forwarder of a bound method; or an alias. Edges are followed
-      # breadth first, once.
+      # reader; a forwarder of a bound method; or an alias. Each known origin
+      # enters the queue once and can wake helpers that read it through a local.
       def propagate_methods(nodes, bound)
         edges = Hash.new { |hash, name| hash[name] = [] }
+        dependents = Hash.new { |hash, name| hash[name] = [] }
         nodes.each do |node|
           case node
-          when Prism::DefNode then link_def(node, bound, edges)
+          when Prism::DefNode then link_def(node, bound, edges, dependents)
           when Prism::AliasMethodNode then link_alias(node.old_name, node.new_name, edges)
           when Prism::CallNode then link_call(node, bound, edges)
           end
         end
 
         pending = bound[:method].keys
-        until pending.empty?
-          name = pending.shift
+        cursor = 0
+        while cursor < pending.length
+          name = pending[cursor]
+          cursor += 1
           edges[name].each do |target|
             next if bound[:method].key?(target)
 
             bound[:method][target] = bound[:method][name]
             pending << target
           end
+          dependents[name].each do |node|
+            next if bound[:method].key?(node.name)
+
+            origin = def_local_origin(node, last_expression(node.body).name, bound)
+            next unless origin
+
+            bound[:method][node.name] = origin
+            pending << node.name
+          end
         end
       end
 
-      def link_def(node, bound, edges)
+      def link_def(node, bound, edges, dependents)
         last = last_expression(node.body)
         if last.is_a?(Prism::LocalVariableReadNode)
           origin = def_local_origin(node, last.name, bound)
           bound[:method][node.name] ||= origin if origin
+          unless origin
+            all_nodes(node.body).select { |child| bare_call?(child) }.map(&:name).uniq.each do |name|
+              dependents[name] << node
+            end
+          end
         elsif (kind = READS[last.class])
           origin = bound[kind][last.name]
           bound[:method][node.name] ||= origin if origin
@@ -517,7 +584,9 @@ module Woods
       end
       private_class_method :walk_node, :dispatch_op, :bind_local_node, :push_visit, :push_isolated_body,
                            :push_def_body, :push_block_visit, :push_multi_write, :push_call_children,
-                           :deferred_block_call?, :push_children, :clear_multi_write_locals, :entry, :all_nodes,
+                           :deferred_block_call?, :push_children, :bind_multi_write_locals, :positional_multi_write?,
+                           :clear_multi_write_locals, :capture_local_value,
+                           :local_value, :constructor_truthiness, :push_local_write, :entry, :all_nodes,
                            :bound_names, :propagate_methods, :link_def, :def_local_origin, :link_alias, :link_call,
                            :literal_name, :returned_origin, :last_expression, :bare_call?, :receiver_origin,
                            :store_origin, :factory?, :unwrap

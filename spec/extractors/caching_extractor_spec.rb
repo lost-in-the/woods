@@ -1051,6 +1051,67 @@ RSpec.describe Woods::Extractors::CachingExtractor do
         .to eq([['"present"', 'SecondaryConnection.cache_store']])
     end
 
+    it 'tracks truthy non-stores and skips writes in short-circuited assignments' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        def run
+          store = Object.new
+          store &&= WidgetConnection.cache_store
+          flag = true
+          flag ||= (store = nil)
+          missing = nil
+          missing &&= (store = false)
+          store.read("retained")
+        end
+      RUBY
+
+      expect(calls.map { |c| c[:key_pattern] }).to eq(['"retained"'])
+    end
+
+    it 'assigns positional local origins from the old bindings before writing any of them' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        def run
+          store = WidgetConnection.cache_store
+          store, count = store, 1
+          other = SecondaryConnection.cache_store
+          store, other = other, store
+          store.read("first")
+          other.read("second")
+          saved, ignored = store, (store = nil)
+          saved.read("captured_before_later_write")
+        end
+      RUBY
+
+      expect(calls.map { |c| c[:store_origin] }).to eq(
+        %w[SecondaryConnection.cache_store WidgetConnection.cache_store SecondaryConnection.cache_store]
+      )
+    end
+
+    it 'resolves local helper forwarding through later aliases and terminates on cycles' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        def run = top.read("hit")
+        def top
+          cache = middle
+          cache
+        end
+
+        def alias_target
+          cache = tail
+          cache
+        end
+        alias middle alias_target
+        def tail = WidgetConnection.cache_store
+
+        def cycle_a
+          cache = cycle_b
+          cache
+        end
+        def cycle_b = cycle_a
+        def miss = cycle_b.read("miss")
+      RUBY
+
+      expect(calls.map { |c| c[:key_pattern] }).to eq(['"hit"'])
+    end
+
     it 'visits executable receiver/index expressions in multi-assignment targets once while clearing targets' do
       calls = extract(<<~RUBY).metadata[:cache_calls]
         class Widget

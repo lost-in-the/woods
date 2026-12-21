@@ -1515,7 +1515,12 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
 
         module Types
           class Status < BaseEnum
-            value "OPEN", description: "Accepts orders"
+            if true
+              value "OPEN", description: "Accepts orders"
+            end
+            def unrelated
+              value "NOT_A_DECLARATION"
+            end
             class Nested < BaseEnum
               value "NESTED"
             end
@@ -1533,6 +1538,38 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
       metadata = extractor.send(:build_metadata, source, 'Types::Status', :graphql_type, runtime_class)
 
       expect(metadata.fetch(:enum_values)).to eq([{ name: 'OPEN', description: 'Accepts orders' }])
+    end
+
+    it 'keeps fields, arguments and union members in their selected declarations during recovery' do
+      source = <<~RUBY
+        module Types
+          class Selected < BaseObject
+            if true
+              field :id, ID, null: false
+              argument :limit, Integer, required: true
+            end
+            possible_types Types::Post
+          end
+
+          class Other < BaseObject
+            field :hidden, String
+            argument :secret, String
+            possible_types Types::Comment
+          end
+        end
+      RUBY
+      runtime_class = Class.new do
+        def self.fields = raise(StandardError, 'broken fields')
+        def self.arguments = raise(StandardError, 'broken arguments')
+        def self.possible_types = raise(StandardError, 'broken union')
+      end
+
+      metadata = extractor.send(:build_metadata, source, 'Types::Selected', :graphql_type, runtime_class)
+
+      expect(metadata.fetch(:fields).map { |field| field[:name] }).to eq(['id'])
+      expect(metadata.fetch(:arguments).map { |argument| argument[:name] }).to eq(['limit'])
+      expect(metadata.fetch(:union_members)).to eq(['Types::Post'])
+      expect(metadata.values_at(:field_count, :argument_count)).to eq([1, 1])
     end
 
     it 'falls back to source parsing when runtime enum or union reflection raises' do
@@ -1553,7 +1590,7 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
       broken_union = double('BrokenUnion')
       allow(broken_union).to receive(:possible_types).and_raise(StandardError, 'boom')
 
-      expect(extractor.send(:extract_enum_values, enum_source, broken_enum, 'StatusEnum').map { |v| v[:name] })
+      expect(extractor.send(:extract_enum_values, enum_source, broken_enum).map { |v| v[:name] })
         .to eq(%w[OPEN CLOSED])
       expect(extractor.send(:extract_union_members, union_source, broken_union))
         .to eq(%w[Types::PostType Types::CommentType])

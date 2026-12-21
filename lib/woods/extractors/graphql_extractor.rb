@@ -57,6 +57,9 @@ module Woods
 
       # Field options that hand a field to a class, and the unit type it is.
       FIELD_WIRING = { 'resolver' => :graphql_resolver, 'mutation' => :graphql_mutation }.freeze
+      RECOVERABLE_CALLS = %i[field argument value possible_types].freeze
+      RECOVERY_BOUNDARIES = [Prism::ClassNode, Prism::ModuleNode, Prism::SingletonClassNode, Prism::DefNode,
+                             Prism::LambdaNode].freeze
 
       def initialize
         @graphql_dir = defined?(Rails) ? Rails.root.join(GRAPHQL_DIRECTORY) : nil
@@ -462,8 +465,9 @@ module Woods
       # @param runtime_class [Class, nil]
       # @return [String]
       def build_annotated_source(source, class_name, unit_type, runtime_class)
-        field_count = count_fields(source, runtime_class)
-        argument_count = count_arguments(source, runtime_class)
+        fallback = graphql_recovery_source(source, class_name)
+        field_count = count_fields(fallback, runtime_class)
+        argument_count = count_arguments(fallback, runtime_class)
 
         type_label = format_type_label(unit_type)
 
@@ -502,14 +506,15 @@ module Woods
       # @param runtime_class [Class, nil]
       # @return [Hash]
       def build_metadata(source, class_name, _unit_type, runtime_class)
+        fallback = graphql_recovery_source(source, class_name)
         {
           # GraphQL classification
           graphql_kind: detect_graphql_kind(source, runtime_class),
           parent_class: extract_parent_class(source, class_name),
 
           # Fields and arguments
-          fields: extract_fields(source, runtime_class),
-          arguments: extract_arguments(source, runtime_class),
+          fields: extract_fields(fallback, runtime_class),
+          arguments: extract_arguments(fallback, runtime_class),
 
           # Interfaces and connections
           interfaces: extract_interfaces(source, runtime_class),
@@ -525,16 +530,39 @@ module Woods
           complexity: extract_complexity(source),
 
           # Enum values (if applicable)
-          enum_values: extract_enum_values(source, runtime_class, class_name),
+          enum_values: extract_enum_values(fallback, runtime_class),
 
           # Union members (if applicable)
-          union_members: extract_union_members(source, runtime_class),
+          union_members: extract_union_members(fallback, runtime_class),
 
           # Metrics
-          field_count: count_fields(source, runtime_class),
-          argument_count: count_arguments(source, runtime_class),
+          field_count: count_fields(fallback, runtime_class),
+          argument_count: count_arguments(fallback, runtime_class),
           loc: source.lines.count { |l| l.strip.length.positive? && !l.strip.start_with?('#') }
         }
+      end
+
+      # Keep source recovery local to the named declaration without evaluating its conditions.
+      def graphql_recovery_source(source, class_name)
+        calls = []
+        each_declaration(source) do |_kind, _written, qualified, node|
+          collect_graphql_recovery_calls(node&.body, calls) if qualified == class_name
+        end
+        calls.join("\n")
+      end
+
+      def collect_graphql_recovery_calls(node, calls)
+        return unless node
+        return if RECOVERY_BOUNDARIES.any? { |boundary| node.is_a?(boundary) }
+
+        if node.is_a?(Prism::CallNode) && RECOVERABLE_CALLS.include?(node.name) &&
+           (node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode))
+          # Exclude block bodies from the call text; nested DSL calls are collected separately.
+          start = node.message_loc.start_offset
+          finish = (node.closing_loc || node.arguments&.location || node.message_loc).end_offset
+          calls << node.location.slice.byteslice(start - node.location.start_offset, finish - start)
+        end
+        node.compact_child_nodes.each { |child| collect_graphql_recovery_calls(child, calls) }
       end
 
       # Detect what kind of GraphQL construct this is
@@ -799,9 +827,8 @@ module Woods
       #
       # @param source [String]
       # @param runtime_class [Class, nil]
-      # @param class_name [String] qualified identity of the selected declaration
       # @return [Array<Hash>]
-      def extract_enum_values(source, runtime_class, class_name)
+      def extract_enum_values(source, runtime_class)
         values = reflected_enum_values(runtime_class)
         if values.is_a?(Hash)
           return values.map do |name, value_obj|
@@ -813,33 +840,19 @@ module Woods
           end
         end
 
-        extract_enum_values_from_source(source, class_name)
+        extract_enum_values_from_source(source)
       rescue StandardError
-        extract_enum_values_from_source(source, class_name)
+        extract_enum_values_from_source(source)
       end
 
       def reflected_enum_values(runtime_class)
         runtime_class.values if runtime_class.respond_to?(:values)
       end
 
-      def extract_enum_values_from_source(source, class_name)
-        return [] unless source.include?('value')
-
-        values = []
-        each_declaration(source) do |kind, _written, qualified, node|
-          next unless kind == 'class' && qualified == class_name && node&.body.is_a?(Prism::StatementsNode)
-
-          values.concat(node.body.body.filter_map { |statement| enum_value_declaration(statement) })
+      def extract_enum_values_from_source(source)
+        source.scan(/value\s+["'](\w+)["'](?:.*?description:\s*["']([^"']+)["'])?/).map do |name, description|
+          { name: name, description: description }
         end
-        values
-      end
-
-      def enum_value_declaration(node)
-        return unless node.is_a?(Prism::CallNode) && node.name == :value
-        return unless node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
-
-        match = node.location.slice.match(/\bvalue\s+["'](\w+)["'](?:.*?description:\s*["']([^"']+)["'])?/)
-        { name: match[1], description: match[2] } if match
       end
 
       # Extract union member types
