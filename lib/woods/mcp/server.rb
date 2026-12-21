@@ -1771,7 +1771,8 @@ module Woods
               required: ['entry_point']
             }
           ) do |entry_point:, server_context:, depth: nil|
-            max_depth = coerce_int.call(depth) || 3
+            requested_depth = coerce_int.call(depth)
+            max_depth = requested_depth || 3
             entry_unit = Woods::FlowAssembler.model_event(entry_point)&.first || entry_point.split('#', 2).first
             unless reader.find_unit(entry_unit)
               suggestions = reader.suggest_identifiers(entry_unit)
@@ -1784,10 +1785,12 @@ module Woods
             end
 
             # Prefer the precomputed flow JSON written by FlowPrecomputer during
-            # extraction (gated on `config.precompute_flows`) — it avoids
-            # re-parsing source on every request. Fall back to query-time
-            # reassembly when no precomputed document exists.
-            flow_doc = load_precomputed.call(reader.payload_dir, entry_point)
+            # extraction (gated on `config.precompute_flows`) when no explicit
+            # depth override was requested or it matches the requested depth —
+            # avoiding re-parsing source on every request while honoring
+            # explicit depth overrides.
+            precomputed = load_precomputed.call(reader.payload_dir, entry_point)
+            flow_doc = precomputed if precomputed && (requested_depth.nil? || precomputed.max_depth == requested_depth)
             flow_doc ||= begin
               graph = reader.dependency_graph
               assembler = Woods::FlowAssembler.new(graph: graph, extracted_dir: reader.payload_dir.to_s)
