@@ -1086,6 +1086,21 @@ RSpec.describe Woods::Extractors::CachingExtractor do
       )
     end
 
+    it 'does not commit a fallback before a preferred helper has resolved' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        def run = routed.read("hit")
+        def routed
+          cache = preferred
+          cache ||= Fallback.cache_store
+          cache
+        end
+        alias preferred actual
+        def actual = Primary.cache_store
+      RUBY
+
+      expect(calls.map { |c| c[:store_origin] }).to eq(['Primary.cache_store'])
+    end
+
     it 'resolves local helper forwarding through later aliases and terminates on cycles' do
       calls = extract(<<~RUBY).metadata[:cache_calls]
         def run = top.read("hit")
@@ -1110,6 +1125,72 @@ RSpec.describe Woods::Extractors::CachingExtractor do
       RUBY
 
       expect(calls.map { |c| c[:key_pattern] }).to eq(['"hit"'])
+    end
+
+    it 'does not replay a helper body for calls unrelated to the returned binding' do
+      scanner = Woods::Extractors::CacheStoreCalls
+      visits = 0
+      allow(scanner).to receive(:push_visit).and_wrap_original do |original, *args|
+        visits += 1
+        original.call(*args)
+      end
+
+      measure = lambda do |size|
+        visits = 0
+        calls = Array.new(size) { |i| "unused = helper_#{i}" }.join("\n")
+        aliases = Array.new(size) { |i| "alias helper_#{i} seed" }.join("\n")
+        entries = scanner.find(<<~RUBY)
+          def candidate(value)
+            result = value
+            #{calls}
+            result
+          end
+          #{aliases}
+          def seed = WidgetConnection.cache_store
+          candidate.read("miss")
+          helper_0.read("hit")
+        RUBY
+        [entries.map { |entry| entry[:key_pattern] }, visits]
+      end
+
+      small_entries, small_work = measure.call(20)
+      large_entries, large_work = measure.call(80)
+      expect([small_entries, large_entries]).to eq([['"hit"'], ['"hit"']])
+      expect(large_work).to be <= small_work * 4
+    end
+
+    it 'propagates a late guarded binding captured before later RHS and deferred writes' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        def guarded
+          gate = ready
+          result = nil
+          gate &&= (result = forwarded)
+          saved, ignored = result, (result = nil)
+          -> { saved = nil }
+          saved
+        end
+
+        def short_circuited
+          gate = ready
+          result = forwarded
+          gate ||= (result = nil)
+          result
+        end
+
+        def run
+          guarded.read("guarded")
+          short_circuited.read("short_circuited")
+        end
+
+        alias ready ready_store
+        alias forwarded result_store
+        def ready_store = ReadyConnection.cache_store
+        def result_store = ResultConnection.cache_store
+      RUBY
+
+      expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq(
+        [['"guarded"', 'ResultConnection.cache_store'], ['"short_circuited"', 'ResultConnection.cache_store']]
+      )
     end
 
     it 'visits executable receiver/index expressions in multi-assignment targets once while clearing targets' do
