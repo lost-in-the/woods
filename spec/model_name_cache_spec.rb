@@ -54,6 +54,38 @@ RSpec.describe Woods::ModelNameCache do
 
       expect(described_class.model_names).to eq(['User'])
     end
+
+    it 'excludes auto-generated HABTM join models' do
+      stub_const(
+        'ActiveRecord::Base',
+        double('AR::Base', descendants: [
+                 double(name: 'Product'),
+                 double(name: 'Product::HABTM_Categories'),
+                 double(name: 'HABTM_Tags')
+               ])
+      )
+
+      expect(described_class.model_names).to eq(['Product'])
+    end
+
+    it 'excludes stale pre-reload classes so removed names do not pollute names or short-name ambiguity' do
+      old_ns = Module.new
+      live_ns = Module.new
+      stub_const('OldCacheNs', old_ns)
+      stub_const('LiveCacheNs', live_ns)
+
+      stale_book = Class.new
+      old_ns.const_set(:Book, stale_book)
+      old_ns.send(:remove_const, :Book)
+
+      live_book = Class.new
+      live_ns.const_set(:Book, live_book)
+
+      stub_const('ActiveRecord::Base', double('AR::Base', descendants: [stale_book, live_book]))
+
+      expect(described_class.model_names).to eq(['LiveCacheNs::Book'])
+      expect(described_class.resolve_short_name('Book')).to eq('LiveCacheNs::Book')
+    end
   end
 
   describe '.model_name_set' do

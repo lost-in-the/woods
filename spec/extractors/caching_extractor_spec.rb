@@ -917,6 +917,96 @@ RSpec.describe Woods::Extractors::CachingExtractor do
 
       expect(unit).to be_nil
     end
+
+    it 'scopes local store bindings to their own method and does not leak to other methods' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        class Widget
+          def before_sync(store)
+            store.write("unrelated.csv")
+          end
+
+          def sync
+            store = WidgetConnection.cache_store
+            store.write("widget/sync", 1)
+          end
+
+          def export(store)
+            store.write("unrelated.json")
+            store.read("unrelated.json")
+          end
+
+          def write_file
+            store = File.open("out.txt", "w")
+            store.write("hello")
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| [c[:type], c[:key_pattern], c[:store]] })
+        .to eq([[:write, '"widget/sync"', 'store']])
+    end
+
+    it 'respects statement order, reassignment, multi-assignment, and block scoping for locals' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        class Widget
+          def run(store, items)
+            store.write("param_before_rebind")
+            store = WidgetConnection.cache_store
+            store.read("after_bind")
+            items.each { store.fetch("inside_closure") }
+            items.each { |store| store.write("shadowed_by_block_param") }
+            store.delete("outer_preserved_after_shadow")
+            store = File.open("out.txt", "w")
+            store.write("after_reassigned_non_store")
+
+            block_only = nil
+            items.each do
+              local_only = ActiveSupport::Cache.lookup_store(:memory_store)
+              local_only.read("inside_block_local")
+              block_only = WidgetConnection.cache_store
+            end
+            block_only.exist?("captured_outer_from_block")
+
+            block_only, _other = [File.open("x"), 1]
+            block_only.write("after_multi_write_clear")
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| [c[:type], c[:key_pattern], c[:store]] }).to eq(
+        [
+          [:read, '"after_bind"', 'store'],
+          [:fetch, '"inside_closure"', 'store'],
+          [:delete, '"outer_preserved_after_shadow"', 'store'],
+          [:read, '"inside_block_local"', 'local_only'],
+          [:exist, '"captured_outer_from_block"', 'block_only']
+        ]
+      )
+    end
+
+    it 'resolves a helper method returning its own local store without polluting unrelated methods' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        class Widget
+          def good_store
+            s = WidgetConnection.cache_store
+            s
+          end
+
+          def unrelated_store
+            s = File.open("out.txt", "w")
+            s
+          end
+
+          def run
+            good_store.read("hit")
+            unrelated_store.write("miss")
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| [c[:type], c[:key_pattern], c[:store]] })
+        .to eq([[:read, '"hit"', 'good_store']])
+    end
   end
 
   # ── Comments ─────────────────────────────────────────────────────────

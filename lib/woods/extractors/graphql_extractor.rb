@@ -578,17 +578,20 @@ module Woods
       def extract_fields(source, runtime_class)
         # Prefer runtime introspection when available
         if runtime_class.respond_to?(:fields) && runtime_class.fields.any?
-          return extract_fields_from_runtime(runtime_class)
+          return extract_fields_from_runtime(runtime_class, source)
         end
 
+        extract_fields_from_source(source)
+      rescue StandardError
         extract_fields_from_source(source)
       end
 
       # Extract fields via runtime reflection
       #
       # @param runtime_class [Class]
+      # @param source [String] Fallback source text when runtime reflection fails
       # @return [Array<Hash>]
-      def extract_fields_from_runtime(runtime_class)
+      def extract_fields_from_runtime(runtime_class, source = '')
         runtime_class.fields.map do |name, field|
           field_hash = {
             name: name,
@@ -618,7 +621,7 @@ module Woods
           field_hash
         end
       rescue StandardError
-        extract_fields_from_source('')
+        extract_fields_from_source(source.to_s)
       end
 
       # Check if a field is nullable
@@ -664,17 +667,20 @@ module Woods
       def extract_arguments(source, runtime_class)
         # Prefer runtime introspection
         if runtime_class.respond_to?(:arguments) && runtime_class.arguments.any?
-          return extract_arguments_from_runtime(runtime_class)
+          return extract_arguments_from_runtime(runtime_class, source)
         end
 
+        extract_arguments_from_source(source)
+      rescue StandardError
         extract_arguments_from_source(source)
       end
 
       # Extract arguments via runtime reflection
       #
       # @param runtime_class [Class]
+      # @param source [String] Fallback source text when runtime reflection fails
       # @return [Array<Hash>]
-      def extract_arguments_from_runtime(runtime_class)
+      def extract_arguments_from_runtime(runtime_class, source = '')
         runtime_class.arguments.map do |name, arg|
           {
             name: name,
@@ -684,7 +690,7 @@ module Woods
           }
         end
       rescue StandardError
-        []
+        extract_arguments_from_source(source.to_s)
       end
 
       # Extract arguments by parsing source text
@@ -805,15 +811,17 @@ module Woods
           end
         end
 
-        # Parse from source
+        extract_enum_values_from_source(source)
+      rescue StandardError
+        extract_enum_values_from_source(source)
+      end
+
+      def extract_enum_values_from_source(source)
         values = []
-        source.scan(/value\s+["'](\w+)["'](?:.*?description:\s*["']([^"']+)["'])?/) do |name, desc|
+        source.to_s.scan(/value\s+["'](\w+)["'](?:.*?description:\s*["']([^"']+)["'])?/) do |name, desc|
           values << { name: name, description: desc }
         end
-
         values
-      rescue StandardError
-        []
       end
 
       # Extract union member types
@@ -826,11 +834,15 @@ module Woods
           return runtime_class.possible_types.filter_map(&:name)
         end
 
-        source.scan(/possible_types\s+(.+)$/).flatten.flat_map do |types_str|
+        extract_union_members_from_source(source)
+      rescue StandardError
+        extract_union_members_from_source(source)
+      end
+
+      def extract_union_members_from_source(source)
+        source.to_s.scan(/possible_types\s+(.+)$/).flatten.flat_map do |types_str|
           types_str.scan(/([\w:]+)/).flatten
         end
-      rescue StandardError
-        []
       end
 
       # ──────────────────────────────────────────────────────────────────────

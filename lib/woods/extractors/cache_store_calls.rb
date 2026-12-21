@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'prism'
+require 'set'
 require_relative 'cache_call_arguments'
 
 module Woods
@@ -18,10 +19,12 @@ module Woods
     # - a store expression (or an assignment of one) chained directly.
     #
     # Each call records `store` (the receiver at the call site) and
-    # `store_origin` (the store expression the receiver was first bound
-    # from, in source order; the receiver itself for a chained call).
-    # Binding is per file and by name, not by scope. The file is parsed once
-    # and walked iteratively, so the cost is linear in its size.
+    # `store_origin` (the store expression the receiver was bound from; the
+    # receiver itself for a chained call). Local variables follow Ruby's
+    # lexical scopes (methods, classes/modules, blocks/lambdas, parameter
+    # shadowing, and reassignment), while instance/class variables, constants,
+    # and methods remain file-scoped. The file is parsed once and walked
+    # linearly in its AST size.
     module CacheStoreCalls
       module_function
 
@@ -43,6 +46,13 @@ module Woods
         Prism::ConstantWriteNode => :constant, Prism::ConstantOrWriteNode => :constant
       }.freeze
 
+      # File-wide assignment nodes (everything except lexically scoped locals).
+      FILE_BINDINGS = {
+        Prism::InstanceVariableWriteNode => :variable, Prism::InstanceVariableOrWriteNode => :variable,
+        Prism::ClassVariableWriteNode => :variable, Prism::ClassVariableOrWriteNode => :variable,
+        Prism::ConstantWriteNode => :constant, Prism::ConstantOrWriteNode => :constant
+      }.freeze
+
       # Receiver reads matched against the bound names of the same kind.
       READS = {
         Prism::LocalVariableReadNode => :local, Prism::InstanceVariableReadNode => :variable,
@@ -58,15 +68,113 @@ module Woods
       def find(code)
         return [] unless code.match?(PREFILTER)
 
-        nodes = all_nodes(Prism.parse(code).value).sort_by { |node| node.location.start_offset }
+        root = Prism.parse(code).value
+        nodes = all_nodes(root).sort_by { |node| node.location.start_offset }
         bound = bound_names(nodes)
-        nodes.filter_map { |node| entry(node, bound) }
+        entries = []
+        walk_node(root, bound, [new_frame(root)], entries)
+        entries.sort_by! { |offset, _| offset }
+        entries.map(&:last)
       end
 
-      def entry(node, bound)
+      def new_frame(node)
+        locals = node.respond_to?(:locals) ? node.locals.to_set : Set.new
+        { owned: locals, bindings: {} }
+      end
+
+      def lookup_local(frames, name)
+        frames.reverse_each do |frame|
+          return frame[:bindings][name] if frame[:owned].include?(name)
+        end
+        nil
+      end
+
+      def write_local(frames, name, origin, or_write: false)
+        frame = frames.reverse_each.find { |f| f[:owned].include?(name) } || frames.last
+        if origin
+          frame[:bindings][name] = or_write ? (frame[:bindings][name] || origin) : origin
+        elsif !or_write
+          frame[:bindings].delete(name)
+        end
+      end
+
+      def walk_node(root, bound, initial_frames, entries)
+        stack = [[:visit, root, initial_frames]]
+        until stack.empty?
+          op, node, frames = stack.pop
+          next unless node
+
+          case op
+          when :bind_local
+            origin = store_origin(node.value) || receiver_origin(node.value, bound, frames)
+            write_local(frames, node.name, origin, or_write: node.is_a?(Prism::LocalVariableOrWriteNode))
+          when :clear_multi
+            clear_multi_write_locals(node, frames)
+          when :visit
+            push_visit(stack, node, bound, frames, entries)
+          end
+        end
+      end
+
+      def push_visit(stack, node, bound, frames, entries)
+        case node
+        when Prism::ProgramNode
+          stack << [:visit, node.statements, frames]
+        when Prism::ClassNode, Prism::ModuleNode
+          stack << [:visit, node.body, [new_frame(node)]] if entries
+          stack << [:visit, node.superclass, frames] if node.is_a?(Prism::ClassNode)
+          stack << [:visit, node.constant_path, frames]
+        when Prism::SingletonClassNode
+          stack << [:visit, node.body, [new_frame(node)]] if entries
+          stack << [:visit, node.expression, frames]
+        when Prism::DefNode
+          if entries
+            def_frames = [new_frame(node)]
+            stack << [:visit, node.body, def_frames]
+            stack << [:visit, node.parameters, def_frames]
+          end
+          stack << [:visit, node.receiver, frames]
+        when Prism::BlockNode, Prism::LambdaNode
+          child_frames = frames + [new_frame(node)]
+          stack << [:visit, node.body, child_frames]
+          stack << [:visit, node.parameters, child_frames]
+        when Prism::LocalVariableWriteNode, Prism::LocalVariableOrWriteNode
+          stack << [:bind_local, node, frames]
+          stack << [:visit, node.value, frames]
+        when Prism::MultiWriteNode
+          stack << [:clear_multi, node, frames]
+          stack << [:visit, node.value, frames]
+        when Prism::CallNode
+          if entries && (found = entry(node, bound, frames))
+            entries << [node.location.start_offset, found]
+          end
+          push_children(stack, node, frames)
+        else
+          push_children(stack, node, frames)
+        end
+      end
+
+      def push_children(stack, node, frames)
+        node.compact_child_nodes.reverse_each { |child| stack << [:visit, child, frames] }
+      end
+
+      def clear_multi_write_locals(root, frames)
+        pending = root.lefts + [root.rest].compact + root.rights
+        while (target = pending.pop)
+          if target.is_a?(Prism::LocalVariableTargetNode)
+            write_local(frames, target.name, nil)
+          elsif target.is_a?(Prism::MultiTargetNode)
+            pending.concat(target.lefts + [target.rest].compact + target.rights)
+          elsif target.is_a?(Prism::SplatNode) && target.expression.is_a?(Prism::LocalVariableTargetNode)
+            write_local(frames, target.expression.name, nil)
+          end
+        end
+      end
+
+      def entry(node, bound, frames)
         return unless node.is_a?(Prism::CallNode) && STORE_METHODS.key?(node.name) && node.receiver
 
-        origin = receiver_origin(node.receiver, bound)
+        origin = receiver_origin(node.receiver, bound, frames)
         return unless origin
 
         described = CacheCallArguments.describe(node)
@@ -85,14 +193,16 @@ module Woods
         nodes
       end
 
-      # Names bound to a store, by kind, each mapped to its origin source.
-      # `nodes` are in source order, so the first binding of a name wins.
+      # File-wide names bound to a store (`:variable`, `:constant`, `:method`),
+      # each mapped to its origin source. `nodes` are in source order, so the
+      # first binding of a name wins. Local variables are tracked lexically in
+      # {#walk_node} rather than file-wide.
       #
       # @return [Hash{Symbol => Hash{Symbol => String}}]
       def bound_names(nodes)
         bound = Hash.new { |hash, kind| hash[kind] = {} }
         nodes.each do |node|
-          kind = BINDINGS[node.class]
+          kind = FILE_BINDINGS[node.class]
           origin = kind ? store_origin(node.value) : (node.is_a?(Prism::DefNode) && returned_origin(node.body))
           bound[kind || :method][node.name] ||= origin if origin
         end
@@ -101,8 +211,9 @@ module Woods
       end
 
       # Methods that reach a bound store through another name: a reader of a
-      # bound instance variable or constant, an attr reader, a forwarder of a
-      # bound method, or an alias. Edges are followed breadth first, once.
+      # bound instance variable, constant, or its own local variable; an attr
+      # reader; a forwarder of a bound method; or an alias. Edges are followed
+      # breadth first, once.
       def propagate_methods(nodes, bound)
         edges = Hash.new { |hash, name| hash[name] = [] }
         nodes.each do |node|
@@ -127,12 +238,21 @@ module Woods
 
       def link_def(node, bound, edges)
         last = last_expression(node.body)
-        if (kind = READS[last.class])
+        if last.is_a?(Prism::LocalVariableReadNode)
+          origin = def_local_origin(node, last.name, bound)
+          bound[:method][node.name] ||= origin if origin
+        elsif (kind = READS[last.class])
           origin = bound[kind][last.name]
           bound[:method][node.name] ||= origin if origin
         elsif bare_call?(last)
           edges[last.name] << node.name
         end
+      end
+
+      def def_local_origin(def_node, name, bound)
+        def_frames = [new_frame(def_node)]
+        walk_node(def_node.body, bound, def_frames, nil)
+        lookup_local(def_frames, name)
       end
 
       def link_alias(old_name, new_name, edges)
@@ -179,9 +299,11 @@ module Woods
 
       # @return [String, nil] The origin of a receiver: its binding's origin,
       #   or its own source when it is a store expression chained directly
-      def receiver_origin(receiver, bound)
+      def receiver_origin(receiver, bound, frames)
         inner = unwrap(receiver)
-        if (kind = READS[inner.class])
+        if inner.is_a?(Prism::LocalVariableReadNode)
+          lookup_local(frames, inner.name)
+        elsif (kind = READS[inner.class])
           bound[kind][inner.name]
         elsif bare_call?(inner) && bound[:method].key?(inner.name)
           bound[:method][inner.name]
@@ -216,9 +338,10 @@ module Woods
         end
         node
       end
-      private_class_method :entry, :all_nodes, :bound_names, :propagate_methods, :link_def, :link_alias,
-                           :link_call, :literal_name, :returned_origin, :last_expression, :bare_call?, :receiver_origin,
-                           :store_origin, :factory?, :unwrap
+      private_class_method :new_frame, :lookup_local, :write_local, :walk_node, :push_visit, :push_children,
+                           :clear_multi_write_locals, :entry, :all_nodes, :bound_names, :propagate_methods,
+                           :link_def, :def_local_origin, :link_alias, :link_call, :literal_name, :returned_origin,
+                           :last_expression, :bare_call?, :receiver_origin, :store_origin, :factory?, :unwrap
     end
   end
 end

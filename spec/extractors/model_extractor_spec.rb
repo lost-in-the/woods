@@ -113,6 +113,45 @@ RSpec.describe Woods::Extractors::ModelExtractor do
 
       expect(extractor.discoverable_classes).to eq([])
     end
+
+    it 'drops stale pre-reload classes replaced or removed from Object and keeps live classes' do
+      ns = Module.new
+      stub_const('ReloadProbeNs', ns)
+
+      stale_replaced = Class.new
+      ns.const_set(:Order, stale_replaced)
+      ns.send(:remove_const, :Order)
+      live_replaced = Class.new
+      ns.const_set(:Order, live_replaced)
+
+      stale_removed = Class.new
+      ns.const_set(:RemovedOrder, stale_removed)
+      ns.send(:remove_const, :RemovedOrder)
+
+      private_live = Class.new
+      ns.const_set(:InternalOrder, private_live)
+      ns.send(:private_constant, :InternalOrder)
+
+      allow(ActiveRecord::Base).to receive(:descendants)
+        .and_return([stale_replaced, live_replaced, stale_removed, private_live])
+
+      expect(extractor.discoverable_classes).to eq([live_replaced, private_live])
+    end
+
+    it 'drops a stale class behind a pending autoload without triggering the autoload' do
+      ns = Module.new
+      stub_const('AutoloadProbeNs', ns)
+
+      stale = Class.new
+      ns.const_set(:DeferredModel, stale)
+      ns.send(:remove_const, :DeferredModel)
+      ns.autoload(:DeferredModel, File.join(Dir.tmpdir, 'definitely_missing_autoload_probe.rb'))
+
+      allow(ActiveRecord::Base).to receive(:descendants).and_return([stale])
+
+      expect { expect(extractor.discoverable_classes).to eq([]) }.not_to raise_error
+      expect(ns.autoload?(:DeferredModel)).not_to be_nil
+    end
   end
 
   # ── habtm_join_model? ─────────────────────────────────────────────

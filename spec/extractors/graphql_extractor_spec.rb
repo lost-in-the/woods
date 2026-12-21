@@ -1473,4 +1473,60 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
       expect(match_calls).to eq(0)
     end
   end
+
+  describe 'runtime-error source fallback' do
+    let(:extractor) { described_class.new }
+
+    it 'falls back to source parsing when runtime field or argument reflection raises' do
+      source = <<~RUBY
+        module Types
+          class FallbackType < Types::BaseObject
+            field :id, ID, null: false
+            field :title, String, null: true
+            argument :limit, Integer, required: true
+          end
+        end
+      RUBY
+      broken_field = double('Field')
+      allow(broken_field).to receive(:type).and_raise(StandardError, 'broken type')
+      broken_arg = double('Arg')
+      allow(broken_arg).to receive(:type).and_raise(StandardError, 'broken arg')
+
+      runtime_class = double(
+        'BrokenType',
+        fields: { 'id' => broken_field },
+        arguments: { 'limit' => broken_arg }
+      )
+
+      fields = extractor.send(:extract_fields, source, runtime_class)
+      arguments = extractor.send(:extract_arguments, source, runtime_class)
+
+      expect(fields.map { |f| f[:name] }).to eq(%w[id title])
+      expect(arguments.map { |a| a[:name] }).to eq(%w[limit])
+    end
+
+    it 'falls back to source parsing when runtime enum or union reflection raises' do
+      enum_source = <<~RUBY
+        class StatusEnum < Types::BaseEnum
+          value "OPEN"
+          value "CLOSED"
+        end
+      RUBY
+      union_source = <<~RUBY
+        class SearchUnion < Types::BaseUnion
+          possible_types Types::PostType, Types::CommentType
+        end
+      RUBY
+
+      broken_enum = double('BrokenEnum')
+      allow(broken_enum).to receive(:values).and_raise(StandardError, 'boom')
+      broken_union = double('BrokenUnion')
+      allow(broken_union).to receive(:possible_types).and_raise(StandardError, 'boom')
+
+      expect(extractor.send(:extract_enum_values, enum_source, broken_enum).map { |v| v[:name] })
+        .to eq(%w[OPEN CLOSED])
+      expect(extractor.send(:extract_union_members, union_source, broken_union))
+        .to eq(%w[Types::PostType Types::CommentType])
+    end
+  end
 end
