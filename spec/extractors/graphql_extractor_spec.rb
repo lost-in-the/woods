@@ -1492,17 +1492,13 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
       broken_arg = double('Arg')
       allow(broken_arg).to receive(:type).and_raise(StandardError, 'broken arg')
 
-      runtime_class = double(
-        'BrokenType',
-        fields: { 'id' => broken_field },
-        arguments: { 'limit' => broken_arg }
-      )
+      runtime_class = Class.new(GraphQL::Schema::Object)
+      runtime_class.define_singleton_method(:fields) { { 'id' => broken_field } }
+      runtime_class.define_singleton_method(:arguments) { { 'limit' => broken_arg } }
 
-      fields = extractor.send(:extract_fields, source, runtime_class)
-      arguments = extractor.send(:extract_arguments, source, runtime_class)
-
-      expect(fields.map { |f| f[:name] }).to eq(%w[id title])
-      expect(arguments.map { |a| a[:name] }).to eq(%w[limit])
+      metadata = extractor.send(:build_metadata, source, 'Types::FallbackType', :graphql_type, runtime_class)
+      expect(metadata.fetch(:fields).map { |f| f[:name] }).to eq(%w[id title])
+      expect(metadata.fetch(:arguments).map { |a| a[:name] }).to eq(%w[limit])
     end
 
     it 'only uses enum values declared by the requested class when reflection fails' do
@@ -1516,7 +1512,13 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
         module Types
           class Status < BaseEnum
             if true
-              value "OPEN", description: "Accepts orders"
+              value "OPEN", 'Previously value "LEGACY"'
+              self.value(
+                "CLOSED",
+                description: 'Does not accept orders',
+                value: :closed
+              )
+              value name, 'Not a literal value "DYNAMIC"'
             end
             def unrelated
               value "NOT_A_DECLARATION"
@@ -1537,7 +1539,11 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
 
       metadata = extractor.send(:build_metadata, source, 'Types::Status', :graphql_type, runtime_class)
 
-      expect(metadata.fetch(:enum_values)).to eq([{ name: 'OPEN', description: 'Accepts orders' }])
+      expected = [
+        { name: 'OPEN', description: 'Previously value "LEGACY"' },
+        { name: 'CLOSED', description: 'Does not accept orders' }
+      ]
+      expect(metadata.fetch(:enum_values)).to eq(expected)
     end
 
     it 'keeps fields, arguments and union members in their selected declarations during recovery' do
@@ -1545,10 +1551,10 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
         module Types
           class Selected < BaseObject
             if true
-              field :id, ID, null: false
-              argument :limit, Integer, required: true
+              field :id, ID, null: false, description: 'See field :ghost and possible_types Types::Ghost'
+              argument :limit, Integer, description: 'See argument :ghost and required: true', required: false
             end
-            possible_types Types::Post
+            possible_types Types::Post # Not Types::Mentioned
           end
 
           class Other < BaseObject
@@ -1566,8 +1572,12 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
 
       metadata = extractor.send(:build_metadata, source, 'Types::Selected', :graphql_type, runtime_class)
 
-      expect(metadata.fetch(:fields).map { |field| field[:name] }).to eq(['id'])
-      expect(metadata.fetch(:arguments).map { |argument| argument[:name] }).to eq(['limit'])
+      expect(metadata.fetch(:fields)).to contain_exactly(
+        name: 'id', type: 'ID', null: false, description: 'See field :ghost and possible_types Types::Ghost'
+      )
+      expect(metadata.fetch(:arguments)).to contain_exactly(
+        name: 'limit', type: 'Integer', required: false, description: 'See argument :ghost and required: true'
+      )
       expect(metadata.fetch(:union_members)).to eq(['Types::Post'])
       expect(metadata.values_at(:field_count, :argument_count)).to eq([1, 1])
     end
@@ -1585,15 +1595,17 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
         end
       RUBY
 
-      broken_enum = double('BrokenEnum')
-      allow(broken_enum).to receive(:values).and_raise(StandardError, 'boom')
-      broken_union = double('BrokenUnion')
-      allow(broken_union).to receive(:possible_types).and_raise(StandardError, 'boom')
+      broken_enum = Class.new(GraphQL::Schema::Enum) do
+        def self.values = raise(StandardError, 'broken enum')
+      end
+      broken_union = Class.new(GraphQL::Schema::Union) do
+        def self.possible_types = raise(StandardError, 'broken union')
+      end
 
-      expect(extractor.send(:extract_enum_values, enum_source, broken_enum).map { |v| v[:name] })
-        .to eq(%w[OPEN CLOSED])
-      expect(extractor.send(:extract_union_members, union_source, broken_union))
-        .to eq(%w[Types::PostType Types::CommentType])
+      enum = extractor.send(:build_metadata, enum_source, 'StatusEnum', :graphql_type, broken_enum)
+      union = extractor.send(:build_metadata, union_source, 'SearchUnion', :graphql_type, broken_union)
+      expect(enum.fetch(:enum_values).map { |v| v[:name] }).to eq(%w[OPEN CLOSED])
+      expect(union.fetch(:union_members)).to eq(%w[Types::PostType Types::CommentType])
     end
   end
 end

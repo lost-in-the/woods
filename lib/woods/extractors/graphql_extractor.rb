@@ -465,9 +465,9 @@ module Woods
       # @param runtime_class [Class, nil]
       # @return [String]
       def build_annotated_source(source, class_name, unit_type, runtime_class)
-        fallback = graphql_recovery_source(source, class_name)
-        field_count = count_fields(fallback, runtime_class)
-        argument_count = count_arguments(fallback, runtime_class)
+        fallback = graphql_recovery_calls(source, class_name)
+        field_count = count_fields(fallback[:field], runtime_class)
+        argument_count = count_arguments(fallback[:argument], runtime_class)
 
         type_label = format_type_label(unit_type)
 
@@ -506,15 +506,15 @@ module Woods
       # @param runtime_class [Class, nil]
       # @return [Hash]
       def build_metadata(source, class_name, _unit_type, runtime_class)
-        fallback = graphql_recovery_source(source, class_name)
+        fallback = graphql_recovery_calls(source, class_name)
         {
           # GraphQL classification
           graphql_kind: detect_graphql_kind(source, runtime_class),
           parent_class: extract_parent_class(source, class_name),
 
           # Fields and arguments
-          fields: extract_fields(fallback, runtime_class),
-          arguments: extract_arguments(fallback, runtime_class),
+          fields: extract_fields(fallback[:field], runtime_class),
+          arguments: extract_arguments(fallback[:argument], runtime_class),
 
           # Interfaces and connections
           interfaces: extract_interfaces(source, runtime_class),
@@ -530,25 +530,26 @@ module Woods
           complexity: extract_complexity(source),
 
           # Enum values (if applicable)
-          enum_values: extract_enum_values(fallback, runtime_class),
+          enum_values: extract_enum_values(fallback[:value], runtime_class),
 
           # Union members (if applicable)
-          union_members: extract_union_members(fallback, runtime_class),
+          union_members: extract_union_members(fallback[:possible_types], runtime_class),
 
           # Metrics
-          field_count: count_fields(fallback, runtime_class),
-          argument_count: count_arguments(fallback, runtime_class),
+          field_count: count_fields(fallback[:field], runtime_class),
+          argument_count: count_arguments(fallback[:argument], runtime_class),
           loc: source.lines.count { |l| l.strip.length.positive? && !l.strip.start_with?('#') }
         }
       end
 
       # Keep source recovery local to the named declaration without evaluating its conditions.
-      def graphql_recovery_source(source, class_name)
-        calls = []
+      # Keep argument nodes separate so strings and comments cannot create DSL declarations or options.
+      def graphql_recovery_calls(source, class_name)
+        calls = Hash.new { |hash, name| hash[name] = [] }
         each_declaration(source) do |_kind, _written, qualified, node|
           collect_graphql_recovery_calls(node&.body, calls) if qualified == class_name
         end
-        calls.join("\n")
+        calls
       end
 
       def collect_graphql_recovery_calls(node, calls)
@@ -557,12 +558,55 @@ module Woods
 
         if node.is_a?(Prism::CallNode) && RECOVERABLE_CALLS.include?(node.name) &&
            (node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode))
-          # Exclude block bodies from the call text; nested DSL calls are collected separately.
-          start = node.message_loc.start_offset
-          finish = (node.closing_loc || node.arguments&.location || node.message_loc).end_offset
-          calls << node.location.slice.byteslice(start - node.location.start_offset, finish - start)
+          calls[node.name] << Array(node.arguments&.arguments)
         end
         node.compact_child_nodes.each { |child| collect_graphql_recovery_calls(child, calls) }
+      end
+
+      def recovery_options(arguments)
+        keywords = arguments.last
+        return {} unless keywords.is_a?(Prism::KeywordHashNode)
+
+        keywords.elements.each_with_object({}) do |element, options|
+          next unless element.is_a?(Prism::AssocNode) && element.key.is_a?(Prism::SymbolNode)
+
+          options[element.key.unescaped] = element.value
+        end
+      end
+
+      def recovery_string(node)
+        node.unescaped if node.is_a?(Prism::StringNode)
+      end
+
+      def recovery_constant(node)
+        node.slice if node.is_a?(Prism::ConstantReadNode) || node.is_a?(Prism::ConstantPathNode)
+      end
+
+      def recovery_member_name(arguments)
+        name = arguments.first
+        name.unescaped if name.is_a?(Prism::SymbolNode) && name.unescaped.match?(/\A\w+\z/)
+      end
+
+      def recover_named_members(calls, flag)
+        calls.filter_map do |arguments|
+          name = recovery_member_name(arguments)
+          recover_named_member(name, arguments, flag) if name
+        end
+      end
+
+      def recover_named_member(name, arguments, flag)
+        type = arguments[1]
+        type = nil if type.is_a?(Prism::KeywordHashNode)
+        member = { name: name, type: type&.slice }
+        return member unless arguments.size > 2 || arguments.last.is_a?(Prism::KeywordHashNode)
+
+        options = recovery_options(arguments)
+        member[flag] = flag == :null ? !options['null'].is_a?(Prism::FalseNode) : options['required'].is_a?(Prism::TrueNode)
+        description = recovery_string(options['description'])
+        member[:description] = description if description
+        resolver = recovery_constant(options['resolver']) if flag == :null
+        member[:resolver_class] = resolver if resolver
+        member
       end
 
       # Detect what kind of GraphQL construct this is
@@ -600,26 +644,25 @@ module Woods
 
       # Extract field definitions from source and/or runtime
       #
-      # @param source [String]
+      # @param calls [Array<Array<Prism::Node>>]
       # @param runtime_class [Class, nil]
       # @return [Array<Hash>]
-      def extract_fields(source, runtime_class)
+      def extract_fields(calls, runtime_class)
         # Prefer runtime introspection when available
         if runtime_class.respond_to?(:fields) && runtime_class.fields.any?
-          return extract_fields_from_runtime(runtime_class, source)
+          return extract_fields_from_runtime(runtime_class)
         end
 
-        extract_fields_from_source(source)
+        recover_named_members(calls, :null)
       rescue StandardError
-        extract_fields_from_source(source)
+        recover_named_members(calls, :null)
       end
 
       # Extract fields via runtime reflection
       #
       # @param runtime_class [Class]
-      # @param source [String] Fallback source text when runtime reflection fails
       # @return [Array<Hash>]
-      def extract_fields_from_runtime(runtime_class, source = '')
+      def extract_fields_from_runtime(runtime_class)
         runtime_class.fields.map do |name, field|
           field_hash = {
             name: name,
@@ -648,8 +691,6 @@ module Woods
 
           field_hash
         end
-      rescue StandardError
-        extract_fields_from_source(source.to_s)
       end
 
       # Check if a field is nullable
@@ -662,53 +703,27 @@ module Woods
         true
       end
 
-      # Extract fields by parsing source text
-      #
-      # @param source [String]
-      # @return [Array<Hash>]
-      def extract_fields_from_source(source)
-        fields = []
-
-        # Match: field :name, Type, null: true/false, description: "..."
-        source.scan(/field\s+:(\w+)(?:,\s*(\S+?))?(?:,\s*(.+?))?(?:\s+do\s*$|\s*$)/m) do |name, type, rest|
-          field_hash = { name: name, type: type }
-
-          if rest
-            field_hash[:null] = !rest.include?('null: false')
-            desc_match = rest.match(/description:\s*["']([^"']+)["']/)
-            field_hash[:description] = desc_match[1] if desc_match
-            resolver_match = rest.match(/resolver:\s*([\w:]+)/)
-            field_hash[:resolver_class] = resolver_match[1] if resolver_match
-          end
-
-          fields << field_hash
-        end
-
-        fields
-      end
-
       # Extract argument definitions
       #
-      # @param source [String]
+      # @param calls [Array<Array<Prism::Node>>]
       # @param runtime_class [Class, nil]
       # @return [Array<Hash>]
-      def extract_arguments(source, runtime_class)
+      def extract_arguments(calls, runtime_class)
         # Prefer runtime introspection
         if runtime_class.respond_to?(:arguments) && runtime_class.arguments.any?
-          return extract_arguments_from_runtime(runtime_class, source)
+          return extract_arguments_from_runtime(runtime_class)
         end
 
-        extract_arguments_from_source(source)
+        recover_named_members(calls, :required)
       rescue StandardError
-        extract_arguments_from_source(source)
+        recover_named_members(calls, :required)
       end
 
       # Extract arguments via runtime reflection
       #
       # @param runtime_class [Class]
-      # @param source [String] Fallback source text when runtime reflection fails
       # @return [Array<Hash>]
-      def extract_arguments_from_runtime(runtime_class, source = '')
+      def extract_arguments_from_runtime(runtime_class)
         runtime_class.arguments.map do |name, arg|
           {
             name: name,
@@ -717,30 +732,6 @@ module Woods
             description: arg.description
           }
         end
-      rescue StandardError
-        extract_arguments_from_source(source.to_s)
-      end
-
-      # Extract arguments by parsing source text
-      #
-      # @param source [String]
-      # @return [Array<Hash>]
-      def extract_arguments_from_source(source)
-        args = []
-
-        source.scan(/argument\s+:(\w+)(?:,\s*(\S+?))?(?:,\s*(.+?))?$/) do |name, type, rest|
-          arg_hash = { name: name, type: type }
-
-          if rest
-            arg_hash[:required] = rest.include?('required: true')
-            desc_match = rest.match(/description:\s*["']([^"']+)["']/)
-            arg_hash[:description] = desc_match[1] if desc_match
-          end
-
-          args << arg_hash
-        end
-
-        args
       end
 
       # Extract interface implementations
@@ -825,10 +816,10 @@ module Woods
 
       # Extract enum values (for enum types)
       #
-      # @param source [String]
+      # @param calls [Array<Array<Prism::Node>>]
       # @param runtime_class [Class, nil]
       # @return [Array<Hash>]
-      def extract_enum_values(source, runtime_class)
+      def extract_enum_values(calls, runtime_class)
         values = reflected_enum_values(runtime_class)
         if values.is_a?(Hash)
           return values.map do |name, value_obj|
@@ -840,40 +831,42 @@ module Woods
           end
         end
 
-        extract_enum_values_from_source(source)
+        recover_enum_values(calls)
       rescue StandardError
-        extract_enum_values_from_source(source)
+        recover_enum_values(calls)
       end
 
       def reflected_enum_values(runtime_class)
         runtime_class.values if runtime_class.respond_to?(:values)
       end
 
-      def extract_enum_values_from_source(source)
-        source.scan(/value\s+["'](\w+)["'](?:.*?description:\s*["']([^"']+)["'])?/).map do |name, description|
+      def recover_enum_values(calls)
+        calls.filter_map do |arguments|
+          name = recovery_string(arguments.first)
+          next unless name&.match?(/\A\w+\z/)
+
+          description = recovery_string(arguments[1]) || recovery_string(recovery_options(arguments)['description'])
           { name: name, description: description }
         end
       end
 
       # Extract union member types
       #
-      # @param source [String]
+      # @param calls [Array<Array<Prism::Node>>]
       # @param runtime_class [Class, nil]
       # @return [Array<String>]
-      def extract_union_members(source, runtime_class)
+      def extract_union_members(calls, runtime_class)
         if runtime_class.respond_to?(:possible_types) && runtime_class.possible_types.any?
           return runtime_class.possible_types.filter_map(&:name)
         end
 
-        extract_union_members_from_source(source)
+        recover_union_members(calls)
       rescue StandardError
-        extract_union_members_from_source(source)
+        recover_union_members(calls)
       end
 
-      def extract_union_members_from_source(source)
-        source.to_s.scan(/possible_types\s+(.+)$/).flatten.flat_map do |types_str|
-          types_str.scan(/([\w:]+)/).flatten
-        end
+      def recover_union_members(calls)
+        calls.flat_map { |arguments| arguments.filter_map { |argument| recovery_constant(argument) } }
       end
 
       # ──────────────────────────────────────────────────────────────────────
@@ -882,32 +875,32 @@ module Woods
 
       # Count fields from runtime or source
       #
-      # @param source [String]
+      # @param calls [Array<Array<Prism::Node>>]
       # @param runtime_class [Class, nil]
       # @return [Integer]
-      def count_fields(source, runtime_class)
+      def count_fields(calls, runtime_class)
         if runtime_class.respond_to?(:fields)
           runtime_class.fields.size
         else
-          source.scan(/^\s*field\s+:/).size
+          calls.count { |arguments| recovery_member_name(arguments) }
         end
       rescue StandardError
-        source.scan(/^\s*field\s+:/).size
+        calls.count { |arguments| recovery_member_name(arguments) }
       end
 
       # Count arguments from runtime or source
       #
-      # @param source [String]
+      # @param calls [Array<Array<Prism::Node>>]
       # @param runtime_class [Class, nil]
       # @return [Integer]
-      def count_arguments(source, runtime_class)
+      def count_arguments(calls, runtime_class)
         if runtime_class.respond_to?(:arguments)
           runtime_class.arguments.size
         else
-          source.scan(/^\s*argument\s+:/).size
+          calls.count { |arguments| recovery_member_name(arguments) }
         end
       rescue StandardError
-        source.scan(/^\s*argument\s+:/).size
+        calls.count { |arguments| recovery_member_name(arguments) }
       end
 
       # ──────────────────────────────────────────────────────────────────────

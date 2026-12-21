@@ -887,6 +887,7 @@ RSpec.describe 'Optional GraphQL extraction', :booted_app do
     expect(status.success?).to be(true), "#{error}\n#{output}"
     result = JSON.parse(output.lines.last.force_encoding('UTF-8'))
     expect(result.fetch('checks')).to include('three working schemas', 'schema source and metadata',
+                                              'healthy enum metadata comes from runtime reflection',
                                               'packaged MCP typed lookup and source search',
                                               'root promotion full/incremental equivalence',
                                               'root demotion full/incremental equivalence',
