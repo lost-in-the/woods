@@ -1512,7 +1512,10 @@ expanded mailer and schedule identities in an existing index.
 Extracts DDL metadata, affected tables, risk indicators, and reversibility.
 
 **Key details:**
-- Scans `db/migrate/*.rb` and `db/*_migrate/*.rb`
+- Scans `db/migrate/*.rb` and `db/*_migrate/*.rb`. Primary migrations (`db/migrate`) keep their bare class-name
+  identifier (e.g. `CreateEvents`), while secondary migrations (`db/<name>_migrate`) receive a stable database-prefixed
+  identifier (`<name>:<ClassName>`, e.g. `billing:CreateEvents`) and `metadata[:database]`, keeping same-named
+  migrations across databases distinct without relaxing the collision guard.
 - Extracts: tables created/dropped/modified, columns added/removed, indexes, references
 - Risk indicators: data migrations (manual SQL or bulk updates), irreversible operations (`remove_column` without type), `execute` calls with raw SQL
 - **Table edges resolve against the live schema.** Every table a migration creates, alters, drops or references gets a `via: :migrates` edge to that table's `database_table` unit. A model edge (`via: :table_name` for a changed table, `via: :reference` for a referenced one) is kept only when a model owns the table today, and it names that owner. No class name is derived from a table name, so a migration for a renamed or removed model no longer carries a dangling model edge.

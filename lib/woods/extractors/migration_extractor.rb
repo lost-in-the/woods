@@ -98,6 +98,7 @@ module Woods
       # Secondary Rails multi-DB migration directories (`db/billing_migrate`,
       # `db/queue_migrate`, `db/cache_migrate`, `db/cable_migrate`).
       SECONDARY_MIGRATE_GLOB = 'db/?*_migrate'
+      SECONDARY_MIGRATE_PATTERN = %r{\Adb/([^/]+)_migrate/[^/]+\.rb\z}
 
       # @param table_catalog [TableCatalog, nil] defaults to the running application's tables
       def initialize(table_catalog: nil)
@@ -128,16 +129,18 @@ module Woods
         return nil unless declaration
 
         class_name = declaration.fetch(:identifier)
+        database = secondary_migration_database(file_path)
+        identifier = database ? "#{database}:#{class_name}" : class_name
 
         unit = ExtractedUnit.new(
           type: :migration,
-          identifier: class_name,
+          identifier: identifier,
           file_path: file_path
         )
 
         unit.namespace = extract_namespace(class_name)
-        unit.metadata = extract_metadata(declaration.fetch(:source), file_path)
-        unit.source_code = annotate_source(source, class_name, unit.metadata)
+        unit.metadata = extract_metadata(declaration.fetch(:source), file_path, database: database)
+        unit.source_code = annotate_source(source, identifier, unit.metadata)
         unit.dependencies = extract_dependencies(source, unit.metadata)
 
         unit
@@ -158,21 +161,32 @@ module Woods
         dirs.uniq
       end
 
+      def secondary_migration_database(file_path)
+        root = File.realpath(Rails.root.to_s)
+        full = File.realpath(File.expand_path(file_path.to_s, root))
+        relative = Pathname.new(full).relative_path_from(Pathname.new(root)).to_s
+        match = SECONDARY_MIGRATE_PATTERN.match(relative)
+        match ? match[1] : nil
+      rescue ArgumentError, SystemCallError
+        nil
+      end
+
       # ──────────────────────────────────────────────────────────────────────
       # Metadata Extraction
       # ──────────────────────────────────────────────────────────────────────
 
       # @param source [String] Ruby source code
       # @param file_path [String] Path to the migration file
+      # @param database [String, nil] Secondary database prefix from `db/<database>_migrate`
       # @return [Hash] Migration metadata
-      def extract_metadata(source, file_path)
+      def extract_metadata(source, file_path, database: nil)
         tables = extract_tables_affected(source)
         direction = detect_direction(source)
         references_added = extract_references_added(source)
         references_removed = extract_references_removed(source)
         referenced = extract_tables_referenced(source, references_added + references_removed)
 
-        {
+        metadata = {
           migration_version: extract_migration_version(file_path),
           rails_version: extract_rails_version(source),
           reversible: %w[change up_down].include?(direction),
@@ -191,6 +205,8 @@ module Woods
           has_execute_sql: source.match?(/\bexecute\s/),
           loc: source.lines.count { |l| l.strip.length.positive? && !l.strip.start_with?('#') }
         }
+        metadata[:database] = database if database
+        metadata
       end
 
       # Extract migration timestamp from filename.
