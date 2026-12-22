@@ -441,8 +441,9 @@ module Woods
         # outermost-class contract below is preserved by construction. Then
         # the position-aware nesting scan (#174), then the outer module
         # chain for module-only files (interfaces).
-        governed_class_name(file_path, source) ||
-          qualified_first_class_name(source) || qualified_outer_module_name(source)
+        declaration_source = graphql_recovery_source(source) || source
+        governed_class_name(file_path, declaration_source) ||
+          qualified_first_class_name(declaration_source) || qualified_outer_module_name(declaration_source)
       rescue StandardError
         # Fall back to convention from file path
         return nil unless defined?(Rails)
@@ -546,10 +547,25 @@ module Woods
       # Keep argument nodes separate so strings and comments cannot create DSL declarations or options.
       def graphql_recovery_calls(source, class_name)
         calls = Hash.new { |hash, name| hash[name] = [] }
-        each_declaration(source) do |_kind, _written, qualified, node|
-          collect_graphql_recovery_calls(node&.body, calls) if qualified == class_name
+        recovery_source = graphql_recovery_source(source)
+        tree = Woods::ParseCache.parse(recovery_source).value if recovery_source
+        each_syntax_declaration(tree) do |_kind, _written, qualified, node|
+          collect_graphql_recovery_calls(node.body, calls) if qualified == class_name
         end
         calls
+      end
+
+      # Tolerate missing final class/module terminators, but require a complete tree before
+      # attributing a declaration or its DSL calls. Published source stays unchanged.
+      def graphql_recovery_source(source)
+        parsed = Woods::ParseCache.parse(source)
+        return source if parsed.success?
+
+        errors = parsed.errors.map(&:type) - [:unexpected_token_close_context]
+        return if errors.empty? || !(errors - %i[class_term module_term]).empty?
+
+        completed = "#{source}\n#{"end\n" * errors.size}"
+        completed if Woods::ParseCache.parse(completed).success?
       end
 
       def collect_graphql_recovery_calls(node, calls)
@@ -866,7 +882,19 @@ module Woods
       end
 
       def recover_union_members(calls)
-        calls.flat_map { |arguments| arguments.filter_map { |argument| recovery_constant(argument) } }
+        calls.flat_map { |arguments| recovery_union_arguments(arguments) }
+      end
+
+      def recovery_union_arguments(arguments)
+        arguments.flat_map do |argument|
+          if argument.is_a?(Prism::SplatNode) && argument.expression.is_a?(Prism::ArrayNode)
+            recovery_union_arguments(argument.expression.elements)
+          else
+            name = recovery_string(argument)
+            name = nil unless name&.match?(/\A(?:::)?[[:upper:]][[:alnum:]_]*(?:::[[:upper:]][[:alnum:]_]*)*\z/)
+            [name || Woods::DeclarationName.path(argument)].compact
+          end
+        end
       end
 
       # ──────────────────────────────────────────────────────────────────────

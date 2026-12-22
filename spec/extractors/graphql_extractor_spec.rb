@@ -611,6 +611,89 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
       expect(unit).to be_nil
     end
 
+    it 'recovers only the selected class members when the final end is missing' do
+      source = <<~RUBY
+        class Sibling < GraphQL::Schema::Object
+          field :sibling_field, String
+        end
+
+        class Draft < GraphQL::Schema::Object
+          field :id, ID, null: false, description: 'Not field :inline, String'
+          argument :limit, Integer, required: true
+
+          class Nested
+            field :nested_field, String
+          end
+
+          def helper
+            argument :method_arg, String
+          end
+
+          EXAMPLE = <<~TEXT
+            field :heredoc_field, String
+          TEXT
+          # argument :comment_arg, String
+      RUBY
+
+      path = create_file('app/graphql/draft.rb', source)
+      unit = described_class.new.extract_graphql_file(path)
+      expect(unit.identifier).to eq('Draft')
+      expect(unit.metadata[:fields]).to contain_exactly(
+        name: 'id', type: 'ID', null: false, description: 'Not field :inline, String'
+      )
+      expect(unit.metadata[:arguments]).to eq([{ name: 'limit', type: 'Integer', required: true }])
+      expect(unit.metadata.values_at(:field_count, :argument_count)).to eq([1, 1])
+      expect(unit.source_code).to match(/Fields: 1\s+\| Arguments: 1/)
+      expect(unit.source_code).to end_with("#{source}\n")
+    end
+
+    it 'uses the same repaired declaration for identity and members of a compact class' do
+      source = <<~RUBY
+        module Types
+          class Types::Draft < Types::BaseObject
+            field :id, ID, null: false
+          end
+      RUBY
+      file = File.join(tmp_dir, 'app/graphql/types/draft.rb')
+      FileUtils.mkdir_p(File.dirname(file))
+      File.write(file, source)
+      unit = described_class.new.extract_graphql_file(file)
+
+      expect(unit.identifier).to eq('Types::Draft')
+      expect(unit.metadata[:fields].map { |field| field[:name] }).to eq(['id'])
+      expect(unit.source_code).to end_with("#{source}\n")
+    end
+
+    it 'ignores declaration-shaped heredoc text when recovering a missing final end' do
+      source = <<~RUBY
+        EXAMPLE = <<~TEXT
+          class Ghost < Types::BaseObject
+        TEXT
+        class Actual < Types::BaseObject
+          field :id, ID, null: false
+      RUBY
+      file = File.join(tmp_dir, 'app/graphql/actual.rb')
+      FileUtils.mkdir_p(File.dirname(file))
+      File.write(file, source)
+      unit = described_class.new.extract_graphql_file(file)
+
+      expect(unit.identifier).to eq('Actual')
+      expect(unit.metadata[:fields].map { |field| field[:name] }).to eq(['id'])
+    end
+
+    it 'does not recover members when the source has other syntax errors' do
+      source = <<~RUBY
+        class Draft < GraphQL::Schema::Object
+          field :id, ID
+          argument(:incomplete, Integer
+      RUBY
+
+      path = create_file('app/graphql/draft.rb', source)
+      unit = described_class.new.extract_graphql_file(path)
+      expect(unit.identifier).to eq('Draft')
+      expect(unit.metadata.values_at(:fields, :arguments, :field_count, :argument_count)).to eq([[], [], 0, 0])
+    end
+
     it 'returns nil for files with no class definition' do
       source = "# just a comment\n"
 
@@ -675,6 +758,27 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
 
       members = unit.metadata[:union_members]
       expect(members).to include('Types::UserType', 'Types::PostType', 'Types::CommentType')
+    end
+
+    it 'recovers literal string references and splatted literal members without inferring dynamic names' do
+      source = <<~'RUBY'
+        class SearchResult < GraphQL::Schema::Union
+          possible_types(
+            Types::UserType, 'Types::PostType',
+            *[::Types::CommentType, "Types::PageType", member_from_config],
+            *dynamic_members, factory.call::DynamicType, "Types::#{dynamic_name}", 'not a constant',
+            visibility: Types::Options
+          )
+        end
+
+        class OtherResult < GraphQL::Schema::Union
+          possible_types 'Types::OtherType'
+        end
+      RUBY
+
+      path = create_file('app/graphql/search_result.rb', source)
+      unit = described_class.new.extract_graphql_file(path)
+      expect(unit.metadata[:union_members]).to eq(%w[Types::UserType Types::PostType ::Types::CommentType Types::PageType])
     end
   end
 
