@@ -45,14 +45,94 @@ RSpec.describe 'MCP CLI integration' do
       stdin.puts(request)
       stdin.close
       response = Timeout.timeout(30) { stdout.gets }
-      wait.join(15)
+      raise Timeout::Error, 'MCP boot probe did not exit within 15 seconds' unless wait.join(15)
+
       [response, utf8(errors.value), wait.value]
     ensure
-      if wait&.alive?
-        Process.kill('TERM', wait.pid) rescue nil # rubocop:disable Style/RescueModifier
-        wait.join(5) || (Process.kill('KILL', wait.pid) rescue nil) # rubocop:disable Style/RescueModifier
-      end
+      stop_stdio_process(wait) if wait.alive?
       errors&.join(5)
+    end
+  end
+
+  def stop_stdio_process(wait)
+    Process.kill('TERM', wait.pid)
+    return if wait.join(5)
+
+    Process.kill('KILL', wait.pid)
+    wait.join
+  rescue Errno::ESRCH
+    wait.join
+  end
+
+  describe 'boot probe shutdown' do
+    def guard_probe_result(thread, child)
+      allow(thread).to receive(:value).and_wrap_original do |value|
+        raise 'probe tried to collect results from a live child' if child.alive?
+
+        value.call
+      end
+    end
+
+    it 'raises on exit timeout and reaps a child that ignores TERM' do
+      command = <<~RUBY
+        trap('TERM', 'IGNORE')
+        STDIN.gets
+        STDOUT.sync = true
+        puts '{"jsonrpc":"2.0","id":1,"result":{}}'
+        sleep
+      RUBY
+      pipes = nil
+      child = nil
+      reaped = nil
+      reader = nil
+      allow(Open3).to receive(:popen3).and_wrap_original do |popen3, *args, &probe|
+        popen3.call(*args) do |stdin, stdout, stderr, wait|
+          pipes = [stdin, stdout, stderr]
+          child = wait
+          allow(wait).to receive(:join).and_call_original
+          allow(wait).to receive(:join).with(15).and_return(nil)
+          allow(wait).to receive(:join).with(5).and_return(nil)
+          # Guard both blocking result reads without running either deadline.
+          guard_probe_result(wait, wait)
+          allow(Thread).to receive(:new).and_wrap_original do |spawn, *thread_args, &body|
+            spawn.call(*thread_args, &body).tap do |thread|
+              unless reader
+                reader = thread # The probe starts its stderr reader before waiting for the response.
+                guard_probe_result(reader, wait)
+              end
+            end
+          end
+          probe.call(stdin, stdout, stderr, wait)
+        ensure
+          reaped = !wait.alive?
+          # Keep this spec safe even if the probe stops cleaning up.
+          begin
+            Process.kill('KILL', wait.pid) unless reaped
+          rescue Errno::ESRCH
+            # The probe already signaled the child; Open3 will reap it.
+          end
+        end
+      end
+
+      expect { probe_stdio_boot({}, RbConfig.ruby, '-e', command) }
+        .to raise_error(Timeout::Error, 'MCP boot probe did not exit within 15 seconds')
+      expect(reaped).to be(true)
+      expect(child.value.termsig).to eq(Signal.list.fetch('KILL'))
+      expect(reader.alive?).to be(false)
+      expect(pipes).to all(be_closed)
+    end
+
+    it 'returns the response, stderr, and status when the child exits' do
+      command = <<~RUBY
+        STDIN.gets
+        puts '{"jsonrpc":"2.0","id":1,"result":{}}'
+        warn 'fixture diagnostic'
+      RUBY
+      response, errors, status = probe_stdio_boot({}, RbConfig.ruby, '-e', command)
+
+      expect(JSON.parse(response)).to include('id' => 1, 'result' => {})
+      expect(errors).to eq("fixture diagnostic\n")
+      expect(status).to be_success
     end
   end
 
@@ -70,7 +150,7 @@ RSpec.describe 'MCP CLI integration' do
 
         [output.value, errors.value, wait.value]
       ensure
-        stop_guidance_process(wait)
+        stop_stdio_process(wait) if wait.alive?
         output&.join(5)
         errors&.join(5)
       end
@@ -78,16 +158,6 @@ RSpec.describe 'MCP CLI integration' do
 
     def initialize_over_stdio(request, index_dir)
       stdio_requests([request], index_dir)
-    end
-
-    def stop_guidance_process(wait)
-      Process.kill('TERM', wait.pid) if wait.alive?
-      return if wait.join(5)
-
-      Process.kill('KILL', wait.pid)
-      wait.join
-    rescue Errno::ESRCH
-      wait.join
     end
 
     %w[2025-06-18 2024-11-05].each do |version|
