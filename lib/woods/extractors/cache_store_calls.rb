@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require 'prism'
-require 'set'
 require_relative 'cache_call_arguments'
 
 module Woods
@@ -22,9 +21,10 @@ module Woods
     # `store_origin` (the store expression the receiver was bound from; the
     # receiver itself for a chained call). Local variables follow Ruby's
     # lexical scopes (methods, classes/modules, blocks/lambdas, parameter
-    # shadowing, and reassignment), while instance/class variables, constants,
-    # and methods remain file-scoped. The file is parsed once; the lexical
-    # walk is linear, with returned bindings linked to their helper origins.
+    # shadowing, and reassignment). Helpers share only their declaration body
+    # and receiver side; instance/class variables and constants remain file-scoped.
+    # The file is parsed once; the lexical walk is linear, with returned
+    # bindings linked to their helper origins.
     module CacheStoreCalls
       module_function
 
@@ -61,9 +61,9 @@ module Woods
 
       ATTR_READERS = %i[attr_reader attr_accessor].freeze
 
-      HelperReference = Struct.new(:name)
+      HelperReference = Struct.new(:key)
       ConditionalValue = Struct.new(:guard, :truthy, :falsey)
-      ReturnedBinding = Struct.new(:target, :value, :waiting)
+      ReturnedBinding = Struct.new(:target, :pending, :resolved)
       private_constant :HelperReference, :ConditionalValue, :ReturnedBinding
 
       # Lexically scoped local-variable stack with O(1) lookup, write, push,
@@ -203,8 +203,8 @@ module Woods
           @envs.last.pop_deferred(self, condition)
         end
 
-        def helper_reference(name)
-          HelperReference.new(name) if @track_helpers
+        def helper_reference(key)
+          HelperReference.new(key) if @track_helpers && key
         end
 
         def lookup(name)
@@ -236,7 +236,7 @@ module Woods
         return [] unless code.match?(PREFILTER)
 
         root = Prism.parse(code).value
-        nodes = all_nodes(root).sort_by { |node| node.location.start_offset }
+        nodes = all_nodes(root).sort_by { |node,| node.location.start_offset }
         bound = bound_names(nodes)
         entries = []
         walk_node(root, bound, ScopeStack.new(root), entries)
@@ -277,14 +277,24 @@ module Woods
 
       def local_value(node, bound, scope)
         node = unwrap(node)
+        return scope.value(node.name) if node.is_a?(Prism::LocalVariableReadNode) ||
+                                         node.is_a?(Prism::LocalVariableWriteNode)
+
+        value = literal_value(node) || store_origin(node) || receiver_origin(node, bound, scope) ||
+                constructor_truthiness(node)
+        return value if value || !bare_call?(node)
+
+        key = bound[:call_keys][node]
+        bound[:method][key] || scope.helper_reference(key)
+      end
+
+      def literal_value(node)
         case node
         when Prism::NilNode, Prism::FalseNode then :falsey
         when Prism::TrueNode, Prism::StringNode, Prism::SymbolNode, Prism::IntegerNode, Prism::FloatNode,
-             Prism::ArrayNode, Prism::HashNode then :truthy
-        when Prism::LocalVariableReadNode, Prism::LocalVariableWriteNode then scope.value(node.name)
-        else
-          store_origin(node) || receiver_origin(node, bound, scope) || constructor_truthiness(node) ||
-            (scope.helper_reference(node.name) if bare_call?(node))
+             Prism::ArrayNode, Prism::HashNode, Prism::RegularExpressionNode, Prism::InterpolatedRegularExpressionNode,
+             Prism::InterpolatedStringNode, Prism::InterpolatedSymbolNode, Prism::RangeNode, Prism::RationalNode,
+             Prism::ImaginaryNode then :truthy
         end
       end
 
@@ -459,26 +469,69 @@ module Woods
 
       def all_nodes(root)
         nodes = []
-        pending = [root]
-        while (node = pending.pop)
-          nodes << node
-          pending.concat(node.compact_child_nodes)
+        top = Object.new
+        pending = [[root, top, top]]
+        until pending.empty?
+          node, receiver_owner, declaration_owner = pending.pop
+          next unless node
+
+          owner = declaration_owner
+          owner = definition_owner(node, receiver_owner, declaration_owner) if node.is_a?(Prism::DefNode)
+          nodes << [node, receiver_owner, owner]
+          push_owned_children(pending, node, receiver_owner, declaration_owner, owner)
         end
         nodes
       end
 
-      # File-wide names bound to a store (`:variable`, `:constant`, `:method`),
-      # each mapped to its origin source. `nodes` are in source order, so the
-      # first binding of a name wins. Local variables are tracked lexically in
-      # {#walk_node} rather than file-wide.
-      #
-      # @return [Hash{Symbol => Hash{Symbol => String}}]
+      # Declaration tokens are syntax identities, not resolved constants. Do
+      # not join reopening bodies, follow inheritance, or guess other receivers.
+      def push_owned_children(pending, node, receiver_owner, declaration_owner, owner)
+        case node
+        when Prism::ClassNode, Prism::ModuleNode
+          pending << [node.body, Object.new, Object.new]
+          pending << [node.constant_path, receiver_owner, nil]
+          pending << [node.superclass, receiver_owner, nil] if node.is_a?(Prism::ClassNode)
+        when Prism::SingletonClassNode
+          singleton = singleton_owner(node.expression, receiver_owner, declaration_owner)
+          pending << [node.body, nil, singleton]
+          pending << [node.expression, receiver_owner, nil]
+        when Prism::DefNode
+          pending << [node.body, owner, nil]
+          pending << [node.parameters, owner, nil]
+          pending << [node.receiver, receiver_owner, nil]
+        when Prism::BlockNode, Prism::LambdaNode
+          node.compact_child_nodes.each { |child| pending << [child, receiver_owner, nil] }
+        else
+          node.compact_child_nodes.each { |child| pending << [child, receiver_owner, declaration_owner] }
+        end
+      end
+
+      def definition_owner(node, receiver_owner, declaration_owner)
+        return unless declaration_owner
+        return declaration_owner unless node.receiver
+
+        singleton_owner(node.receiver, receiver_owner, declaration_owner)
+      end
+
+      def singleton_owner(expression, receiver_owner, declaration_owner)
+        receiver_owner if expression.is_a?(Prism::SelfNode) && declaration_owner && receiver_owner != declaration_owner
+      end
+
+      # Variable and constant names are file-wide. Helper keys pair a
+      # declaration token with a name, and carry known non-store truthiness.
       def bound_names(nodes)
         bound = Hash.new { |hash, kind| hash[kind] = {} }
-        nodes.each do |node|
-          kind = FILE_BINDINGS[node.class]
-          origin = kind ? store_origin(node.value) : (node.is_a?(Prism::DefNode) && returned_origin(node.body))
-          bound[kind || :method][node.name] ||= origin if origin
+        bound[:call_keys].compare_by_identity
+        nodes.each do |node, receiver_owner, owner|
+          if (kind = FILE_BINDINGS[node.class])
+            origin = store_origin(node.value)
+            bound[kind][node.name] ||= origin if origin
+          elsif owner && node.is_a?(Prism::DefNode)
+            origin = returned_origin(node.body)
+            bound[:method][[owner, node.name]] ||= origin if origin
+          elsif receiver_owner && bare_call?(node)
+            bound[:call_keys][node] = [receiver_owner, node.name]
+          end
         end
         propagate_methods(nodes, bound)
         bound
@@ -486,16 +539,18 @@ module Woods
 
       # Methods that reach a bound store through another name: a reader of a
       # bound instance variable, constant, or its own local variable; an attr
-      # reader; a forwarder of a bound method; or an alias. Each known origin
+      # reader; a forwarder of a bound method; or an alias. Each known value
       # enters the queue once and can wake helpers that read it through a local.
       def propagate_methods(nodes, bound)
         edges = Hash.new { |hash, name| hash[name] = [] }
-        dependents = Hash.new { |hash, name| hash[name] = {}.compare_by_identity }
-        nodes.each do |node|
+        dependents = Hash.new { |hash, name| hash[name] = [] }
+        nodes.each do |node, _, owner|
+          next unless owner
+
           case node
-          when Prism::DefNode then link_def(node, bound, edges, dependents)
-          when Prism::AliasMethodNode then link_alias(node.old_name, node.new_name, edges)
-          when Prism::CallNode then link_call(node, bound, edges)
+          when Prism::DefNode then link_def(node, [owner, node.name], bound, edges, dependents)
+          when Prism::AliasMethodNode then link_alias(node.old_name, node.new_name, owner, edges)
+          when Prism::CallNode then link_call(node, owner, bound, edges)
           end
         end
 
@@ -510,60 +565,55 @@ module Woods
             bound[:method][target] = bound[:method][name]
             pending << target
           end
-          dependents[name].each_key do |binding|
-            next unless binding.waiting.include?(name) && !bound[:method].key?(binding.target)
+          dependents.delete(name)&.each do |binding|
+            next if bound[:method].key?(binding.target)
 
             pending << binding.target if resolve_return(binding, bound[:method], dependents)
           end
         end
       end
 
-      def link_def(node, bound, edges, dependents)
+      def link_def(node, key, bound, edges, dependents)
         last = last_expression(node.body)
         if last.is_a?(Prism::LocalVariableReadNode)
-          link_local_def(node, last.name, bound, dependents)
+          link_local_def(node, key, last.name, bound, dependents)
         elsif (kind = READS[last.class])
           origin = bound[kind][last.name]
-          bound[:method][node.name] ||= origin if origin
-        elsif bare_call?(last)
-          edges[last.name] << node.name
+          bound[:method][key] ||= origin if origin
+        elsif (source = bound[:call_keys][last])
+          edges[source] << key
+        elsif (value = literal_value(unwrap(last)))
+          bound[:method][key] ||= value
         end
       end
 
-      def link_local_def(def_node, name, bound, dependents)
-        return if bound[:method].key?(def_node.name)
+      def link_local_def(def_node, key, name, bound, dependents)
+        return if bound[:method].key?(key)
 
         scope = ScopeStack.new(def_node, track_helpers: true)
         walk_node(def_node.body, bound, scope, nil)
-        resolve_return(ReturnedBinding.new(def_node.name, scope.value(name)), bound[:method], dependents)
+        binding = ReturnedBinding.new(key, [scope.value(name)], {}.compare_by_identity)
+        resolve_return(binding, bound[:method], dependents)
       end
 
-      # A helper body is walked only once. Resolve the value that reached its
-      # return, subscribing only to unresolved calls on that value's current
-      # path (including short-circuit guards). A resolved name is final.
+      # A helper body is walked only once. Evaluate only the guard and selected
+      # branch of a conditional. Park at the first unknown helper, retaining
+      # both the stack and completed values so a wake-up never replays a prefix.
       def resolve_return(binding, methods, dependents)
-        binding.waiting = Set.new
-        origin = resolve_value(binding.value, methods, binding.waiting)
-        return methods[binding.target] = origin if origin.is_a?(String)
+        value = resolve_value(binding, methods)
+        return methods[binding.target] = value if truthy?(value) || value == :falsey
 
-        binding.waiting.each { |name| dependents[name][binding] = true }
+        dependents[value.key] << binding if value.is_a?(HelperReference)
         nil
       end
 
-      def resolve_value(value, methods, waiting)
-        resolved = {}.compare_by_identity
-        pending = [value]
+      def resolve_value(binding, methods)
+        resolved = binding.resolved
+        pending = binding.pending
+        root = pending.first
         until pending.empty?
           current = pending.last
           if current.is_a?(ConditionalValue)
-            # An unresolved helper is not falsey. Do not commit the fallback
-            # while the preferred helper can still establish a store origin.
-            if resolved[current.guard] == :unresolved_helper
-              resolved[current] = :unresolved_helper
-              pending.pop
-              next
-            end
-
             input = conditional_input(current, resolved)
             unless resolved.key?(input)
               pending << input
@@ -571,12 +621,17 @@ module Woods
             end
 
             resolved[current] = resolved[input]
+          elsif current.is_a?(HelperReference)
+            value = methods[current.key]
+            return current unless value
+
+            resolved[current] = value
           else
-            resolved[current] = resolve_leaf(current, methods, waiting)
+            resolved[current] = current
           end
           pending.pop
         end
-        resolved[value]
+        resolved[root]
       end
 
       def conditional_input(value, resolved)
@@ -585,31 +640,23 @@ module Woods
         truthy?(resolved[value.guard]) ? value.truthy : value.falsey
       end
 
-      def resolve_leaf(value, methods, waiting)
-        return value unless value.is_a?(HelperReference)
-
-        origin = methods[value.name]
-        waiting << value.name unless origin
-        origin || :unresolved_helper
-      end
-
-      def link_alias(old_name, new_name, edges)
+      def link_alias(old_name, new_name, owner, edges)
         old_name = literal_name(old_name)
         new_name = literal_name(new_name)
-        edges[old_name] << new_name if old_name && new_name
+        edges[[owner, old_name]] << [owner, new_name] if old_name && new_name
       end
 
-      def link_call(node, bound, edges)
+      def link_call(node, owner, bound, edges)
         return unless node.receiver.nil? && node.arguments
 
         arguments = node.arguments.arguments
         if node.name == :alias_method && arguments.size == 2
-          link_alias(arguments[1], arguments[0], edges)
+          link_alias(arguments[1], arguments[0], owner, edges)
         elsif ATTR_READERS.include?(node.name)
           arguments.each do |argument|
             name = literal_name(argument)
             origin = name && bound[:variable][:"@#{name}"]
-            bound[:method][name] ||= origin if origin
+            bound[:method][[owner, name]] ||= origin if origin
           end
         end
       end
@@ -643,8 +690,8 @@ module Woods
           scope.lookup(inner.name)
         elsif (kind = READS[inner.class])
           bound[kind][inner.name]
-        elsif bare_call?(inner) && bound[:method].key?(inner.name)
-          bound[:method][inner.name]
+        elsif (key = bound[:call_keys][inner]) && (value = bound[:method][key]).is_a?(String)
+          value
         elsif store_origin(inner) || (BINDINGS.key?(inner.class) && store_origin(inner.value))
           receiver.slice
         end
@@ -680,10 +727,11 @@ module Woods
                            :push_def_body, :push_block_visit, :push_multi_write, :push_call_children,
                            :deferred_block_call?, :push_children, :bind_multi_write_locals, :positional_multi_write?,
                            :clear_multi_write_locals, :capture_local_value,
-                           :local_value, :constructor_truthiness, :push_local_write, :push_compound_write,
-                           :push_write_rhs, :truthy?, :entry, :all_nodes,
-                           :bound_names, :propagate_methods, :link_def, :link_local_def, :link_alias, :link_call,
-                           :resolve_return, :resolve_value, :conditional_input, :resolve_leaf,
+                           :local_value, :literal_value, :constructor_truthiness,
+                           :push_local_write, :push_compound_write, :push_write_rhs, :truthy?, :entry, :all_nodes,
+                           :push_owned_children, :definition_owner, :singleton_owner, :bound_names, :propagate_methods,
+                           :link_def, :link_local_def, :link_alias, :link_call,
+                           :resolve_return, :resolve_value, :conditional_input,
                            :literal_name, :returned_origin, :last_expression, :bare_call?, :receiver_origin,
                            :store_origin, :factory?, :unwrap
     end
