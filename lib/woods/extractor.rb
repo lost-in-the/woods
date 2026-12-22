@@ -1053,7 +1053,7 @@ module Woods
 
       profile.write_json(path)
     rescue StandardError => e
-      Rails.logger.warn "[Woods] Failed to write profile report to #{path}: #{e.class}: #{e.message}"
+      Rails.logger.warn "[Woods] Failed to write profile report: #{e.class}"
     end
 
     # Time one phase of a run and log how long it took, when WOODS_PROFILE=1
