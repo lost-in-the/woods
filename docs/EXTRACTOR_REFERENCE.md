@@ -1694,7 +1694,15 @@ namespace.
 **Key details:**
 - Scans controllers, models, and `.erb`, `.haml`, and `.jbuilder` view files (`Woods::Extractors::TemplateExtensions::SCANNED`, derived from `ViewTemplateExtractor::ENGINES`, so a newly registered engine is scanned too). Slim views are not scanned.
 - Recognizes ERB/HAML `cache_if`/`cache_unless` and jbuilder `json.cache!`/`json.cache_if!` blocks as fragment caching
-- Records calls on cache stores a Ruby file obtains itself (`Woods::Extractors::CacheStoreCalls`). A store expression is `X.cache_store(...)` (X not `config`), `ActiveSupport::Cache.lookup_store(...)`, `ActiveSupport::Cache::*Store.new(...)`, or an `||`/`or` with a store on either side. A receiver is a store when it is a local, instance or class variable, or constant assigned from one; a method that returns one, assigns one, or reads a bound variable; an `attr_reader`/`attr_accessor` of a bound instance variable; a forwarder or alias of such a method; or a store expression chained directly. Their `read`, `write`, `fetch`, `delete`, and `exist?` calls are recorded like `Rails.cache` calls, plus `store` (the receiver at the call site) and `store_origin` (the store expression it was first bound from, up to 120 characters), and count as low-level caching. Binding is per file and by name, not by scope.
+- Records calls on cache stores a Ruby file obtains itself (`Woods::Extractors::CacheStoreCalls`).
+  Store expressions include `X.cache_store(...)` (not `config.cache_store`), `ActiveSupport::Cache.lookup_store(...)`,
+  `ActiveSupport::Cache::*Store.new(...)`, and an `||` or `or` expression with a store on either side.
+  The scanner follows direct calls, assignments, and helpers that return or forward a known store.
+  Their `read`, `write`, `fetch`, `delete`, and `exist?` calls count as low-level caching, like `Rails.cache` calls.
+  The result also records `store` (the receiver) and `store_origin` (the binding expression, up to 120 characters).
+- Locals follow lexical scope, while instance variables, class variables, and constants are matched by name in the file.
+  Helper methods and aliases are matched within the same declaration body and receiver side.
+  The scanner does not resolve class reopenings, inherited methods, or dynamic receivers.
 - Ignores cache calls inside comments (`Woods::Extractors::CommentBlanking`): Ruby `#` and `=begin`/`=end` in `.rb` and `.jbuilder`, ERB `<%# %>` and `<% # ... %>`, and HAML `-#` blocks and `- # ...` lines. A file whose only cache calls are commented out is not a caching unit. Dependency scans skip comments too, as in every other extractor.
 - Extracts: fragment `cache` blocks, `caches_action`, `Rails.cache` `fetch`/`read`/`write`/`delete`/`exist?` calls, TTLs, and cache keys. Expiry calls (`expire_fragment`, `expire_action`) are not read.
 - Each `metadata.cache_calls` entry has `type`, `key_pattern`, `ttl`, and `options`, read by parsing that call's own arguments with Prism (`Woods::Extractors::CacheCallArguments`):

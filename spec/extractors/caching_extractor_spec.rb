@@ -917,6 +917,585 @@ RSpec.describe Woods::Extractors::CachingExtractor do
 
       expect(unit).to be_nil
     end
+
+    it 'scopes local store bindings to their own method and does not leak to other methods' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        class Widget
+          def before_sync(store)
+            store.write("unrelated.csv")
+          end
+
+          def sync
+            store = WidgetConnection.cache_store
+            store.write("widget/sync", 1)
+          end
+
+          def export(store)
+            store.write("unrelated.json")
+            store.read("unrelated.json")
+          end
+
+          def write_file
+            store = File.open("out.txt", "w")
+            store.write("hello")
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| [c[:type], c[:key_pattern], c[:store]] })
+        .to eq([[:write, '"widget/sync"', 'store']])
+    end
+
+    it 'respects statement order, reassignment, multi-assignment, and block scoping for locals' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        class Widget
+          def run(store, items)
+            store.write("param_before_rebind")
+            store = WidgetConnection.cache_store
+            store.read("after_bind")
+            items.each { store.fetch("inside_closure") }
+            items.each { |store| store.write("shadowed_by_block_param") }
+            store.delete("outer_preserved_after_shadow")
+            store = File.open("out.txt", "w")
+            store.write("after_reassigned_non_store")
+
+            block_only = nil
+            items.each do
+              local_only = ActiveSupport::Cache.lookup_store(:memory_store)
+              local_only.read("inside_block_local")
+              block_only = WidgetConnection.cache_store
+            end
+            block_only.exist?("captured_outer_from_block")
+
+            block_only, _other = [File.open("x"), 1]
+            block_only.write("after_multi_write_clear")
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| [c[:type], c[:key_pattern], c[:store]] }).to eq(
+        [
+          [:read, '"after_bind"', 'store'],
+          [:fetch, '"inside_closure"', 'store'],
+          [:delete, '"outer_preserved_after_shadow"', 'store'],
+          [:read, '"inside_block_local"', 'local_only'],
+          [:exist, '"captured_outer_from_block"', 'block_only']
+        ]
+      )
+    end
+
+    it 'resolves a helper method returning its own local store without polluting unrelated methods' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        class Widget
+          def good_store
+            s = WidgetConnection.cache_store
+            s
+          end
+
+          def unrelated_store
+            s = File.open("out.txt", "w")
+            s
+          end
+
+          def run
+            good_store.read("hit")
+            unrelated_store.write("miss")
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| [c[:type], c[:key_pattern], c[:store]] })
+        .to eq([[:read, '"hit"', 'good_store']])
+    end
+
+    it 'clears local store bindings on compound &&= and operator reassignments' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        class Widget
+          def run(path)
+            s = WidgetConnection.cache_store
+            s.read("before_and_write")
+            s &&= File.open(path)
+            s.write("hello")
+
+            other = WidgetConnection.cache_store
+            other += 1
+            other.write("after_op_write")
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| [c[:type], c[:key_pattern], c[:store]] })
+        .to eq([[:read, '"before_and_write"', 's']])
+    end
+
+    it 'does not bind a cache store through &&= when the incoming local is nil or false' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        class Widget
+          def run
+            missing = nil
+            missing &&= WidgetConnection.cache_store
+            missing&.read("missing")
+
+            disabled = false
+            disabled &&= WidgetConnection.cache_store
+            disabled.read("disabled")
+
+            store = WidgetConnection.cache_store
+            store &&= SecondaryConnection.cache_store
+            store.read("present")
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) })
+        .to eq([['"present"', 'SecondaryConnection.cache_store']])
+    end
+
+    it 'tracks truthy non-stores and skips writes in short-circuited assignments' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        def run
+          store = Object.new
+          store &&= WidgetConnection.cache_store
+          flag = true
+          flag ||= (store = nil)
+          missing = nil
+          missing &&= (store = false)
+          store.read("retained")
+        end
+      RUBY
+
+      expect(calls.map { |c| c[:key_pattern] }).to eq(['"retained"'])
+    end
+
+    {
+      regexp: '/ready/', interpolated_regexp: "/\#{name}/", string: %("\#{name}"),
+      symbol: %(:"\#{name}"), range: '1..2', rational: '1r', imaginary: '2i'
+    }.each do |kind, literal|
+      it "preserves a store on the skipped RHS of a truthy #{kind} guard" do
+        calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+          def run(name)
+            store = WidgetConnection.cache_store
+            flag = #{literal}
+            flag ||= (store = nil)
+            store.read("retained")
+          end
+        RUBY
+
+        expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq(
+          [['"retained"', 'WidgetConnection.cache_store']]
+        )
+      end
+    end
+
+    it 'assigns positional local origins from the old bindings before writing any of them' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        def run
+          store = WidgetConnection.cache_store
+          store, count = store, 1
+          other = SecondaryConnection.cache_store
+          store, other = other, store
+          store.read("first")
+          other.read("second")
+          saved, ignored = store, (store = nil)
+          saved.read("captured_before_later_write")
+        end
+      RUBY
+
+      expect(calls.map { |c| c[:store_origin] }).to eq(
+        %w[SecondaryConnection.cache_store WidgetConnection.cache_store SecondaryConnection.cache_store]
+      )
+    end
+
+    it 'does not commit a fallback before a preferred helper has resolved' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        def run = routed.read("hit")
+        def routed
+          cache = preferred
+          cache ||= Fallback.cache_store
+          cache
+        end
+        alias preferred actual
+        def actual = Primary.cache_store
+      RUBY
+
+      expect(calls.map { |c| c[:store_origin] }).to eq(['Primary.cache_store'])
+    end
+
+    %w[nil false].each do |literal|
+      it "selects a store fallback when the preferred helper returns #{literal}" do
+        calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+          def run = routed.read("hit")
+          def routed
+            cache = preferred
+            cache ||= Fallback.cache_store
+            cache
+          end
+          def preferred = #{literal}
+          def miss = preferred.read("not_a_store")
+        RUBY
+
+        expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq(
+          [['"hit"', 'Fallback.cache_store']]
+        )
+      end
+    end
+
+    it 'carries falsey helper results through local returns, aliases, and forwarders' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        def routed
+          cache = forwarded
+          cache ||= Fallback.cache_store
+          cache
+        end
+        def forwarded = renamed
+        alias_method :renamed, :original
+        def original
+          value = false
+          value
+        end
+        def run = routed.read("hit")
+      RUBY
+
+      expect(calls.map { |c| c[:store_origin] }).to eq(['Fallback.cache_store'])
+    end
+
+    it 'resolves a late store alias without a same-named helper in another class masking it' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        class Other
+          def preferred = false
+        end
+
+        class Reader
+          def run = routed.read("hit")
+          def routed
+            cache = preferred
+            cache ||= Fallback.cache_store
+            cache
+          end
+          def primary = Primary.cache_store
+          alias preferred primary
+        end
+      RUBY
+
+      expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq(
+        [['"hit"', 'Primary.cache_store']]
+      )
+    end
+
+    it 'does not use a helper from a different class to resolve an unproven guard' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        class Other
+          def preferred = nil
+        end
+
+        class Reader
+          def run = routed.read("miss")
+          def routed
+            cache = preferred
+            cache ||= Fallback.cache_store
+            cache
+          end
+        end
+      RUBY
+
+      expect(calls).to be_empty
+    end
+
+    it 'keeps instance helpers separate from aliases of singleton helpers' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        class Reader
+          def primary = false
+          def instance_run = primary.read("not_a_store")
+          def self.primary = Primary.cache_store
+          class << self
+            alias preferred primary
+            def routed
+              cache = preferred
+              cache ||= Fallback.cache_store
+              cache
+            end
+          end
+          def self.run = routed.read("hit")
+        end
+      RUBY
+
+      expect(calls.map { |c| c[:store_origin] }).to eq(['Primary.cache_store'])
+    end
+
+    it 'does not guess the owner of an explicit-receiver definition' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        class Reader
+          def Other.preferred = false
+          def self.run = routed.read("miss")
+          def self.routed
+            cache = preferred
+            cache ||= Fallback.cache_store
+            cache
+          end
+        end
+      RUBY
+
+      expect(calls).to be_empty
+    end
+
+    it 'leaves unknown guards pending rather than assuming a store fallback' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        def routed
+          cache = unknown
+          cache ||= Fallback.cache_store
+          cache
+        end
+        def unknown = external.lookup
+        def run = routed.read("miss")
+      RUBY
+
+      expect(calls).to be_empty
+    end
+
+    it 'waits for a late store on the selected branch after a falsey helper wakes the guard' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        def routed
+          cache = preferred
+          cache ||= alternative
+          cache
+        end
+        alias preferred absent
+        def absent = false
+        alias detour seed
+        alias intermediate detour
+        alias alternative intermediate
+        def seed = Fallback.cache_store
+        def run = routed.read("hit")
+      RUBY
+
+      expect(calls.map { |c| c[:store_origin] }).to eq(['Fallback.cache_store'])
+    end
+
+    it 'resolves local helper forwarding through later aliases and terminates on cycles' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        def run = top.read("hit")
+        def top
+          cache = middle
+          cache
+        end
+
+        def alias_target
+          cache = tail
+          cache
+        end
+        alias middle alias_target
+        def tail = WidgetConnection.cache_store
+
+        def cycle_a
+          cache = cycle_b
+          cache
+        end
+        def cycle_b = cycle_a
+        def miss = cycle_b.read("miss")
+      RUBY
+
+      expect(calls.map { |c| c[:key_pattern] }).to eq(['"hit"'])
+    end
+
+    it 'does not replay a helper body for calls unrelated to the returned binding' do
+      scanner = Woods::Extractors::CacheStoreCalls
+      visits = 0
+      allow(scanner).to receive(:push_visit).and_wrap_original do |original, *args|
+        visits += 1
+        original.call(*args)
+      end
+
+      measure = lambda do |size|
+        visits = 0
+        calls = Array.new(size) { |i| "unused = helper_#{i}" }.join("\n")
+        aliases = Array.new(size) { |i| "alias helper_#{i} seed" }.join("\n")
+        entries = scanner.find(<<~RUBY)
+          def candidate(value)
+            result = value
+            #{calls}
+            result
+          end
+          #{aliases}
+          def seed = WidgetConnection.cache_store
+          candidate.read("miss")
+          helper_0.read("hit")
+        RUBY
+        [entries.map { |entry| entry[:key_pattern] }, visits]
+      end
+
+      small_entries, small_work = measure.call(20)
+      large_entries, large_work = measure.call(80)
+      expect([small_entries, large_entries]).to eq([['"hit"'], ['"hit"']])
+      expect(large_work).to be <= small_work * 4
+    end
+
+    # Count Ruby line events throughout propagation, including the conditional
+    # resolver and its callers. AST visits alone miss replay of captured values.
+    def measure_propagation(source)
+      scanner = Woods::Extractors::CacheStoreCalls
+      file, = scanner.method(:propagate_methods).source_location
+      active = false
+      work = 0
+      trace = TracePoint.new(:call, :return, :line) do |event|
+        next unless event.path == file
+
+        if event.method_id == :propagate_methods && event.event != :line
+          active = event.event == :call
+        elsif active && event.event == :line
+          work += 1
+        end
+      end
+      entries = trace.enable { scanner.find(source) }
+      [entries.map { |entry| entry.values_at(:key_pattern, :store_origin) }, work]
+    end
+
+    it 'resumes a nested guard chain across successive helper wake-ups without replay' do
+      measure = lambda do |size|
+        writes = (1..size).map { |i| "cache &&= helper_#{i}" }.join("\n")
+        aliases = (1...size).map { |i| "alias helper_#{i} helper_#{i - 1}" }.join("\n")
+        measure_propagation(<<~RUBY)
+          def routed
+            cache = helper_0
+            #{writes}
+            cache
+          end
+          alias helper_0 seed
+          #{aliases}
+          def helper_#{size} = Final.cache_store
+          def seed = Initial.cache_store
+          routed.read("chain")
+        RUBY
+      end
+
+      small_entries, small_work = measure.call(24)
+      large_entries, large_work = measure.call(96)
+      expect(small_entries).to eq([['"chain"', 'Final.cache_store']])
+      expect(large_entries).to eq(small_entries)
+      expect(small_work).to be_positive
+      expect(large_work).to be <= small_work * 5
+    end
+
+    it 'propagates a shared falsey alias across guarded return fan-out with bounded work' do
+      measure = lambda do |size|
+        branches = Array.new(size) do |i|
+          <<~RUBY
+            def routed_#{i}
+              cache = preferred
+              cache ||= Fallback#{i}.cache_store
+              cache
+            end
+            routed_#{i}.read("fanout_#{i}")
+          RUBY
+        end
+        measure_propagation("#{branches.join}\nalias preferred missing\ndef missing = nil\n")
+      end
+
+      small_entries, small_work = measure.call(24)
+      large_entries, large_work = measure.call(96)
+      expected = Array.new(96) { |i| [%("fanout_#{i}"), "Fallback#{i}.cache_store"] }
+      expect(small_entries).to eq(expected.first(24))
+      expect(large_entries).to eq(expected)
+      expect(small_work).to be_positive
+      expect(large_work).to be <= small_work * 5
+    end
+
+    it 'propagates a late guarded binding captured before later RHS and deferred writes' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        def guarded
+          gate = ready
+          result = nil
+          gate &&= (result = forwarded)
+          saved, ignored = result, (result = nil)
+          -> { saved = nil }
+          saved
+        end
+
+        def short_circuited
+          gate = ready
+          result = forwarded
+          gate ||= (result = nil)
+          result
+        end
+
+        def run
+          guarded.read("guarded")
+          short_circuited.read("short_circuited")
+        end
+
+        alias ready ready_store
+        alias forwarded result_store
+        def ready_store = ReadyConnection.cache_store
+        def result_store = ResultConnection.cache_store
+      RUBY
+
+      expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq(
+        [['"guarded"', 'ResultConnection.cache_store'], ['"short_circuited"', 'ResultConnection.cache_store']]
+      )
+    end
+
+    it 'visits executable receiver/index expressions in multi-assignment targets once while clearing targets' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        class Widget
+          def run(rows, values)
+            s = WidgetConnection.cache_store
+            rows[s.read("key")], s = values
+            s.write("after_multi_clear")
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| [c[:type], c[:key_pattern], c[:store]] })
+        .to eq([[:read, '"key"', 's']])
+    end
+
+    it 'does not apply deferred closure writes at definition time while still scanning closure bodies' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        class Widget
+          def run
+            store = WidgetConnection.cache_store
+            a = -> { store.read("in_stabby"); store = nil; store.write("dropped_in_stabby") }
+            b = lambda { store = nil }
+            c = proc { store = nil }
+            d = Proc.new { store = nil }
+            store.read("hit")
+            [a, b, c, d]
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| [c[:type], c[:key_pattern], c[:store]] }).to eq(
+        [
+          [:read, '"in_stabby"', 'store'],
+          [:read, '"hit"', 'store']
+        ]
+      )
+    end
+
+    it 'tracks captured locals across deeply nested blocks with linear scope work' do
+      build_nested = lambda do |depth|
+        opening = Array.new(depth) { |i| "tap do |v#{i}|\n  store.read(\"k#{i}\")\n" }.join
+        closing = "end\n" * depth
+        "def run\n  store = WidgetConnection.cache_store\n#{opening}#{closing}end\n"
+      end
+
+      measure_work = lambda do |depth|
+        source = build_nested.call(depth)
+        root = Prism.parse(source).value
+        nodes = Woods::Extractors::CacheStoreCalls.send(:all_nodes, root)
+        bound = Woods::Extractors::CacheStoreCalls.send(:bound_names, nodes)
+        scope = Woods::Extractors::CacheStoreCalls.const_get(:ScopeStack).new(root)
+        entries = []
+        Woods::Extractors::CacheStoreCalls.send(:walk_node, root, bound, scope, entries)
+        [entries.size, scope.work_count]
+      end
+
+      small_entries, small_work = measure_work.call(20)
+      large_entries, large_work = measure_work.call(200)
+
+      expect(small_entries).to eq(20)
+      expect(large_entries).to eq(200)
+      expect(large_work).to be <= small_work * 12
+    end
   end
 
   # ── Comments ─────────────────────────────────────────────────────────

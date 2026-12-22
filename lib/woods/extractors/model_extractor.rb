@@ -98,6 +98,7 @@ module Woods
       def discoverable_classes
         ActiveRecord::Base.descendants
                           .reject { |m| m.name.nil? } # Skip anonymous classes
+                          .reject { |m| stale_reloaded_class?(m) }
                           .reject { |m| abstract_class?(m) && !app_owned_abstract_class?(m) }
                           .reject { |m| habtm_join_model?(m) }
       end
@@ -200,9 +201,39 @@ module Woods
         name = klass.name
         return false if name.nil? || name.empty?
 
-        Object.const_get("::#{name}").equal?(klass)
-      rescue NameError
+        resolve_loaded_constant(name).equal?(klass)
+      end
+
+      # True when a real named Ruby Class object no longer owns its constant
+      # path (for example, a pre-reload class lingering in
+      # ActiveRecord::Base.descendants after Zeitwerk removed or replaced the
+      # constant). Test doubles and anonymous stubbed classes return false so
+      # unit-spec doubles remain discoverable.
+      def stale_reloaded_class?(klass)
+        return false unless klass.is_a?(Class)
+
+        real_name = Module.instance_method(:name).bind_call(klass)
+        return false if real_name.nil? || real_name.empty? || real_name.include?('#<')
+
+        !resolve_loaded_constant(real_name).equal?(klass)
+      rescue StandardError
         false
+      end
+
+      # Walk an already-loaded constant path without triggering Zeitwerk
+      # autoloads or falling back to inherited constants.
+      def resolve_loaded_constant(path)
+        scope = Object
+        path.delete_prefix('::').split('::').each do |part|
+          return nil unless scope.is_a?(Module)
+          return nil if scope.autoload?(part)
+          return nil unless scope.const_defined?(part, false)
+
+          scope = scope.const_get(part, false)
+        end
+        scope
+      rescue NameError
+        nil
       end
 
       def resolve_app_model_path(klass)

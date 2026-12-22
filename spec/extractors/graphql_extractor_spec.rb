@@ -611,6 +611,89 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
       expect(unit).to be_nil
     end
 
+    it 'recovers only the selected class members when the final end is missing' do
+      source = <<~RUBY
+        class Sibling < GraphQL::Schema::Object
+          field :sibling_field, String
+        end
+
+        class Draft < GraphQL::Schema::Object
+          field :id, ID, null: false, description: 'Not field :inline, String'
+          argument :limit, Integer, required: true
+
+          class Nested
+            field :nested_field, String
+          end
+
+          def helper
+            argument :method_arg, String
+          end
+
+          EXAMPLE = <<~TEXT
+            field :heredoc_field, String
+          TEXT
+          # argument :comment_arg, String
+      RUBY
+
+      path = create_file('app/graphql/draft.rb', source)
+      unit = described_class.new.extract_graphql_file(path)
+      expect(unit.identifier).to eq('Draft')
+      expect(unit.metadata[:fields]).to contain_exactly(
+        name: 'id', type: 'ID', null: false, description: 'Not field :inline, String'
+      )
+      expect(unit.metadata[:arguments]).to eq([{ name: 'limit', type: 'Integer', required: true }])
+      expect(unit.metadata.values_at(:field_count, :argument_count)).to eq([1, 1])
+      expect(unit.source_code).to match(/Fields: 1\s+\| Arguments: 1/)
+      expect(unit.source_code).to end_with("#{source}\n")
+    end
+
+    it 'uses the same repaired declaration for identity and members of a compact class' do
+      source = <<~RUBY
+        module Types
+          class Types::Draft < Types::BaseObject
+            field :id, ID, null: false
+          end
+      RUBY
+      file = File.join(tmp_dir, 'app/graphql/types/draft.rb')
+      FileUtils.mkdir_p(File.dirname(file))
+      File.write(file, source)
+      unit = described_class.new.extract_graphql_file(file)
+
+      expect(unit.identifier).to eq('Types::Draft')
+      expect(unit.metadata[:fields].map { |field| field[:name] }).to eq(['id'])
+      expect(unit.source_code).to end_with("#{source}\n")
+    end
+
+    it 'ignores declaration-shaped heredoc text when recovering a missing final end' do
+      source = <<~RUBY
+        EXAMPLE = <<~TEXT
+          class Ghost < Types::BaseObject
+        TEXT
+        class Actual < Types::BaseObject
+          field :id, ID, null: false
+      RUBY
+      file = File.join(tmp_dir, 'app/graphql/actual.rb')
+      FileUtils.mkdir_p(File.dirname(file))
+      File.write(file, source)
+      unit = described_class.new.extract_graphql_file(file)
+
+      expect(unit.identifier).to eq('Actual')
+      expect(unit.metadata[:fields].map { |field| field[:name] }).to eq(['id'])
+    end
+
+    it 'does not recover members when the source has other syntax errors' do
+      source = <<~RUBY
+        class Draft < GraphQL::Schema::Object
+          field :id, ID
+          argument(:incomplete, Integer
+      RUBY
+
+      path = create_file('app/graphql/draft.rb', source)
+      unit = described_class.new.extract_graphql_file(path)
+      expect(unit.identifier).to eq('Draft')
+      expect(unit.metadata.values_at(:fields, :arguments, :field_count, :argument_count)).to eq([[], [], 0, 0])
+    end
+
     it 'returns nil for files with no class definition' do
       source = "# just a comment\n"
 
@@ -675,6 +758,27 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
 
       members = unit.metadata[:union_members]
       expect(members).to include('Types::UserType', 'Types::PostType', 'Types::CommentType')
+    end
+
+    it 'recovers literal string references and splatted literal members without inferring dynamic names' do
+      source = <<~'RUBY'
+        class SearchResult < GraphQL::Schema::Union
+          possible_types(
+            Types::UserType, 'Types::PostType',
+            *[::Types::CommentType, "Types::PageType", member_from_config],
+            *dynamic_members, factory.call::DynamicType, "Types::#{dynamic_name}", 'not a constant',
+            visibility: Types::Options
+          )
+        end
+
+        class OtherResult < GraphQL::Schema::Union
+          possible_types 'Types::OtherType'
+        end
+      RUBY
+
+      path = create_file('app/graphql/search_result.rb', source)
+      unit = described_class.new.extract_graphql_file(path)
+      expect(unit.metadata[:union_members]).to eq(%w[Types::UserType Types::PostType ::Types::CommentType Types::PageType])
     end
   end
 
@@ -1471,6 +1575,141 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
       extractor.send(:extract_dependencies, type_source, 'Types::OtherType')
 
       expect(match_calls).to eq(0)
+    end
+  end
+
+  describe 'runtime-error source fallback' do
+    let(:extractor) { described_class.new }
+
+    it 'falls back to source parsing when runtime field or argument reflection raises' do
+      source = <<~RUBY
+        module Types
+          class FallbackType < Types::BaseObject
+            field :id, ID, null: false
+            field :title, String, null: true
+            argument :limit, Integer, required: true
+          end
+        end
+      RUBY
+      broken_field = double('Field')
+      allow(broken_field).to receive(:type).and_raise(StandardError, 'broken type')
+      broken_arg = double('Arg')
+      allow(broken_arg).to receive(:type).and_raise(StandardError, 'broken arg')
+
+      runtime_class = Class.new(GraphQL::Schema::Object)
+      runtime_class.define_singleton_method(:fields) { { 'id' => broken_field } }
+      runtime_class.define_singleton_method(:arguments) { { 'limit' => broken_arg } }
+
+      metadata = extractor.send(:build_metadata, source, 'Types::FallbackType', :graphql_type, runtime_class)
+      expect(metadata.fetch(:fields).map { |f| f[:name] }).to eq(%w[id title])
+      expect(metadata.fetch(:arguments).map { |a| a[:name] }).to eq(%w[limit])
+    end
+
+    it 'only uses enum values declared by the requested class when reflection fails' do
+      source = <<~RUBY
+        module Other
+          class Status < Types::BaseEnum
+            value "IGNORED"
+          end
+        end
+
+        module Types
+          class Status < BaseEnum
+            if true
+              value "OPEN", 'Previously value "LEGACY"'
+              self.value(
+                "CLOSED",
+                description: 'Does not accept orders',
+                value: :closed
+              )
+              value name, 'Not a literal value "DYNAMIC"'
+            end
+            def unrelated
+              value "NOT_A_DECLARATION"
+            end
+            class Nested < BaseEnum
+              value "NESTED"
+            end
+          end
+
+          class Priority < BaseEnum
+            value "HIGH"
+          end
+        end
+      RUBY
+      runtime_class = Class.new do
+        def self.values = raise(StandardError, 'broken enum')
+      end
+
+      metadata = extractor.send(:build_metadata, source, 'Types::Status', :graphql_type, runtime_class)
+
+      expected = [
+        { name: 'OPEN', description: 'Previously value "LEGACY"' },
+        { name: 'CLOSED', description: 'Does not accept orders' }
+      ]
+      expect(metadata.fetch(:enum_values)).to eq(expected)
+    end
+
+    it 'keeps fields, arguments and union members in their selected declarations during recovery' do
+      source = <<~RUBY
+        module Types
+          class Selected < BaseObject
+            if true
+              field :id, ID, null: false, description: 'See field :ghost and possible_types Types::Ghost'
+              argument :limit, Integer, description: 'See argument :ghost and required: true', required: false
+            end
+            possible_types Types::Post # Not Types::Mentioned
+          end
+
+          class Other < BaseObject
+            field :hidden, String
+            argument :secret, String
+            possible_types Types::Comment
+          end
+        end
+      RUBY
+      runtime_class = Class.new do
+        def self.fields = raise(StandardError, 'broken fields')
+        def self.arguments = raise(StandardError, 'broken arguments')
+        def self.possible_types = raise(StandardError, 'broken union')
+      end
+
+      metadata = extractor.send(:build_metadata, source, 'Types::Selected', :graphql_type, runtime_class)
+
+      expect(metadata.fetch(:fields)).to contain_exactly(
+        name: 'id', type: 'ID', null: false, description: 'See field :ghost and possible_types Types::Ghost'
+      )
+      expect(metadata.fetch(:arguments)).to contain_exactly(
+        name: 'limit', type: 'Integer', required: false, description: 'See argument :ghost and required: true'
+      )
+      expect(metadata.fetch(:union_members)).to eq(['Types::Post'])
+      expect(metadata.values_at(:field_count, :argument_count)).to eq([1, 1])
+    end
+
+    it 'falls back to source parsing when runtime enum or union reflection raises' do
+      enum_source = <<~RUBY
+        class StatusEnum < Types::BaseEnum
+          value "OPEN"
+          value "CLOSED"
+        end
+      RUBY
+      union_source = <<~RUBY
+        class SearchUnion < Types::BaseUnion
+          possible_types Types::PostType, Types::CommentType
+        end
+      RUBY
+
+      broken_enum = Class.new(GraphQL::Schema::Enum) do
+        def self.values = raise(StandardError, 'broken enum')
+      end
+      broken_union = Class.new(GraphQL::Schema::Union) do
+        def self.possible_types = raise(StandardError, 'broken union')
+      end
+
+      enum = extractor.send(:build_metadata, enum_source, 'StatusEnum', :graphql_type, broken_enum)
+      union = extractor.send(:build_metadata, union_source, 'SearchUnion', :graphql_type, broken_union)
+      expect(enum.fetch(:enum_values).map { |v| v[:name] }).to eq(%w[OPEN CLOSED])
+      expect(union.fetch(:union_members)).to eq(%w[Types::PostType Types::CommentType])
     end
   end
 end
