@@ -60,6 +60,76 @@ RSpec.describe 'Woods profiling and A/B comparison tooling' do
         .to raise_error(RuntimeError, /changed during sampling/)
     end
 
+    context 'with synthetic arm receipts' do
+      let(:base) { File.expand_path('synthetic-base') }
+      let(:candidate) { File.expand_path('synthetic-candidate') }
+      let(:baseline) { { dir: base, sha: 'a' * 40, clean: false, dirty_digest: 'original' } }
+      let(:candidate_meta) { { dir: candidate, sha: 'b' * 40, clean: true } }
+      let(:manifest) { { base => baseline, candidate => candidate_meta } }
+      let(:arm_output) do
+        JSON.generate(metrics: { synthetic: { wall_ms: 1, cpu_ms: 1, allocations: 1 } },
+                      fixture_fingerprints: { synthetic: 'unchanged' })
+      end
+
+      before do
+        allow(WoodsABCompare::Provenance).to receive(:git_meta!) { |dir| manifest.fetch(dir) }
+      end
+
+      def stub_children
+        allow(Open3).to receive(:capture3)
+          .with(anything, 'bundle', 'exec', 'ruby', '-e', anything, chdir: anything) do |*_, chdir:|
+          yield chdir
+          [arm_output, '', instance_double(Process::Status, success?: true)]
+        end
+      end
+
+      def run_receipt(path)
+        WoodsABCompare.run(['--base', base, '--cand', candidate, '--pairs', '2', '--allow-dirty', '--out', path])
+      end
+
+      it 'rejects revision drift before launching the affected arm, even if it would restore the revision' do
+        launched = []
+        stub_children do |dir|
+          launched << dir
+          manifest[candidate] = launched.one? ? candidate_meta.merge(sha: 'c' * 40) : candidate_meta
+        end
+
+        Dir.mktmpdir('ab_provenance') do |dir|
+          path = File.join(dir, 'receipt.json')
+          expect { run_receipt(path) }.to raise_error(/Worktree #{Regexp.escape(candidate)} changed during sampling/)
+          expect(launched).to eq([base])
+          expect(File).not_to exist(path)
+        end
+      end
+
+      it 'rejects a dirty digest change after the child exits, before a later arm can restore it' do
+        launched = []
+        stub_children do |dir|
+          launched << dir
+          manifest[base] = launched.one? ? baseline.merge(dirty_digest: 'changed') : baseline
+        end
+
+        Dir.mktmpdir('ab_provenance') do |dir|
+          path = File.join(dir, 'receipt.json')
+          expect { run_receipt(path) }.to raise_error(/Worktree #{Regexp.escape(base)} changed during sampling/)
+          expect(launched).to eq([base])
+          expect(File).not_to exist(path)
+        end
+      end
+
+      it 'writes a receipt for stable worktrees in AB then BA order' do
+        launched = []
+        stub_children { |dir| launched << dir }
+
+        Dir.mktmpdir('ab_provenance') do |dir|
+          path = File.join(dir, 'receipt.json')
+          expect { run_receipt(path) }.to output(/Fixture fingerprints: PASS/).to_stdout
+          expect(launched).to eq([base, candidate, candidate, base])
+          expect(JSON.parse(File.read(path))).to include('fingerprints_match' => true)
+        end
+      end
+    end
+
     it 'rejects partial SearchResults even when scanned_units matches and accepts exhausted complete scans' do
       unreadable = Woods::MCP::SearchResults.new(limit: 20).tap { |r| r.stop('unreadable_or_corrupt_source') }.response
                                             .merge(scan: { scanned_units: 400 })

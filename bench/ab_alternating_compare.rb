@@ -5,8 +5,10 @@
 # Runs N alternating pairs (AB, BA, AB, BA, ...) across two Woods worktrees
 # in fresh Ruby subprocesses with BOTH `WOODS_PROFILE` and `WOODS_PROFILE_OUT`
 # explicitly unset and each arm isolated to its own Gemfile, verifying full
-# Git SHA / clean-tree provenance before & after sampling and comparing
-# non-empty fixture fingerprints across every measured run.
+# Git provenance at each arm boundary and before & after the batch, and
+# comparing non-empty fixture fingerprints across every measured run.
+# These snapshots only detect drift visible at a check; use isolated,
+# unchanged worktrees throughout sampling.
 #
 # Usage:
 #   ruby bench/ab_alternating_compare.rb --suite graph --pairs 5 --base /path/base --cand /path/cand
@@ -367,7 +369,7 @@ module WoodsABCompare
   def measure_verified(opts)
     base_before = Provenance.verify_worktree!(opts[:base], allow_dirty: opts[:allow_dirty])
     cand_before = Provenance.verify_worktree!(opts[:cand], allow_dirty: opts[:allow_dirty])
-    base_runs, cand_runs = execute_pairs(opts[:base], opts[:cand], opts[:pairs], worker_source(opts[:suite]))
+    base_runs, cand_runs = execute_pairs(base_before, cand_before, opts[:pairs], worker_source(opts[:suite]))
     Provenance.verify_unchanged!(base_before, Provenance.git_meta!(opts[:base]))
     Provenance.verify_unchanged!(cand_before, Provenance.git_meta!(opts[:cand]))
     [base_before, cand_before, base_runs, cand_runs]
@@ -405,23 +407,25 @@ module WoodsABCompare
     end
   end
 
-  def execute_pairs(base_dir, cand_dir, pairs, worker)
+  def execute_pairs(base_meta, cand_meta, pairs, worker)
     base_runs = []
     cand_runs = []
     pairs.times do |i|
       warn "[AB] Pair #{i + 1}/#{pairs}..."
       if i.even?
-        base_runs << run_arm(base_dir, worker)
-        cand_runs << run_arm(cand_dir, worker)
+        base_runs << run_arm(base_meta, worker)
+        cand_runs << run_arm(cand_meta, worker)
       else
-        cand_runs << run_arm(cand_dir, worker)
-        base_runs << run_arm(base_dir, worker)
+        cand_runs << run_arm(cand_meta, worker)
+        base_runs << run_arm(base_meta, worker)
       end
     end
     [base_runs, cand_runs]
   end
 
-  def run_arm(dir, worker)
+  def run_arm(expected_meta, worker)
+    dir = expected_meta.fetch(:dir)
+    Provenance.verify_unchanged!(expected_meta, Provenance.git_meta!(dir))
     # Isolate Bundler to each arm's own Gemfile and explicitly clear both profiling vars.
     env = { 'BUNDLE_GEMFILE' => File.join(dir, 'Gemfile'), 'WOODS_PROFILE' => nil, 'WOODS_PROFILE_OUT' => nil }
     out, err, st = with_clean_bundler_env do
@@ -429,6 +433,7 @@ module WoodsABCompare
     end
     raise "Arm #{dir} failed:\n#{err}" unless st.success?
 
+    Provenance.verify_unchanged!(expected_meta, Provenance.git_meta!(dir))
     JSON.parse(out.lines.last)
   end
 
