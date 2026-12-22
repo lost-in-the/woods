@@ -115,6 +115,8 @@ module Woods
     # app/lib file and claims only live includes), and the cache-usage scan.
     NON_CLAIMING_RULES = [%i[poros extract_poro_units], %i[concerns extract_model_mixin_file],
                           %i[caching extract_caching_file]].freeze
+    NON_CLAIMING_RULE_SET = Set.new(NON_CLAIMING_RULES).freeze
+    private_constant :NON_CLAIMING_RULE_SET
 
     # Never swept, whatever +unclaimed_ruby_paths+ says.
     UNSWEPT_PREFIXES = %w[app/assets/ app/javascript/].freeze
@@ -155,13 +157,34 @@ module Woods
           (path.start_with?('lib/') && path.include?('/generators/') && path.end_with?('.rb'))
       end
 
+      # Whether +rule+ claims ownership of files it matches.
+      #
+      # @param rule [Rule]
+      # @return [Boolean]
+      def claiming_rule?(rule)
+        !NON_CLAIMING_RULE_SET.include?([rule.extractor_key, rule.method_name])
+      end
+
+      # File rules that claim ownership, cached against the current {.file_rules}
+      # object so test stubs on {.file_rules} never observe stale data.
+      #
+      # @return [Array<Rule>]
+      def claiming_file_rules
+        rules = file_rules
+        if @claiming_file_rules_source_id != rules.object_id
+          @claiming_file_rules = rules.select { |rule| claiming_rule?(rule) }.freeze
+          @claiming_file_rules_source_id = rules.object_id
+        end
+        @claiming_file_rules
+      end
+
       # The extractor whose file rule owns +relative_path+, ignoring scans in
       # {NON_CLAIMING_RULES}. Static: it never consults extraction output.
       #
       # @param relative_path [String] Rails.root-relative path
       # @return [Symbol, nil]
       def claiming_key_for(relative_path)
-        claiming_keys_for(relative_path).first
+        claiming_file_rules.find { |rule| rule.matches?(relative_path) }&.extractor_key
       end
 
       # Every extractor whose file rule owns +relative_path+, in rule order.
@@ -169,9 +192,7 @@ module Woods
       # @param relative_path [String] Rails.root-relative path
       # @return [Array<Symbol>]
       def claiming_keys_for(relative_path)
-        file_rules.filter_map do |rule|
-          next if NON_CLAIMING_RULES.include?([rule.extractor_key, rule.method_name])
-
+        claiming_file_rules.filter_map do |rule|
           rule.extractor_key if rule.matches?(relative_path)
         end.uniq
       end
@@ -194,14 +215,19 @@ module Woods
       end
 
       # The PORO extractor's surface: app/models outside concerns, plus every
-      # unclaimed path.
+      # unclaimed path. Callers that already evaluated claiming file rules for
+      # +relative_path+ can pass +claimed:+ to avoid scanning them twice.
       #
       # @param relative_path [String] Rails.root-relative path
+      # @param claimed [Boolean, nil] precomputed claiming-rule match result
       # @return [Boolean]
-      def poro_path?(relative_path)
+      def poro_path?(relative_path, claimed: nil)
         model_path = relative_path.start_with?('app/models/') && relative_path.end_with?('.rb') &&
                      !relative_path.include?('/concerns/')
-        model_path || unclaimed?(relative_path)
+        return true if model_path
+        return sweepable?(relative_path) && !claimed unless claimed.nil?
+
+        unclaimed?(relative_path)
       end
 
       # Is this a client GraphQL operation document under the configured roots?
@@ -311,6 +337,8 @@ module Woods
       # @return [void]
       def reset!
         @file_rules = nil
+        @claiming_file_rules = nil
+        @claiming_file_rules_source_id = nil
         @whole_app_rules = nil
         @whole_app_rules_event_roots = nil
       end

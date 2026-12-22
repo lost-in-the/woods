@@ -106,8 +106,9 @@ RSpec.describe ParallelBooted do
       dry_run = lambda do |arguments, env, out|
         command = [RbConfig.ruby, File.join(described_class::ROOT, 'bin', 'rspec'), '--options', File::NULL,
                    '--require', 'spec_helper', '--dry-run', '--format', 'json', '--out', out, *arguments]
-        output, status = Open3.capture2e({ 'WOODS_RUN_BOOTED_APP' => '1', 'WOODS_DIFF_SEEDS' => seeds }.merge(env),
-                                         *command, chdir: described_class::ROOT)
+        dry_env = { 'WOODS_RUN_BOOTED_APP' => '1', 'WOODS_DIFF_SEEDS' => seeds,
+                    'COVERAGE' => nil, 'TEST_ENV_NUMBER' => nil, 'WOODS_COVERAGE_DIR' => nil }.merge(env)
+        output, status = Open3.capture2e(dry_env, *command, chdir: described_class::ROOT)
         raise "dry run failed for #{arguments.join(' ')}:\n#{output}" unless status.success?
 
         JSON.parse(File.read(out, encoding: 'UTF-8')).fetch('examples').map { |example| example['full_description'] }
@@ -115,8 +116,8 @@ RSpec.describe ParallelBooted do
 
       Dir.mktmpdir do |dir|
         whole = dry_run.call([described_class::HARNESS], {}, File.join(dir, 'whole.json'))
-        jobs = described_class.plan([described_class::HARNESS], buckets: 4, seeds: seeds,
-                                                                harness_source: harness_source)
+        jobs = described_class.plan([described_class::HARNESS], buckets: described_class::DEFAULT_BUCKETS,
+                                                                seeds: seeds, harness_source: harness_source)
         split = jobs.each_with_index.flat_map do |job, index|
           dry_run.call(job.arguments, job.env, File.join(dir, "#{index}.json"))
         end
@@ -127,7 +128,63 @@ RSpec.describe ParallelBooted do
       end
     end
 
-    it 'keeps the file sets that shared a process together and runs every other file alone' do
+    it 'selects every example of booted_extraction_spec.rb exactly once across its split jobs' do
+      dry_run = lambda do |arguments, out|
+        command = [RbConfig.ruby, File.join(described_class::ROOT, 'bin', 'rspec'), '--options', File::NULL,
+                   '--require', 'spec_helper', '--dry-run', '--format', 'json', '--out', out, *arguments]
+        dry_env = { 'WOODS_RUN_BOOTED_APP' => '1', 'COVERAGE' => nil, 'TEST_ENV_NUMBER' => nil,
+                    'WOODS_COVERAGE_DIR' => nil }
+        output, status = Open3.capture2e(dry_env, *command, chdir: described_class::ROOT)
+        raise "dry run failed for #{arguments.join(' ')}:\n#{output}" unless status.success?
+
+        JSON.parse(File.read(out, encoding: 'UTF-8')).fetch('examples').map { |example| example['full_description'] }
+      end
+
+      Dir.mktmpdir do |dir|
+        whole = dry_run.call([described_class::BOOTED_EXTRACTION], File.join(dir, 'whole.json'))
+        jobs = described_class.plan([described_class::BOOTED_EXTRACTION], buckets: 4, harness_source: harness_source)
+        expect(jobs.size).to eq(3)
+        expect(jobs.map(&:label).uniq).to eq(jobs.map(&:label))
+        split = jobs.each_with_index.flat_map do |job, index|
+          dry_run.call(job.arguments, File.join(dir, "#{index}.json"))
+        end
+
+        expect(whole).not_to be_empty
+        expect(split.tally.select { |_, count| count > 1 }.keys).to be_empty
+        expect(split.sort).to eq(whole.sort)
+      end
+    end
+
+    it 'selects every example of source_input_drift_spec.rb exactly once across balanced split jobs' do
+      dry_run = lambda do |arguments, out|
+        command = [RbConfig.ruby, File.join(described_class::ROOT, 'bin', 'rspec'), '--options', File::NULL,
+                   '--require', 'spec_helper', '--dry-run', '--format', 'json', '--out', out, *arguments]
+        dry_env = { 'WOODS_RUN_BOOTED_APP' => '1', 'COVERAGE' => nil, 'TEST_ENV_NUMBER' => nil,
+                    'WOODS_COVERAGE_DIR' => nil }
+        output, status = Open3.capture2e(dry_env, *command, chdir: described_class::ROOT)
+        raise "dry run failed for #{arguments.join(' ')}:\n#{output}" unless status.success?
+
+        JSON.parse(File.read(out, encoding: 'UTF-8')).fetch('examples').map { |example| example['full_description'] }
+      end
+
+      Dir.mktmpdir do |dir|
+        whole = dry_run.call([described_class::SOURCE_INPUT_DRIFT], File.join(dir, 'whole.json'))
+        jobs = described_class.plan([described_class::SOURCE_INPUT_DRIFT], harness_source: harness_source)
+        expect(jobs.size).to eq(described_class::SOURCE_INPUT_DRIFT_BUCKETS)
+        expect(jobs.map(&:label)).to eq(%w[source_input_drift-1 source_input_drift-2])
+        expect(jobs.map(&:weight)).to all(be > 0)
+        expect(jobs.map(&:weight).max - jobs.map(&:weight).min).to be <= 6.0
+        split = jobs.each_with_index.flat_map do |job, index|
+          dry_run.call(job.arguments, File.join(dir, "#{index}.json"))
+        end
+
+        expect(whole).not_to be_empty
+        expect(split.tally.select { |_, count| count > 1 }.keys).to be_empty
+        expect(split.sort).to eq(whole.sort)
+      end
+    end
+
+    it 'keeps compatible shared pairs together and orders jobs by descending elapsed-second weight' do
       files = described_class::SHARED_GROUPS.first + %w[spec/integration/declaration_identity_spec.rb
                                                         spec/integration/watch_daemon_spec.rb]
       jobs = described_class.plan(files, buckets: 2, harness_source: harness_source)
@@ -135,7 +192,27 @@ RSpec.describe ParallelBooted do
       expect(jobs.map(&:arguments)).to contain_exactly(described_class::SHARED_GROUPS.first,
                                                        ['spec/integration/declaration_identity_spec.rb'],
                                                        ['spec/integration/watch_daemon_spec.rb'])
+      expect(jobs.map(&:weight)).to eq(jobs.map(&:weight).sort.reverse)
       expect(jobs.first.arguments).to eq(described_class::SHARED_GROUPS.first)
+    end
+
+    it 'scales seed weight and YJIT eligibility with WOODS_DIFF_OPS' do
+      smoke = described_class.plan([described_class::HARNESS], buckets: 2, seeds: '1', diff_ops: 8,
+                                                               harness_source: harness_source)
+      full = described_class.plan([described_class::HARNESS], buckets: 2, seeds: '1', diff_ops: 60,
+                                                              harness_source: harness_source)
+      smoke_seed = smoke.find { |job| job.label == 'harness-seed-1' }
+      full_seed = full.find { |job| job.label == 'harness-seed-1' }
+
+      expect(smoke_seed.weight).to be < full_seed.weight
+      expect(smoke_seed.yjit).to be(false)
+      expect(full_seed.yjit).to be(true)
+      expect(smoke.select { |job| job.label.start_with?('harness-') && job != smoke_seed }.map(&:yjit)).to all(be(true))
+    end
+
+    it 'rejects nonpositive bucket counts' do
+      expect { described_class.plan([described_class::HARNESS], buckets: 0, harness_source: harness_source) }
+        .to raise_error(ArgumentError, /positive/)
     end
 
     it 'runs a shared group member alone when its partners were not given' do
@@ -182,8 +259,9 @@ RSpec.describe ParallelBooted do
   end
 
   describe 'ci.yml' do
-    it 'runs every booted file of the job through the runner, each shared group complete' do
-      run = step('Run booted-app extraction').fetch('run')
+    it 'runs every booted file and the harness together through the runner, each shared group complete' do
+      booted = step('Run booted-app extraction')
+      run = booted.fetch('run')
       files = run.split.grep(%r{\Aspec/})
 
       expect(run).to start_with('bundle exec ruby script/parallel-booted')
@@ -193,12 +271,24 @@ RSpec.describe ParallelBooted do
         expect(File.read(File.join(described_class::ROOT, file), encoding: 'UTF-8')).to include(':booted_app')
       end
       described_class::SHARED_GROUPS.each { |group| expect(files).to include(*group) }
-      expect(files).not_to include(described_class::HARNESS)
+      expect(files).to include(described_class::HARNESS, 'spec/integration/managed_watch_boot_inputs_spec.rb')
+      expect(booted.fetch('env')).to include('WOODS_DIFF_OPS', 'WOODS_DIFF_SEEDS')
     end
 
-    it 'runs the harness through the runner, which splits it per core and per seed' do
-      harness = step('Run incremental equivalence harness')
-      expect(harness.fetch('run')).to eq("bundle exec ruby script/parallel-booted #{described_class::HARNESS}")
+    it 'lists every :booted_app spec file in ci.yml so none is silently omitted' do
+      commands = %w[rails-matrix rails-required rails-fixtures].flat_map do |id|
+        ci.fetch('jobs').fetch(id).fetch('steps').filter_map { |entry| entry['run'] }
+      end
+      registered = commands.join("\n").scan(%r{spec/[A-Za-z0-9_./-]+_spec\.rb}).uniq
+      booted_declaration = /^\s*(?:RSpec\.)?(?:describe|context|it)\b[^\n]*:booted_app\b/
+      tagged = Dir[File.join(described_class::ROOT, 'spec/**/*_spec.rb')].filter_map do |path|
+        relative = path.delete_prefix("#{described_class::ROOT}/")
+        next if relative.start_with?('spec/ci/')
+
+        relative if File.read(path, encoding: 'UTF-8').match?(booted_declaration)
+      end
+
+      expect(registered).to include(*tagged)
     end
   end
 end

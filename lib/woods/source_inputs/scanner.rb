@@ -334,7 +334,9 @@ module Woods
       end
 
       def stamp(stat)
-        [stat.dev, stat.ino, stat.size, stat.mtime.to_r, stat.ctime.to_r]
+        mtime = stat.mtime
+        ctime = stat.ctime
+        [stat.dev, stat.ino, stat.size, mtime.tv_sec, mtime.tv_nsec, ctime.tv_sec, ctime.tv_nsec]
       end
 
       # +deadline+ (a monotonic time) ends the walk with the same reason as

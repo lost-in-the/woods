@@ -45,13 +45,22 @@ module Woods
         end
 
         def inventory
+          sections = inventory_sections
           {
             'schema_version' => 1,
             'generation' => {
               'command' => 'bundle exec rake release_v2:write_surface_inventory',
               'verification_command' => 'bundle exec rake release_v2:verify_surface_inventory',
               'serial_ledger_updates_required' => true
-            },
+            }
+          }.merge(sections).merge(
+            'counts' => counts_from(sections),
+            'documentation_claims' => documentation_claims
+          )
+        end
+
+        def inventory_sections
+          {
             'configuration_attributes' => configuration_attributes,
             'presets' => presets,
             'extractor_registrations' => Woods::Extractor::EXTRACTORS.keys.map(&:to_s).sort,
@@ -60,9 +69,7 @@ module Woods
             'index_mcp' => index_mcp,
             'tasks_methods' => Woods::Tasks.singleton_methods(false).map(&:to_s).sort,
             'adapters' => adapters,
-            'public_woods_methods' => public_woods_methods,
-            'counts' => counts,
-            'documentation_claims' => documentation_claims
+            'public_woods_methods' => public_woods_methods
           }
         end
 
@@ -126,37 +133,34 @@ module Woods
 
         def index_mcp
           source = read_utf8(INDEX_SERVER_PATH)
+          methods = {}
           {
-            'tools' => index_tool_registrations(source),
+            'tools' => index_tool_registrations(source, methods),
             'resources' => resources(source),
             'resource_templates' => resource_templates(source)
           }
         end
 
-        def index_tool_registrations(source)
-          build_source = method_source(source, 'build')
+        def index_tool_registrations(source, methods = {})
+          build_source = method_source(source, 'build', methods)
+          normalized_build = normalize_logic(build_source)
           helper_registrations = build_source.each_line.filter_map do |line|
             match = line.match(/^\s*(define_[a-z_]+)\(.*?\)(?:\s+if\s+(.+))?$/)
             next unless match
 
             helper, condition = match.captures
-            tool_registrations_for_helper(source, helper).map do |registration|
-              condition_contract = registration_condition(
-                source,
-                build_source,
-                helper,
-                condition,
-                registration.fetch('internal_guards')
-              )
-              registration.merge('registration_condition' => condition_contract)
+            tool_registrations_for_helper(source, helper, methods).map do |registration|
+              guards = registration.fetch('internal_guards')
+              contract = registration_condition(source, normalized_build, helper, condition, guards, methods)
+              registration.merge('registration_condition' => contract)
             end
           end
-          traversal_registrations(source, build_source)
+          traversal_registrations(source, build_source, normalized_build, methods)
             .concat(helper_registrations.flatten)
             .sort_by { |tool| tool.fetch('name') }
         end
 
-        def traversal_registrations(source, build_source)
+        def traversal_registrations(source, build_source, normalized_build, methods)
           build_source.each_line.each_cons(5).filter_map do |lines|
             next unless lines.first.include?('define_traversal_tool(server')
 
@@ -166,13 +170,15 @@ module Woods
             {
               'name' => name,
               'internal_guards' => [],
-              'registration_condition' => registration_condition(source, build_source, 'define_traversal_tool', nil, [])
+              'registration_condition' => registration_condition(
+                source, normalized_build, 'define_traversal_tool', nil, [], methods
+              )
             }
           end
         end
 
-        def tool_registrations_for_helper(source, helper)
-          helper_source = method_source(source, helper)
+        def tool_registrations_for_helper(source, helper, methods = {})
+          helper_source = method_source(source, helper, methods)
           names = helper_source.scan(/server\.define_tool\(\s*name:\s*'([^']+)'/m).flatten
           return names.map { |name| { 'name' => name, 'internal_guards' => [] } } unless names.empty?
 
@@ -181,47 +187,51 @@ module Woods
             next unless match
 
             nested_helper, guard = match.captures
-            tool_registrations_for_helper(source, nested_helper).map do |registration|
+            tool_registrations_for_helper(source, nested_helper, methods).map do |registration|
               registration.merge('internal_guards' => registration.fetch('internal_guards') + Array(guard))
             end
           end.flatten
           registrations.uniq { |registration| registration.fetch('name') }
         end
 
-        def registration_condition(source, build_source, helper, call_site_guard, internal_guards)
+        def registration_condition(source, normalized_build, helper, call_site_guard, internal_guards, methods = {}) # rubocop:disable Metrics/ParameterLists -- internal helper passing invocation-scoped method cache
           {
             'call_site_guard' => call_site_guard || 'always registered',
-            'predicate_logic' => predicate_logic(source, call_site_guard),
-            'predicate_definitions' => predicate_definitions(source, call_site_guard),
+            'predicate_logic' => predicate_logic(source, call_site_guard, methods),
+            'predicate_definitions' => predicate_definitions(source, call_site_guard, methods),
             'internal_guards' => internal_guards,
-            'registration_logic' => registration_logic(source, build_source, helper)
+            'registration_logic' => registration_logic(source, normalized_build, helper, methods)
           }
         end
 
-        def predicate_logic(source, guard)
+        def predicate_logic(source, guard, methods = {})
           return nil unless guard&.match?(/\A[a-z_]+\?\z/)
 
-          normalize_logic(method_source(source, guard))
+          normalize_logic(method_source(source, guard, methods))
         end
 
-        def predicate_definitions(source, guard)
+        def predicate_definitions(source, guard, methods = {})
           predicate_names = guard.to_s.scan(/\b([a-z_][a-z_0-9]*[!?])(?=\s*(?:\(|&&|\|\||\z))/).flatten.uniq
           definitions = predicate_names.to_h do |name|
-            [name, normalize_logic(method_source(source, name))]
+            [name, normalize_logic(method_source(source, name, methods))]
           end
           definitions.reject { |_name, logic| logic.empty? }
         end
 
-        def registration_logic(source, build_source, helper)
-          [normalize_logic(build_source), normalize_logic(method_source(source, helper))].join("\n")
+        def registration_logic(source, normalized_build, helper, methods = {})
+          [normalized_build, normalize_logic(method_source(source, helper, methods))].join("\n")
         end
 
         def normalize_logic(source)
           source.each_line.reject { |line| line.strip.start_with?('#') }.join.gsub(/\s+/, ' ').strip
         end
 
-        def method_source(source, name)
-          source[/^\s*def #{Regexp.escape(name)}(?![A-Za-z0-9_]).*?(?=^\s*def |\z)/m].to_s
+        def method_source(source, name, methods = nil)
+          return methods[name] if methods&.key?(name)
+
+          extracted = source[/^\s*def #{Regexp.escape(name)}(?![A-Za-z0-9_]).*?(?=^\s*def |\z)/m].to_s
+          methods[name] = extracted if methods
+          extracted
         end
 
         def resources(source)
@@ -269,21 +279,32 @@ module Woods
           Woods.singleton_methods(false).map(&:to_s).sort
         end
 
-        def counts # rubocop:disable Metrics/AbcSize
-          current = {
-            'configuration_attributes' => configuration_attributes.count,
-            'presets' => presets.count,
+        def counts
+          counts_from(
+            'configuration_attributes' => configuration_attributes,
+            'presets' => presets,
+            'rake_tasks' => rake_tasks,
+            'executables' => executables,
+            'index_mcp' => index_mcp,
+            'public_woods_methods' => public_woods_methods
+          )
+        end
+
+        def counts_from(sections)
+          mcp = sections.fetch('index_mcp')
+          {
+            'configuration_attributes' => sections.fetch('configuration_attributes').count,
+            'presets' => sections.fetch('presets').count,
             'extractor_registrations' => Woods::Extractor::EXTRACTORS.count,
             'unit_types' => Woods::Extractor::TYPE_TO_EXTRACTOR_KEY.count,
-            'rake_tasks' => rake_tasks.count,
-            'executables' => executables.count,
-            'index_mcp_tools' => index_mcp.fetch('tools').count,
-            'index_mcp_resources' => index_mcp.fetch('resources').count,
-            'index_mcp_resource_templates' => index_mcp.fetch('resource_templates').count,
+            'rake_tasks' => sections.fetch('rake_tasks').count,
+            'executables' => sections.fetch('executables').count,
+            'index_mcp_tools' => mcp.fetch('tools').count,
+            'index_mcp_resources' => mcp.fetch('resources').count,
+            'index_mcp_resource_templates' => mcp.fetch('resource_templates').count,
             'tasks_methods' => Woods::Tasks.singleton_methods(false).count,
-            'public_woods_methods' => public_woods_methods.count
-          }
-          current.sort.to_h
+            'public_woods_methods' => sections.fetch('public_woods_methods').count
+          }.sort.to_h
         end
 
         def documentation_claims
