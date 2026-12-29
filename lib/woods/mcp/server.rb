@@ -1490,7 +1490,7 @@ module Woods
                          'Example: codebase_retrieve("how does billing work?") returns ranked source context. ' \
                          'Returns a token-budgeted context string ready to paste into a prompt. ' \
                          'Use `search` for exact name/pattern matching; use this for conceptual questions. ' \
-                         'Uses configured embeddings, ' \
+                         'Uses configured embeddings (default semantic or WOODS_RETRIEVAL_MODE=hybrid_ltr), ' \
                          'or explicit WOODS_RETRIEVAL_MODE=lexical over extraction units. ' \
                          'By default excludes test_mapping (~33% of a typical index) and test_support units so ' \
                          'spec and helper filenames do not dominate semantic rank; pass ' \
@@ -1507,7 +1507,7 @@ module Woods
                          description: 'Natural language question (e.g. "How does user authentication work?")' },
                 budget: { type: 'integer',
                           description: 'Token budget for context assembly ' \
-                                       '(configured max_context_tokens; otherwise 8000).' },
+                                       '(configured max_context_tokens; otherwise 3800 in hybrid_ltr mode or 8000).' },
                 evidence: { type: 'string', enum: %w[full compact outline],
                             description: 'Explicit complete spans or API outline within each ranked unit; ' \
                                          'default full retains existing output.' },

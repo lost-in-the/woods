@@ -318,7 +318,7 @@ Parameters:
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `query` | string | required | Natural-language question |
-| `budget` | integer | 8000 | Token budget for context assembly |
+| `budget` | integer | 8000 (`3800` in `:hybrid_ltr`) | Token budget for context assembly |
 
 The tool returns a formatted context string ready for use in a prompt, along with source attributions. Use `search` for exact name/pattern lookups; use `codebase_retrieve` for conceptual or behavioral questions.
 
@@ -451,14 +451,16 @@ introduced by this deprecation.
 
 ### `max_context_tokens`
 
-Sets the default token budget for context assembly. Default: `8000`. Builder
-captures this value when constructing semantic or lexical retrievers, including
-cached retrievers. The `budget` parameter on `codebase_retrieve` and
-`Retriever#retrieve` overrides it per call; omitted and explicitly equal budgets
-share a cache entry. Changing configuration affects newly constructed retrievers.
-Direct `Retriever.new` callers can pass `default_budget:`; otherwise they retain
-8000. Custom MCP collaborators without `default_budget` also retain the legacy
-8000 fallback.
+Sets the default token budget for context assembly. Default: `8000` (or `3800`
+in `:hybrid_ltr` mode when `max_context_tokens` is not explicitly assigned).
+Builder captures this value when constructing semantic, hybrid LTR, or lexical
+retrievers, including cached retrievers. The `budget` parameter on
+`codebase_retrieve` and `Retriever#retrieve` overrides it per call; omitted and
+explicitly equal budgets share a cache entry. Changing configuration affects
+newly constructed retrievers. Direct `Retriever.new` callers can pass
+`default_budget:`; otherwise they default to `3800` in `:hybrid_ltr` mode and
+`8000` otherwise. Custom MCP collaborators without `default_budget` retain the
+legacy `8000` fallback.
 
 The setting applies to the serving process's configuration. It is not embedded
 in `woods.json`; a standalone MCP process that does not load the host initializer

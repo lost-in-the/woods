@@ -1,7 +1,7 @@
-# Woods MCP: HTTP Transport, Lexical Mode & Freshness Roots
+# Woods MCP: HTTP Transport, Retrieval Modes & Freshness Roots
 
-Read this reference when configuring HTTP transport (`woods-mcp-http`), lexical retrieval, or
-relocated source roots.
+Read this reference when configuring HTTP transport (`woods-mcp-http`), lexical or hybrid LTR
+retrieval, or relocated source roots.
 
 ## 1. HTTP transport & origin policy (requires explicit approval)
 
@@ -24,7 +24,17 @@ Verify the installed gem exposes `Woods::Configuration#retrieval_mode`, set
 `woods_status.retriever.mode == "lexical"`. Putting this only in a Rails initializer has no effect
 on standalone `woods-mcp`.
 
-## 3. Relocated source roots (`WOODS_SOURCE_ROOT`)
+## 3. Hybrid LTR retrieval (`WOODS_RETRIEVAL_MODE=hybrid_ltr`)
+
+Preflight the installed gem before enabling hybrid LTR mode: confirm it accepts `:hybrid_ltr`
+(`bundle exec ruby -rwoods -e 'Woods::Configuration.new.retrieval_mode = :hybrid_ltr'`, Woods
+`>= 2.2.2`) and that embeddings are configured (`woods:embed` + provider). Set
+`WOODS_RETRIEVAL_MODE=hybrid_ltr` in the MCP server's `env`, restart the server, and verify
+`woods_status.retriever.mode == "hybrid_ltr"`, `woods_status.features.retrieval_mode == "hybrid_ltr"`,
+and `woods_status.retriever.corpus.state == "nonempty"`. When `max_context_tokens` is unset,
+`hybrid_ltr` defaults to a `3800`-token budget unless a call passes `budget`.
+
+## 4. Relocated source roots (`WOODS_SOURCE_ROOT`)
 
 When an index was extracted in a container (`/app`) and read on the host:
 - On Woods 2.2+, the reader automatically re-resolves the owning checkout (`root_source: re_resolved`)

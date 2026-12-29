@@ -191,7 +191,16 @@ module Woods
           @metadata = []     # Array<Hash>, index-aligned with @ids
           @id_to_index = {}  # id => Integer for O(1) delete/overwrite
           @tombstones = Set.new
+          @snapshot_version = 0
           @lock = Monitor.new
+        end
+
+        # Monotonic mutation counter for callers caching derived views over
+        # stored vector IDs. Incremented on every store, delete, or clear.
+        #
+        # @return [Integer]
+        def snapshot_version
+          @lock.synchronize { @snapshot_version }
         end
 
         # @see Interface#store
@@ -210,6 +219,7 @@ module Woods
             else
               append(frozen_id, vector, metadata)
             end
+            @snapshot_version += 1
           end
         end
 
@@ -234,6 +244,7 @@ module Woods
             @metadata = []
             @id_to_index = {}
             @tombstones = Set.new
+            @snapshot_version += 1
           end
         end
 
@@ -303,20 +314,26 @@ module Woods
         def delete(id)
           @lock.synchronize do
             idx = @id_to_index.delete(id)
-            @tombstones << idx if idx
+            if idx
+              @tombstones << idx
+              @snapshot_version += 1
+            end
           end
         end
 
         # @see Interface#delete_by_filter
         def delete_by_filter(filters)
           @lock.synchronize do
+            deleted = false
             @ids.each_with_index do |id, idx|
               next if @tombstones.include?(idx)
               next unless filters.all? { |key, value| filter_match?(value, metadata_value(@metadata[idx], key)) }
 
               @tombstones << idx
               @id_to_index.delete(id)
+              deleted = true
             end
+            @snapshot_version += 1 if deleted
           end
         end
 

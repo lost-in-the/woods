@@ -793,5 +793,42 @@ RSpec.describe Woods::Retrieval::ContextAssembler do
       expect(result.sources.first[:truncated]).to be(true)
       expect(result.sources.first[:tokens]).to be > 2800
     end
+
+    it 'reserves section and unit separator tokens so packed context never exceeds the budget' do
+      # Exact boundary units whose sum without "\n\n" separators would hit 3800
+      # tokens exactly; reserving separators keeps final tokens_used <= 3800.
+      unit_a = unit_data(identifier: 'UnitA', source_code: 'a' * 3_960)
+      unit_b = unit_data(identifier: 'UnitB', source_code: 'b' * 20_000)
+      unit_c = unit_data(identifier: 'UnitC', source_code: 'c' * 5_560)
+      unit_d = unit_data(identifier: 'UnitD', source_code: 'd' * 5_560)
+      units = { 'UnitA' => unit_a, 'UnitB' => unit_b, 'UnitC' => unit_c, 'UnitD' => unit_d }
+      allow(metadata_store).to receive(:find_batch) { |ids| ids.to_h { |id| [id, units[id]] } }
+
+      result = packed_assembler.assemble(
+        candidates: [
+          candidate(identifier: 'UnitA', score: 0.99),
+          candidate(identifier: 'UnitB', score: 0.95),
+          candidate(identifier: 'UnitC', score: 0.90),
+          candidate(identifier: 'UnitD', score: 0.85)
+        ],
+        classification: classification,
+        budget: 3800
+      )
+
+      expect(result.tokens_used).to be <= 3800
+
+      with_structural = packed_assembler.assemble(
+        candidates: [
+          candidate(identifier: 'UnitA', score: 0.99),
+          candidate(identifier: 'UnitC', score: 0.90),
+          candidate(identifier: 'UnitD', score: 0.85)
+        ],
+        classification: classification,
+        structural_context: 'Codebase: 4 units (4 models)',
+        budget: 3800
+      )
+
+      expect(with_structural.tokens_used).to be <= 3800
+    end
   end
 end

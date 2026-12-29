@@ -30,8 +30,10 @@ Record before editing:
   `tmp/woods/`.
 
 Note: `woods-mcp` does not load Rails initializers. Settings for the MCP process itself (such as
-`WOODS_RETRIEVAL_MODE=lexical`, `WOODS_SOURCE_ROOT`, or `WOODS_SEARCH_MAX_SCAN`) must be placed in
-the MCP server's own `env`.
+`WOODS_RETRIEVAL_MODE=lexical`, `WOODS_RETRIEVAL_MODE=hybrid_ltr`, `WOODS_SOURCE_ROOT`, or
+`WOODS_SEARCH_MAX_SCAN`) must be placed in the MCP server's own `env`. Confirm the installed Woods
+version supports `hybrid_ltr` before configuring it (`Woods::Configuration#retrieval_mode=` accepts
+`:hybrid_ltr`; `>= 2.2.2`).
 
 ## Default host launch (Woods 2.2+)
 
@@ -56,8 +58,8 @@ Read only the reference matching the user's setup:
   `grok mcp add` + xAI API note): read [references/clients.md](references/clients.md).
 - **Docker Compose containers, linked worktrees, reload locks, `:local` restart, and cross-host
   watcher heartbeats:** read [references/docker-and-worktrees.md](references/docker-and-worktrees.md).
-- **HTTP transport, origin policy, `WOODS_RETRIEVAL_MODE=lexical`, and `WOODS_SOURCE_ROOT`:**
-  read [references/http-and-retrieval.md](references/http-and-retrieval.md).
+- **HTTP transport, origin policy, `WOODS_RETRIEVAL_MODE` (`lexical` / `hybrid_ltr`), and
+  `WOODS_SOURCE_ROOT`:** read [references/http-and-retrieval.md](references/http-and-retrieval.md).
 
 ## Verify
 

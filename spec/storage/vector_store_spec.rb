@@ -71,6 +71,23 @@ RSpec.describe Woods::Storage::VectorStore do
         results = store.search([0.0, 1.0], limit: 1)
         expect(results.first.metadata).to eq({ version: 2 })
       end
+
+      it 'increments snapshot_version on every mutation' do
+        versions = [store.snapshot_version]
+        store.store('doc1', [1.0, 0.0], { type: 'model' })
+        versions << store.snapshot_version
+        store.delete('doc1')
+        versions << store.snapshot_version
+        store.store('doc2', [1.0, 0.0], { type: 'model' })
+        versions << store.snapshot_version
+        store.delete_by_filter({ type: 'model' })
+        versions << store.snapshot_version
+        store.clear!
+        versions << store.snapshot_version
+
+        expect(versions).to eq(versions.uniq.sort)
+        expect(versions.size).to eq(6)
+      end
     end
 
     describe '#search' do

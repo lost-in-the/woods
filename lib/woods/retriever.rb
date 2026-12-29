@@ -335,7 +335,6 @@ module Woods
       translated_vector = translate_store(vector_store, :vector)
       translated_metadata = translate_store(metadata_store, :metadata)
       translated_graph = translate_store(graph_store, :graph)
-      lexical = lexical_index || Retrieval::LexicalIndex.new(metadata_store: translated_metadata)
       assembler = build_assembler(translated_metadata, budget_aware_packing: true)
       search_executor = Retrieval::SearchExecutor.new(
         vector_store: translated_vector,
@@ -348,7 +347,8 @@ module Woods
         vector_store: translated_vector,
         raw_vector_store: vector_store,
         metadata_store: translated_metadata,
-        lexical_index: lexical,
+        raw_metadata_store: metadata_store,
+        lexical_index: lexical_index,
         embedding_provider: @embedding_provider
       )
       ranker = Retrieval::LtrScorer.new(
@@ -357,7 +357,6 @@ module Woods
         assembler: assembler,
         profile: Retrieval::LtrScorer.profile_for(@embedding_provider)
       )
-      corpus = Retrieval::ScopeCorpusCell.pinned { Retrieval::ScopeCorpus.from_units(lexical.units) }
 
       Pipeline.new(
         executor: executor,
@@ -366,10 +365,25 @@ module Woods
         vector_store: vector_store,
         metadata_store: metadata_store,
         graph_store: graph_store,
-        scope_corpus: corpus
+        scope_corpus: hybrid_scope_corpus_cell(metadata_store, executor, lexical_index)
       )
     end
     private :build_hybrid_ltr_pipeline
+
+    # Share one versioned metadata read between ScopeCorpus and HybridLtrExecutor
+    # when the store tracks changes; versionless stores (e.g. SQLite) return nil
+    # so Scope reads current metadata per request.
+    def hybrid_scope_corpus_cell(metadata_store, executor, pinned_lexical)
+      if pinned_lexical
+        return Retrieval::ScopeCorpusCell.pinned { Retrieval::ScopeCorpus.from_units(pinned_lexical.units) }
+      end
+
+      Retrieval::ScopeCorpusCell.versioned(metadata_store) do
+        snapshot = executor.lexical_snapshot
+        Retrieval::ScopeCorpus.from_units(snapshot.index.units, snapshot_version: snapshot.version)
+      end
+    end
+    private :hybrid_scope_corpus_cell
 
     def build_assembler(translated_metadata, budget_aware_packing:)
       Retrieval::ContextAssembler.new(
@@ -579,9 +593,24 @@ module Woods
       return scoped_lexical_pipeline(pipeline, scope, graph) if @mode == :lexical
 
       vector = Retrieval::ScopedVectorStore.new(store: pipeline.vector_store, scope: scope)
-      restricted_lexical = pipeline.executor.lexical_index.restricted_to(scope.keys) if @mode == :hybrid_ltr
+      restricted_lexical = scoped_hybrid_lexical_index(pipeline, scope) if @mode == :hybrid_ltr
       build_pipeline(vector_store: vector, metadata_store: scope.metadata_store,
                      graph_store: graph, lexical_index: restricted_lexical)
+    end
+
+    # Reuse the cached versioned lexical index via `restricted_to` when the
+    # scope's snapshot version still matches; otherwise build a fresh view over
+    # `scope.metadata_store` (which already holds the current eligible records
+    # in memory for versionless stores or concurrent writes).
+    def scoped_hybrid_lexical_index(pipeline, scope)
+      scope_store = scope.metadata_store
+      scope_version = scope_store.respond_to?(:snapshot_version) ? scope_store.snapshot_version : nil
+      if scope_version
+        snapshot = pipeline.executor.lexical_snapshot
+        return snapshot.index.restricted_to(scope.keys) if snapshot.version == scope_version
+      end
+
+      Retrieval::LexicalIndex.new(metadata_store: scope_store)
     end
 
     # The lexical pipeline's index is immutable and built once, so a scoped

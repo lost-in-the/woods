@@ -156,7 +156,12 @@ module Woods
         tokens_used = add_structural_section(sections, structural_context, tokens_used, effective_budget)
 
         # 2. Compute per-section budgets from remaining tokens
-        budgets = compute_section_budgets(effective_budget - tokens_used, classification)
+        remaining_budget = effective_budget - tokens_used
+        if @budget_aware_packing && @evidence_mode == 'full'
+          remaining_budget = [remaining_budget - reserve_section_separator_tokens(sections, candidates, classification),
+                              0].max
+        end
+        budgets = compute_section_budgets(remaining_budget, classification)
 
         # 3. Primary, supporting, and framework sections
         add_result_sections(sections, sources, candidates, budgets)
@@ -341,16 +346,37 @@ module Woods
         [content_parts.join("\n\n"), sources]
       end
 
+      # Reserve token budget for the "\n\n---\n\n" join separators between
+      # active sections when budget-aware packing enforces a hard ceiling.
+      def reserve_section_separator_tokens(sections, candidates, classification)
+        present = candidates.select { |c| @unit_cache[c.identifier] }
+        return 0 if present.empty?
+
+        framework_active = classification.framework_context
+        framework, local = framework_active ? present.partition { |c| framework_candidate?(c) } : [[], present]
+        supporting, primary = local.partition { |c| c.source == :graph_expansion }
+
+        section_count = (sections.empty? ? 0 : 1) +
+                        (primary.empty? ? 0 : 1) +
+                        (supporting.empty? ? 0 : 1) +
+                        (framework_active && !framework.empty? ? 1 : 0)
+        return 0 if section_count <= 1
+
+        (section_count - 1) * estimate_tokens("\n\n---\n\n")
+      end
+
       # Pack complete units cleanly before truncating any oversized candidate.
-      # Rank #1 is never demoted; on tight budgets with following candidates,
-      # rank #1's truncation share is capped so smaller high-ranked units still
-      # fit behind it instead of returning a single truncated unit.
+      # Reserves "\n\n" join-separator token costs so assembled text stays within
+      # budget. Rank #1 is never demoted; on tight budgets with following
+      # candidates, rank #1's truncation share is capped so smaller high-ranked
+      # units still fit behind it instead of returning a single truncated unit.
       def assemble_budget_aware_section(candidates, budget)
         content_parts = []
         sources = []
         tokens_used = 0
         first_deferred = nil
         valid_candidates = []
+        sep_tokens = estimate_tokens("\n\n")
 
         candidates.sort_by { |c| [-c.score, c.identifier.to_s] }.each do |candidate|
           unit = @unit_cache[candidate.identifier]
@@ -364,12 +390,13 @@ module Woods
         valid_candidates.each_with_index do |(candidate, unit), rank_idx|
           text = format_unit(unit, candidate)
           tokens = estimate_tokens(text)
+          sep_cost = content_parts.empty? ? 0 : sep_tokens
           remaining = budget - tokens_used
 
-          if tokens <= remaining
+          if tokens + sep_cost <= remaining
             content_parts << text
             sources << build_source_attribution(candidate, unit, tokens: tokens)
-            tokens_used += tokens
+            tokens_used += tokens + sep_cost
           elsif rank_idx.zero?
             break unless remaining > MIN_USEFUL_TOKENS
 
@@ -387,7 +414,8 @@ module Woods
         end
 
         if first_deferred
-          remaining = budget - tokens_used
+          sep_cost = content_parts.empty? ? 0 : sep_tokens
+          remaining = budget - tokens_used - sep_cost
           if remaining > MIN_USEFUL_TOKENS
             candidate, unit, text = first_deferred
             truncated = truncate_to_budget(text, remaining)

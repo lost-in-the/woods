@@ -202,6 +202,23 @@ RSpec.describe 'Hybrid LTR retrieval mode' do
       expect(executor.send(:dynamic_pool_k, %w[test_mapping test_support])).to eq(15)
     end
 
+    it 'invalidates cached vector chunk counts when vector IDs change at the same count' do
+      executor = retriever.pipeline.executor
+      before_counts = executor.send(:local_vector_chunk_counts)
+      expect(before_counts['BillingService']).to eq(2)
+      expect(before_counts['Invoice']).to eq(1)
+
+      # Replace one BillingService chunk with a second Invoice chunk, keeping count identical.
+      count_before = vector_store.count
+      vector_store.delete('BillingService#chunk_1')
+      vector_store.store('Invoice#chunk_1', provider.embed('Invoice refund'), { type: 'model', identifier: 'Invoice' })
+      expect(vector_store.count).to eq(count_before)
+
+      after_counts = executor.send(:local_vector_chunk_counts)
+      expect(after_counts['BillingService']).to eq(1)
+      expect(after_counts['Invoice']).to eq(2)
+    end
+
     it 'reuses restricted_to on scoped queries instead of rebuilding LexicalIndex' do
       allow(Woods::Retrieval::LexicalIndex).to receive(:new).and_call_original
       scoped_retriever = Woods::Retriever.new(
