@@ -41,7 +41,10 @@ group :development, :test do
   gem 'rubocop', '~> 1.50'
   gem 'rubocop-rails', '~> 2.19'
   gem 'rubocop-rspec', '~> 3.9'
-  gem 'simplecov', '~> 0.22', require: false
+  # SimpleCov >= 1.3.3 fixes GHSA-v34c-wjr3-v6v9 and requires Ruby >= 3.3.
+  # Ruby 3.3 owns the CI coverage gate; older Ruby rows (3.0–3.2) do not run
+  # coverage and skip installing SimpleCov rather than keeping vulnerable 0.22.
+  gem 'simplecov', '~> 1.3', '>= 1.3.3', require: false if Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.3')
   gem 'sqlite3', *sqlite3_requirement
   # A Rack handler so `exe/woods-mcp-http` can actually boot. The HTTP transport
   # is optional and users pick their own server, but the suite needs one to
