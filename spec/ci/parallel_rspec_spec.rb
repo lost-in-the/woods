@@ -127,6 +127,10 @@ RSpec.describe ParallelRspec do
 end
 
 RSpec.describe 'script/parallel-rspec coverage collation' do
+  before do
+    skip 'SimpleCov >= 1.3.3 requires Ruby >= 3.3' if Gem::Version.new(RUBY_VERSION) < Gem::Version.new('3.3')
+  end
+
   let(:script) { File.expand_path('../../script/parallel-rspec', __dir__) }
 
   def run_covered(dir, ci_value:)
