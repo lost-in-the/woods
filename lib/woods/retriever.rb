@@ -10,6 +10,8 @@ require_relative 'index_file'
 require_relative 'retrieval/query_classifier'
 require_relative 'retrieval/search_executor'
 require_relative 'retrieval/ranker'
+require_relative 'retrieval/ltr_scorer'
+require_relative 'retrieval/hybrid_ltr_executor'
 require_relative 'retrieval/context_assembler'
 require_relative 'retrieval/lexical_index'
 require_relative 'retrieval/lexical_assembler'
@@ -211,11 +213,21 @@ module Woods
     # @return [Pipeline]
     attr_reader :pipeline, :mode, :default_budget
 
+    # Supported retrieval modes.
+    VALID_MODES = %i[semantic lexical hybrid_ltr].freeze
+    private_constant :VALID_MODES
+
+    # Default token budget for `:hybrid_ltr` when the caller has not configured
+    # an explicit `max_context_tokens` or per-call `budget:`. Keeps tightly
+    # packed full-source context (~15 KB) below coding-agent tool-output
+    # truncation thresholds while fitting multiple complete behavioral units.
+    DEFAULT_HYBRID_LTR_BUDGET = 3800
+
     # Diagnose the currently served semantic stores without provider or remote
     # store requests. Capture one pipeline so a reload cannot mix store counts.
     # @return [Hash, nil] local corpus statistics, or nil for lexical retrieval
     def corpus_status(include_types: true)
-      return unless mode == :semantic
+      return unless %i[semantic hybrid_ltr].include?(mode)
 
       current = @pipeline
       Retrieval::CorpusStatus.build(current.vector_store, current.metadata_store, include_types: include_types)
@@ -240,12 +252,12 @@ module Woods
     #   an index the caller already built over the same records as
     #   +metadata_store+, used for the first pipeline instead of building one
     def initialize(vector_store:, metadata_store:, graph_store:, embedding_provider:, formatter: nil, mode: :semantic,
-                   default_budget: 8000, lexical_index: nil)
-      raise ArgumentError, 'unknown retrieval mode' unless %i[semantic lexical].include?(mode)
+                   default_budget: nil, lexical_index: nil)
+      raise ArgumentError, 'unknown retrieval mode' unless VALID_MODES.include?(mode)
       raise ArgumentError, 'lexical_index needs lexical mode' if lexical_index && mode != :lexical
 
       @mode = mode
-      @default_budget = default_budget
+      @default_budget = default_budget || default_budget_for(mode)
       @embedding_provider = embedding_provider
       @formatter = formatter
       @classifier = Retrieval::QueryClassifier.new
@@ -256,6 +268,11 @@ module Woods
                                    graph_store: graph_store)
                   end
     end
+
+    def default_budget_for(mode)
+      mode == :hybrid_ltr ? DEFAULT_HYBRID_LTR_BUDGET : Retrieval::ContextAssembler::DEFAULT_BUDGET
+    end
+    private :default_budget_for
 
     # Replace the store bundle atomically (M7).
     #
@@ -287,8 +304,12 @@ module Woods
     # they make raises the typed {StoreError} instead of a raw adapter error
     # (MCP-6); the struct keeps the raw adapters for identity and capability
     # checks.
-    def build_pipeline(vector_store:, metadata_store:, graph_store:) # rubocop:disable Metrics/MethodLength
+    def build_pipeline(vector_store:, metadata_store:, graph_store:, lexical_index: nil) # rubocop:disable Metrics/MethodLength
       return build_lexical_pipeline(metadata_store, graph_store) if @mode == :lexical
+      if @mode == :hybrid_ltr
+        return build_hybrid_ltr_pipeline(vector_store: vector_store, metadata_store: metadata_store,
+                                         graph_store: graph_store, lexical_index: lexical_index)
+      end
 
       translated_vector = translate_store(vector_store, :vector)
       translated_metadata = translate_store(metadata_store, :metadata)
@@ -302,17 +323,63 @@ module Woods
           embedding_provider: @embedding_provider
         ),
         ranker: Retrieval::Ranker.new(metadata_store: translated_metadata, graph_store: translated_graph),
-        assembler: Retrieval::ContextAssembler.new(
-          metadata_store: translated_metadata,
-          chars_per_token: infer_chars_per_token(@embedding_provider),
-          token_counter: infer_token_counter(@embedding_provider)
-        ),
+        assembler: build_assembler(translated_metadata, budget_aware_packing: false),
         vector_store: vector_store,
         metadata_store: metadata_store,
         graph_store: graph_store,
         scope_corpus: scope_corpus_cell(metadata_store, translated_metadata)
       )
     end
+
+    def build_hybrid_ltr_pipeline(vector_store:, metadata_store:, graph_store:, lexical_index: nil) # rubocop:disable Metrics/MethodLength
+      translated_vector = translate_store(vector_store, :vector)
+      translated_metadata = translate_store(metadata_store, :metadata)
+      translated_graph = translate_store(graph_store, :graph)
+      lexical = lexical_index || Retrieval::LexicalIndex.new(metadata_store: translated_metadata)
+      assembler = build_assembler(translated_metadata, budget_aware_packing: true)
+      search_executor = Retrieval::SearchExecutor.new(
+        vector_store: translated_vector,
+        metadata_store: translated_metadata,
+        graph_store: translated_graph,
+        embedding_provider: @embedding_provider
+      )
+      executor = Retrieval::HybridLtrExecutor.new(
+        search_executor: search_executor,
+        vector_store: translated_vector,
+        raw_vector_store: vector_store,
+        metadata_store: translated_metadata,
+        lexical_index: lexical,
+        embedding_provider: @embedding_provider
+      )
+      ranker = Retrieval::LtrScorer.new(
+        metadata_store: translated_metadata,
+        graph_store: translated_graph,
+        assembler: assembler,
+        profile: Retrieval::LtrScorer.profile_for(@embedding_provider)
+      )
+      corpus = Retrieval::ScopeCorpusCell.pinned { Retrieval::ScopeCorpus.from_units(lexical.units) }
+
+      Pipeline.new(
+        executor: executor,
+        ranker: ranker,
+        assembler: assembler,
+        vector_store: vector_store,
+        metadata_store: metadata_store,
+        graph_store: graph_store,
+        scope_corpus: corpus
+      )
+    end
+    private :build_hybrid_ltr_pipeline
+
+    def build_assembler(translated_metadata, budget_aware_packing:)
+      Retrieval::ContextAssembler.new(
+        metadata_store: translated_metadata,
+        chars_per_token: infer_chars_per_token(@embedding_provider),
+        token_counter: infer_token_counter(@embedding_provider),
+        budget_aware_packing: budget_aware_packing
+      )
+    end
+    private :build_assembler
 
     # The lexical index is immutable, so its scope corpus shares the index's
     # own units and lives as long as the pipeline.
@@ -452,7 +519,7 @@ module Woods
         return attach_scope(result, scope)
       end
 
-      execution_result = pipeline.executor.execute(query: query, classification: classification)
+      execution_result = execute_search(pipeline, query, classification, types, exclude_types)
       ranked = pipeline.ranker.rank(execution_result.candidates, classification: classification)
 
       type_list = normalize_type_list(types)
@@ -490,12 +557,31 @@ module Woods
       Retrieval::Scope.new(metadata_store: translate_store(pipeline.metadata_store, :metadata), **options)
     end
 
+    def execute_search(pipeline, query, classification, types, exclude_types)
+      return pipeline.executor.execute(query: query, classification: classification) unless @mode == :hybrid_ltr
+
+      pipeline.executor.execute(
+        query: query,
+        classification: classification,
+        exclude_types: hybrid_ltr_exclude_types(types, exclude_types)
+      )
+    end
+
+    def hybrid_ltr_exclude_types(types, exclude_types)
+      allowed = normalize_type_list(types)
+      return default_exclude_types.reject { |type| allowed.include?(type) } if allowed
+
+      (default_exclude_types + Array(exclude_types).map(&:to_s)).uniq
+    end
+
     def scoped_pipeline(pipeline, scope)
       graph = Retrieval::ScopedGraphStore.new(store: pipeline.graph_store, scope: scope)
       return scoped_lexical_pipeline(pipeline, scope, graph) if @mode == :lexical
 
       vector = Retrieval::ScopedVectorStore.new(store: pipeline.vector_store, scope: scope)
-      build_pipeline(vector_store: vector, metadata_store: scope.metadata_store, graph_store: graph)
+      restricted_lexical = pipeline.executor.lexical_index.restricted_to(scope.keys) if @mode == :hybrid_ltr
+      build_pipeline(vector_store: vector, metadata_store: scope.metadata_store,
+                     graph_store: graph, lexical_index: restricted_lexical)
     end
 
     # The lexical pipeline's index is immutable and built once, so a scoped

@@ -23,7 +23,9 @@ pulling a bigger model, switching to `bge-m3` usually gives you:
   and service objects fit in a single embedding, which keeps retrieval scores
   cleaner and the vector index smaller.
 - **Stronger retrieval**: `bge-m3` benchmarks meaningfully better than
-  `nomic-embed-text` on code-search MTEB tasks.
+  `nomic-embed-text` on code-search MTEB tasks, and `:hybrid_ltr` mode
+  automatically selects its 1024-dim `bge-m3` linear weight profile when a
+  `bge-m3` model (or `>= 1024`-dim provider) is configured.
 
 The tradeoff is download size (1.2 GB vs 274 MB), RAM usage during inference,
 and a dimension change (768 → 1024) that requires re-indexing when you switch.

@@ -521,7 +521,7 @@ module Woods
       def context_key(query, budget, types: nil, exclude_types: nil, packages: nil, source_paths: nil, evidence: 'full') # rubocop:disable Metrics/ParameterLists
         namespace = @context_mutex.synchronize { @context_namespace }
         parts = [namespace, query, budget.to_s, fingerprint(types), fingerprint(exclude_types)]
-        parts << 'lexical' if mode == :lexical
+        parts << mode.to_s unless mode == :semantic
         parts << JSON.generate(evidence: evidence) unless evidence == 'full'
         if Retrieval::Scope.requested?(packages: packages, source_paths: source_paths)
           parts << JSON.generate(packages: packages, source_paths: source_paths)

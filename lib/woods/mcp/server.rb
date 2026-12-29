@@ -3151,8 +3151,11 @@ module Woods
         def retriever_status_fields(retriever)
           return { mode: 'lexical' } if retriever.respond_to?(:mode) && retriever.mode == :lexical
 
+          fields = {}
+          fields[:mode] = 'hybrid_ltr' if retriever.respond_to?(:mode) && retriever.mode == :hybrid_ltr
           corpus = retriever_corpus_status(retriever)
-          corpus ? { corpus: corpus } : {}
+          fields[:corpus] = corpus if corpus
+          fields
         end
 
         def retriever_corpus_status(retriever, include_types: true)
@@ -3473,9 +3476,16 @@ module Woods
         # and comes from the running config.
         def retrieval_features(config, resolved, retriever)
           features = features_from(config, resolved)
-          return features unless retriever.respond_to?(:mode) && retriever.mode == :lexical
+          return features unless retriever.respond_to?(:mode)
 
-          features.merge(retrieval_mode: 'lexical', embedding_model: nil, embedding_provider: nil, vector_store: nil)
+          case retriever.mode
+          when :lexical
+            features.merge(retrieval_mode: 'lexical', embedding_model: nil, embedding_provider: nil, vector_store: nil)
+          when :hybrid_ltr
+            features.merge(retrieval_mode: 'hybrid_ltr')
+          else
+            features
+          end
         end
 
         def features_from(config, resolved)

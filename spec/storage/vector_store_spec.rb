@@ -42,6 +42,10 @@ RSpec.describe Woods::Storage::VectorStore do
     it 'raises NotImplementedError for #count' do
       expect { dummy.count }.to raise_error(NotImplementedError)
     end
+
+    it 'advertises supports_exclude_filter? as false by default' do
+      expect(dummy.supports_exclude_filter?).to be(false)
+    end
   end
 
   describe Woods::Storage::VectorStore::InMemory do
@@ -95,6 +99,22 @@ RSpec.describe Woods::Storage::VectorStore do
         results = store.search([1.0, 0.0, 0.0], filters: { type: 'model' })
 
         expect(results.map(&:id)).to contain_exactly('model_user', 'model_order')
+      end
+
+      it 'advertises supports_exclude_filter? and skips excluded types before scoring' do
+        store.store('test_user', [1.0, 0.0, 0.0], { type: 'test_mapping' })
+        store.store('helper_auth', [0.95, 0.05, 0.0], { 'type' => 'test_support' })
+
+        expect(store.supports_exclude_filter?).to be(true)
+        expect(store).to receive(:cosine_similarity_strided).exactly(4).times.and_call_original
+
+        results = store.search(
+          [1.0, 0.0, 0.0],
+          limit: 10,
+          exclude_filters: { type: %w[test_mapping test_support] }
+        )
+
+        expect(results.map(&:id)).to contain_exactly('model_user', 'model_order', 'service_auth', 'controller_users')
       end
 
       it 'returns empty array when no matches pass filters' do

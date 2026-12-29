@@ -55,6 +55,15 @@ module Woods
       # Minimum token count for a section to be worth including.
       MIN_USEFUL_TOKENS = 200
 
+      # Tight-budget threshold below which budget-aware packing caps rank #1's
+      # truncation share so smaller high-ranked units can still fit behind it.
+      TIGHT_BUDGET_THRESHOLD = 4000
+      TIGHT_BUDGET_MIN_REMAINING = 1500
+      RANK_ONE_TIGHT_SHARE = 0.65
+      RANK_ONE_TIGHT_RESERVE = 600
+      private_constant :TIGHT_BUDGET_THRESHOLD, :TIGHT_BUDGET_MIN_REMAINING,
+                       :RANK_ONE_TIGHT_SHARE, :RANK_ONE_TIGHT_RESERVE
+
       # Default chars-per-token ratio. Delegates to {Woods::TokenUtils} —
       # the single source of truth — which uses 4.0 (OpenAI / tiktoken
       # cl100k_base average for Ruby source; see docs/TOKEN_BENCHMARK.md).
@@ -77,9 +86,14 @@ module Woods
       #   Ollama path (ratios vary widely across Rails source, 1.5–2.5).
       #   The heuristic remains the fallback when the counter is nil or the
       #   tokenizer gem isn't installed.
+      # @param budget_aware_packing [Boolean] When true, full-evidence section
+      #   assembly skips oversized candidates past rank #1 to pack smaller
+      #   complete units cleanly before truncating the first deferred candidate
+      #   into remaining slack. Defaults to false to preserve legacy behavior.
       def initialize(metadata_store:, budget: DEFAULT_BUDGET,
                      chars_per_token: DEFAULT_CHARS_PER_TOKEN,
-                     token_counter: nil)
+                     token_counter: nil,
+                     budget_aware_packing: false)
         @metadata_store = metadata_store
         @budget = budget
         # Guard against 0 / negative / NaN ratios — any of those would make
@@ -89,6 +103,7 @@ module Woods
         ratio = chars_per_token.to_f
         @chars_per_token = ratio.positive? ? ratio : DEFAULT_CHARS_PER_TOKEN
         @token_counter = token_counter
+        @budget_aware_packing = budget_aware_packing ? true : false
       end
 
       # @return [Float] the configured chars-per-token ratio
@@ -96,6 +111,11 @@ module Woods
 
       # @return [#count, nil] the exact tokenizer, if one was injected
       attr_reader :token_counter
+
+      # @return [Boolean] whether budget-aware packing is enabled
+      def budget_aware_packing?
+        @budget_aware_packing
+      end
 
       # Assemble context from ranked candidates within token budget.
       #
@@ -158,6 +178,16 @@ module Woods
         return @token_counter.count(text) if @token_counter
 
         (text.length / @chars_per_token).ceil
+      end
+
+      # Estimate token count for a single formatted unit (header + source).
+      #
+      # @param unit [Hash, nil] Unit data from metadata store
+      # @return [Integer]
+      def estimate_unit_tokens(unit)
+        return 0 unless unit
+
+        estimate_tokens(format_unit(unit, nil))
       end
 
       private
@@ -297,6 +327,8 @@ module Woods
       # @param budget [Integer] Token budget for this section
       # @return [Array(String, Array<Hash>)] Content string and source attributions
       def assemble_section(candidates, budget)
+        return assemble_budget_aware_section(candidates, budget) if @budget_aware_packing && @evidence_mode == 'full'
+
         content_parts = []
         sources = []
         tokens_used = 0
@@ -307,6 +339,72 @@ module Woods
         end
 
         [content_parts.join("\n\n"), sources]
+      end
+
+      # Pack complete units cleanly before truncating any oversized candidate.
+      # Rank #1 is never demoted; on tight budgets with following candidates,
+      # rank #1's truncation share is capped so smaller high-ranked units still
+      # fit behind it instead of returning a single truncated unit.
+      def assemble_budget_aware_section(candidates, budget)
+        content_parts = []
+        sources = []
+        tokens_used = 0
+        first_deferred = nil
+        valid_candidates = []
+
+        candidates.sort_by { |c| [-c.score, c.identifier.to_s] }.each do |candidate|
+          unit = @unit_cache[candidate.identifier]
+          if unit
+            valid_candidates << [candidate, unit]
+          else
+            @skipped_missing_metadata += 1
+          end
+        end
+
+        valid_candidates.each_with_index do |(candidate, unit), rank_idx|
+          text = format_unit(unit, candidate)
+          tokens = estimate_tokens(text)
+          remaining = budget - tokens_used
+
+          if tokens <= remaining
+            content_parts << text
+            sources << build_source_attribution(candidate, unit, tokens: tokens)
+            tokens_used += tokens
+          elsif rank_idx.zero?
+            break unless remaining > MIN_USEFUL_TOKENS
+
+            has_followers = valid_candidates.size > 1
+            cap = rank_one_truncation_budget(budget, remaining, has_followers)
+            truncated = truncate_to_budget(text, cap)
+            trunc_tokens = estimate_tokens(truncated)
+            content_parts << truncated
+            sources << build_source_attribution(candidate, unit, truncated: true, tokens: trunc_tokens)
+            tokens_used += trunc_tokens
+            break if cap >= remaining
+          else
+            first_deferred ||= [candidate, unit, text]
+          end
+        end
+
+        if first_deferred
+          remaining = budget - tokens_used
+          if remaining > MIN_USEFUL_TOKENS
+            candidate, unit, text = first_deferred
+            truncated = truncate_to_budget(text, remaining)
+            content_parts << truncated
+            sources << build_source_attribution(candidate, unit, truncated: true, tokens: estimate_tokens(truncated))
+          end
+        end
+
+        [content_parts.join("\n\n"), sources]
+      end
+
+      def rank_one_truncation_budget(section_budget, remaining, has_followers)
+        return remaining unless has_followers
+        return remaining unless section_budget <= TIGHT_BUDGET_THRESHOLD && remaining >= TIGHT_BUDGET_MIN_REMAINING
+
+        cap = [(section_budget * RANK_ONE_TIGHT_SHARE).to_i, remaining - RANK_ONE_TIGHT_RESERVE].min
+        cap > MIN_USEFUL_TOKENS ? cap : remaining
       end
 
       # Append a single candidate to the section. Returns updated tokens_used, or nil to stop.

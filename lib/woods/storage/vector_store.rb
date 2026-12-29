@@ -110,6 +110,10 @@ module Woods
         # Whether native raw-ID eligibility is supported before the result limit.
         def supports_id_filter? = false
 
+        # Whether native exclusion metadata filters (`exclude_filters:`) are
+        # supported before cosine scoring.
+        def supports_exclude_filter? = false
+
         # How many raw ids one id-filtered search may carry, or nil for no
         # bound. Adapters that bind every id as a statement parameter or send
         # them in a request body keep this default; the in-memory adapter
@@ -266,16 +270,18 @@ module Woods
 
         def supports_id_filter? = true
 
+        def supports_exclude_filter? = true
+
         # @see Interface#id_filter_batch_size — one pass over the buffer
         # answers any number of ids.
         def id_filter_batch_size = nil
 
         # @see Interface#search
-        def search(query_vector, limit: 10, filters: {}, ids: nil)
-          @lock.synchronize { search_locked(query_vector, limit, filters, ids) }
+        def search(query_vector, limit: 10, filters: {}, ids: nil, exclude_filters: {})
+          @lock.synchronize { search_locked(query_vector, limit, filters, ids, exclude_filters) }
         end
 
-        def search_locked(query_vector, limit, filters, ids)
+        def search_locked(query_vector, limit, filters, ids, exclude_filters = {})
           return [] if @dim.nil?
 
           unless query_vector.length == @dim
@@ -283,7 +289,7 @@ module Woods
                   "Vector dimension mismatch (#{query_vector.length} vs #{@dim})"
           end
 
-          scored = gather_candidates(query_vector, filters, ids)
+          scored = gather_candidates(query_vector, filters, ids, exclude_filters)
           # With an id filter the key is total (score, then raw id), so a
           # partial selection returns exactly what a full sort would, without
           # sorting every candidate of a large scope (N-ip-1).
@@ -395,10 +401,17 @@ module Woods
           @tombstones.include?(idx) || (allowed_ids && !allowed_ids.include?(@ids[idx]))
         end
 
+        def matches_filters?(meta, filters, exclude_filters)
+          return false unless filters.empty? || filters.all? { |k, v| filter_match?(v, metadata_value(meta, k)) }
+          return true if exclude_filters.nil? || exclude_filters.empty?
+
+          exclude_filters.none? { |k, v| filter_match?(v, metadata_value(meta, k)) }
+        end
+
         # Walk every non-tombstoned index, apply filters, score survivors.
         # Filter check runs BEFORE the cosine kernel — avoids computing
         # 12k dot products only to discard most of them.
-        def gather_candidates(query_vector, filters, ids)
+        def gather_candidates(query_vector, filters, ids, exclude_filters = {})
           scored = []
           allowed_ids = ids&.to_set
           # The query's norm is one number per search, not one per candidate:
@@ -407,18 +420,13 @@ module Woods
           len = @ids.size
           idx = 0
           while idx < len
-            if excluded_index?(idx, allowed_ids)
-              idx += 1
-              next
-            end
-            meta = @metadata[idx]
-            unless filters.empty? || filters.all? { |k, v| filter_match?(v, metadata_value(meta, k)) }
+            if excluded_index?(idx, allowed_ids) || !matches_filters?(@metadata[idx], filters, exclude_filters)
               idx += 1
               next
             end
 
             score = cosine_similarity_strided(query_vector, query_norm, idx)
-            scored << SearchResult.new(id: @ids[idx], score: score, metadata: meta)
+            scored << SearchResult.new(id: @ids[idx], score: score, metadata: @metadata[idx])
             idx += 1
           end
           scored

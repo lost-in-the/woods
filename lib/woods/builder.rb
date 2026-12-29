@@ -110,26 +110,47 @@ module Woods
     #   no candidates). The Bootstrapper hydrates from +dependency_graph.json+
     #   on disk and passes the populated store here.
     # @return [Retriever, Cache::CachedRetriever] A fully wired retriever
-    def build_retriever(vector_store: nil, metadata_store: nil, graph_store: nil)
-      if @config.retrieval_mode == :lexical
+    def build_retriever(vector_store: nil, metadata_store: nil, graph_store: nil, mode: nil)
+      effective_mode = mode || @config.retrieval_mode
+      if effective_mode == :lexical
         return build_lexical_retriever(metadata_store: metadata_store,
                                        graph_store: graph_store)
       end
 
+      build_embedded_retriever(
+        vector_store: vector_store, metadata_store: metadata_store,
+        graph_store: graph_store, mode: effective_mode
+      )
+    end
+
+    def build_embedded_retriever(vector_store:, metadata_store:, graph_store:, mode:)
       provider = build_resilient_embedding_provider
       cache = build_cache_store
-
       provider = wrap_with_embedding_cache(provider, cache) if cache
 
       retriever = Retriever.new(
         vector_store: vector_store || build_vector_store(dimensions: vector_dimensions(provider)),
         metadata_store: metadata_store || build_metadata_store,
         graph_store: graph_store || build_graph_store,
-        embedding_provider: provider, default_budget: @config.max_context_tokens
+        embedding_provider: provider, mode: mode,
+        default_budget: effective_default_budget(mode)
       )
 
       cache ? wrap_with_retriever_cache(retriever, cache) : retriever
     end
+    private :build_embedded_retriever
+
+    def effective_default_budget(mode)
+      return Retriever::DEFAULT_HYBRID_LTR_BUDGET if mode == :hybrid_ltr && !explicit_max_context_tokens?
+
+      @config.max_context_tokens
+    end
+    private :effective_default_budget
+
+    def explicit_max_context_tokens?
+      @config.respond_to?(:max_context_tokens_explicit?) && @config.max_context_tokens_explicit?
+    end
+    private :explicit_max_context_tokens?
 
     def build_lexical_retriever(metadata_store:, graph_store:)
       retriever = Retriever.new(vector_store: nil, metadata_store: metadata_store || build_metadata_store,

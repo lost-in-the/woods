@@ -186,6 +186,53 @@ older readers do not understand the new checkpoint policy.
 
 ---
 
+## Hybrid LTR retrieval
+
+Opt into hybrid Reciprocal Rank Fusion plus pure-Ruby linear reranking and
+budget-aware context packing:
+
+```bash
+WOODS_RETRIEVAL_MODE=hybrid_ltr bundle exec woods-mcp-start ./tmp/woods
+```
+
+For a Ruby-built retriever, set `config.retrieval_mode = :hybrid_ltr`. This
+mode uses your configured embedding provider and vector store alongside the
+built-in field-aware BM25 lexical index, with zero extra runtime gems. The
+default `:semantic` mode remains unchanged.
+
+What `:hybrid_ltr` changes for open-ended queries:
+
+- **Hybrid RRF candidate pool**: Runs both semantic vector search (with
+  pre-filter type exclusions on `Storage::VectorStore::InMemory` before cosine
+  scoring) and `Retrieval::LexicalIndex` BM25 search, collapses `#chunk_N`
+  vectors to their base unit IDs, and fuses top-`K` results via RRF (`k = 60`).
+  On small corpora, `K` caps dynamically at `(eligible_units / 3).clamp(15, 50)`.
+  Native `:direct` pinpoint symbol lookups, `:graph` trace traversals, and
+  within-type `:vector` fallbacks stay on their native paths.
+- **21-feature pure-Ruby linear reranker (`Retrieval::LtrScorer`)**: Re-scores
+  the fused pool using frozen linear weights combining RRF, vector/lexical
+  scores and rank gaps, git recency, PageRank importance, estimated unit token
+  size, chunk metadata, and coarse unit-type tiers (soft-demoting auxiliary
+  plumbing without hard-banning any type). Automatically selects the `bge_m3`
+  profile for `bge-m3` or `>= 1024`-dim providers and the `nomic` profile
+  otherwise, without probing the provider over the network.
+- **Budget-aware packing (`ContextAssembler`, `budget_aware_packing: true`)**:
+  Skips oversized candidates past rank #1 so smaller complete units pack
+  cleanly before truncating the first deferred candidate into remaining slack.
+  Rank #1 is never demoted; on tight budgets (`<= 4000` tokens) with multiple
+  candidates, rank #1's truncation share is capped (~65%) so smaller following
+  units still fit behind it.
+- **Default token budget (`3800` tokens)**: When `max_context_tokens` is not
+  explicitly configured, `:hybrid_ltr` defaults to `3800` tokens (~15 KB) to
+  deliver multiple complete units without tripping coding-agent tool-output
+  truncation limits. Explicit `config.max_context_tokens=` and per-call
+  `budget:` always take precedence.
+
+Confirm `woods_status.retriever.mode` and `woods_status.features.retrieval_mode`
+report `hybrid_ltr` after restarting the MCP server.
+
+---
+
 ## Embedding-free lexical retrieval
 
 Opt into ranked retrieval over an extract-only published index:
