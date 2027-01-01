@@ -6,9 +6,13 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for shared policy and [CLAUDE.md](CLAUDE
 
 ## Mission
 
-Help people and agents trace problems to their causes and changes to their effects. Show the evidence and its limits.
+Help people and agents trace problems to their causes and changes to their effects.
+Show the evidence and its limits.
 
-Build a searchable map of a Rails application by combining source code, database structure and relationships resolved at runtime. Make it possible to follow dependencies in both directions and understand the impact of change. Can a reader tell 'no callers found' from 'not looked for'?
+Build a searchable map of a Rails application by combining source code, database structure
+and relationships resolved at runtime.
+Make it possible to follow dependencies in both directions and understand the impact of change.
+Can a reader tell 'no callers found' from 'not looked for'?
 
 ## Read before editing
 
