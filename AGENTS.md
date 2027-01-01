@@ -4,6 +4,12 @@ Woods is a Ruby gem that boots Rails, extracts the application's resolved runtim
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) for shared policy and [CLAUDE.md](CLAUDE.md) for architecture and implementation gotchas.
 
+## Mission
+
+Help people and agents trace problems to their causes and changes to their effects. Show the evidence and its limits.
+
+Build a searchable map of a Rails application by combining source code, database structure and relationships resolved at runtime. Make it possible to follow dependencies in both directions and understand the impact of change. Can a reader tell 'no callers found' from 'not looked for'?
+
 ## Read before editing
 
 1. Run `git status --short --branch` and `git diff HEAD`; preserve unrelated changes.
