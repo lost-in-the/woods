@@ -1140,7 +1140,7 @@ RSpec.describe Woods::Extractors::CachingExtractor do
 
     ['while false; store = nil; end', 'until true; store = nil; end', 'while ready?; store = nil; end',
      'false && (store = nil)', 'true || (store = nil)', 'ready? && (store = nil)', 'ready? || (store = nil)',
-     '[].each { store = nil }'].each do |expression|
+     '[].each { store = nil }', 'item&.tap { store = nil }'].each do |expression|
       it "retains the incoming cache store when a write may be skipped in #{expression}" do
         calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
           store = Primary.cache_store
@@ -1150,6 +1150,27 @@ RSpec.describe Woods::Extractors::CachingExtractor do
 
         expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq([['"hit"', 'Primary.cache_store']])
       end
+    end
+
+    %w[tap then yield_self].each do |method|
+      it "applies captured writes from an unconditional #{method} block" do
+        calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+          store = Primary.cache_store
+          Object.new.#{method} { store = nil }
+          store&.read(:stale)
+        RUBY
+
+        expect(calls).to be_empty
+      end
+    end
+
+    it 'visits the receiver before a tap block and keeps block parameters local' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        (store = Primary.cache_store).tap { |store| store = nil }
+        store.read("after")
+      RUBY
+
+      expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq([['"after"', 'Primary.cache_store']])
     end
 
     it 'skips unreachable reads and applies mandatory writes' do

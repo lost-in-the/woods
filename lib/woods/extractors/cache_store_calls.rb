@@ -406,7 +406,6 @@ module Woods
       def dispatch_op(action, node, stack, bound, scope, entries)
         case action
         when :visit then push_visit(stack, node, bound, scope, entries) if node
-        when :visit_deferred_block then push_block_visit(stack, node, deferred: true) if node
         when :bind_local then bind_local_node(node, bound, scope)
         when :clear_local then scope.write(node.name, nil)
         when :capture_local_value then capture_local_value(node, bound, scope)
@@ -609,11 +608,15 @@ module Woods
 
       def push_block_visit(stack, node, deferred:)
         stack << [deferred ? :pop_deferred : :join_branches]
+        push_block_frame(stack, node)
+        stack << [deferred ? :push_deferred : :push_branch]
+      end
+
+      def push_block_frame(stack, node)
         stack << [:pop_block]
         stack << [:visit, node.body]
         stack << [:visit, node.parameters]
         stack << [:push_block, node]
-        stack << [deferred ? :push_deferred : :push_branch]
       end
 
       def push_multi_write(stack, node)
@@ -634,16 +637,21 @@ module Woods
       end
 
       def push_call_children(stack, node)
-        return push_children(stack, node) unless deferred_block_call?(node)
+        return push_children(stack, node) unless node.block.is_a?(Prism::BlockNode)
 
-        stack << [:visit_deferred_block, node.block]
+        if deferred_block_call?(node)
+          push_block_visit(stack, node.block, deferred: true)
+        elsif %i[tap then yield_self].include?(node.name) && node.arguments.nil? && !node.safe_navigation?
+          # Kernel yields once. Keep the lexical frame without a skipped branch.
+          push_block_frame(stack, node.block)
+        else
+          stack << [:visit, node.block]
+        end
         stack << [:visit, node.arguments]
         stack << [:visit, node.receiver]
       end
 
       def deferred_block_call?(node)
-        return false unless node.block.is_a?(Prism::BlockNode)
-
         recv = node.receiver&.slice&.delete_prefix('::')
         ((recv.nil? || recv == 'Kernel') && %i[lambda proc].include?(node.name)) ||
           (node.name == :new && recv == 'Proc')
@@ -974,7 +982,7 @@ module Woods
         node
       end
       private_class_method :walk_node, :dispatch_op, :bind_local_node, :push_visit, :push_isolated_body,
-                           :push_def_body, :push_block_visit, :push_multi_write, :push_call_children,
+                           :push_def_body, :push_block_frame, :push_block_visit, :push_multi_write, :push_call_children,
                            :deferred_block_call?, :push_children, :bind_multi_write_locals, :positional_multi_write?,
                            :clear_multi_write_locals, :capture_local_value,
                            :local_value, :literal_value, :constructor_truthiness,
