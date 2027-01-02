@@ -186,6 +186,59 @@ older readers do not understand the new checkpoint policy.
 
 ---
 
+## Hybrid LTR retrieval
+
+Hybrid LTR combines vector search with field-aware BM25 lexical search for open-ended queries.
+It uses your configured embedding provider and vector store without additional runtime gems.
+The default mode remains `:semantic`.
+
+To enable hybrid LTR for the MCP server, run this command.
+
+```bash
+WOODS_RETRIEVAL_MODE=hybrid_ltr bundle exec woods-mcp-start ./tmp/woods
+```
+
+For a Ruby-built retriever, set `config.retrieval_mode = :hybrid_ltr`.
+After restart, verify `woods_status.retriever.mode` and `woods_status.features.retrieval_mode` report `hybrid_ltr`.
+
+### How Woods ranks candidates
+
+1. **Combine the search results.**
+   Woods runs vector search and BM25 search with `Retrieval::LexicalIndex`.
+   The in-memory vector store filters excluded types before cosine scoring.
+   Woods groups `#chunk_N` vectors by base unit ID and combines ranks using reciprocal rank fusion (RRF, `k = 60`).
+   The candidate limit is one third of the units remaining after type exclusions, rounded down and clamped to 15–50.
+   Direct symbol lookups, graph traversals and within-type vector fallbacks keep their existing search paths.
+2. **Rerank the candidates.**
+   `Retrieval::LtrScorer` applies fixed weights to 21 features in Ruby.
+   These include RRF, search scores and rank gaps, Git recency, PageRank, token estimates, chunk counts and unit type.
+   Type weights can lower a unit’s rank without excluding its type.
+   Chunk counts include only eligible vector hits returned for the unit.
+   A lexical-only match has zero vector hits, including in scoped searches and durable stores.
+
+### How Woods selects the weight profile
+
+Woods checks the model name case-insensitively before using configured dimensions.
+It uses the first matching rule without making a network request.
+
+1. A model name containing `bge-m3` selects `bge_m3`.
+2. A model name containing `nomic-embed` selects `nomic`, even at 1024 dimensions or more.
+3. For other names, at least 1024 configured dimensions select `bge_m3`.
+4. Otherwise Woods uses `nomic`, including when the dimension count is unavailable.
+
+### How Woods packs context
+
+Hybrid LTR defaults to 3800 tokens unless you set `config.max_context_tokens`.
+A per-call `budget:` overrides that setting.
+
+For full evidence, `ContextAssembler` uses `budget_aware_packing: true` to keep the top candidate first.
+When other candidates follow, a section budget of 4000 tokens or fewer can limit how much of the first unit fits.
+With at least 1500 tokens left, Woods reserves 600 tokens and caps the truncated unit at 65% of the section budget.
+It defers later units that are too large so smaller units can fit in full.
+If space remains, it uses that space for a truncated copy of the first deferred unit.
+
+---
+
 ## Embedding-free lexical retrieval
 
 Opt into ranked retrieval over an extract-only published index:
@@ -271,7 +324,7 @@ Parameters:
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `query` | string | required | Natural-language question |
-| `budget` | integer | 8000 | Token budget for context assembly |
+| `budget` | integer | 8000 (`3800` in `:hybrid_ltr`) | Token budget for context assembly |
 
 The tool returns a formatted context string ready for use in a prompt, along with source attributions. Use `search` for exact name/pattern lookups; use `codebase_retrieve` for conceptual or behavioral questions.
 
@@ -404,20 +457,21 @@ introduced by this deprecation.
 
 ### `max_context_tokens`
 
-Sets the default token budget for context assembly. Default: `8000`. Builder
-captures this value when constructing semantic or lexical retrievers, including
-cached retrievers. The `budget` parameter on `codebase_retrieve` and
-`Retriever#retrieve` overrides it per call; omitted and explicitly equal budgets
-share a cache entry. Changing configuration affects newly constructed retrievers.
-Direct `Retriever.new` callers can pass `default_budget:`; otherwise they retain
-8000. Custom MCP collaborators without `default_budget` also retain the legacy
-8000 fallback.
+The default context budget is `8000` tokens, or `3800` in `:hybrid_ltr` mode.
+An explicit `max_context_tokens` value overrides either default.
+Builder captures the budget when it creates a semantic, hybrid LTR, or lexical retriever, including cached retrievers.
+Configuration changes apply to newly built retrievers.
+Direct callers of `Retriever.new` can pass `default_budget:` to override the same defaults.
+Custom MCP collaborators without `default_budget` retain the `8000` fallback.
 
-The setting applies to the serving process's configuration. It is not embedded
-in `woods.json`; a standalone MCP process that does not load the host initializer
-uses its own default unless a tool call supplies `budget`. Token accounting uses
-the configured estimator, and very small budgets can still include formatting
-overhead.
+Pass `budget` to `codebase_retrieve` or `Retriever#retrieve` to override the budget for one call.
+An omitted budget and an explicit budget equal to the default share a cache entry.
+
+The serving process reads its own configuration.
+Woods does not store this setting in `woods.json`.
+A standalone MCP process that skips the host initializer uses its own default unless a call supplies `budget`.
+The configured estimator counts tokens.
+Formatting overhead can still affect very small budgets.
 
 ```ruby
 config.max_context_tokens = 12_000  # More context per retrieval

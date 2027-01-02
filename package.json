@@ -2,9 +2,9 @@
   "name": "woods-release-audit",
   "private": true,
   "engines": {
-    "node": ">=22.19.0"
+    "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
   },
   "devDependencies": {
-    "@modelcontextprotocol/inspector": "2.13.0"
+    "@modelcontextprotocol/inspector": "2.22.0"
   }
 }

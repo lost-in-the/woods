@@ -4,6 +4,7 @@ require 'spec_helper'
 require 'tmpdir'
 require 'json'
 require 'fileutils'
+require 'digest'
 require 'open3'
 
 # Booted-app extraction test (#136). Boots the minimal Rails app under
@@ -844,7 +845,7 @@ RSpec.describe 'Booted-app extraction', :booted_app do
     end
   end
 
-  describe 'action-specific route dispatch (WDS-271)' do
+  describe 'action-specific route dispatch' do
     it 'publishes resolved target_member across graph, reverse_via, PublishedIndex, traversal, and path' do
       require 'woods/published_index'
       require 'woods/mcp/path_tool'
@@ -899,25 +900,25 @@ RSpec.describe 'Booted-app extraction', :booted_app do
     end
 
     it 'resolves inherited, concern, dynamic, missing, unresolved, and non-controller routes and stays fresh on edit' do
-      concern_rel = 'app/controllers/concerns/wds271_dispatch_concern.rb'
-      base_rel = 'app/controllers/wds271_base_controller.rb'
-      child_rel = 'app/controllers/wds271_items_controller.rb'
-      dynamic_rel = 'app/controllers/wds271_dynamic_controller.rb'
-      dynamic_view_rel = 'app/views/wds271_dynamic/anything.html.erb'
+      concern_rel = 'app/controllers/concerns/probe_dispatch_concern.rb'
+      base_rel = 'app/controllers/probe_base_controller.rb'
+      child_rel = 'app/controllers/probe_items_controller.rb'
+      dynamic_rel = 'app/controllers/probe_dynamic_controller.rb'
+      dynamic_view_rel = 'app/views/probe_dynamic/anything.html.erb'
       concern_path = Rails.root.join(concern_rel).to_s
       base_path = Rails.root.join(base_rel).to_s
       child_path = Rails.root.join(child_rel).to_s
       dynamic_path = Rails.root.join(dynamic_rel).to_s
       dynamic_view_path = Rails.root.join(dynamic_view_rel).to_s
-      inc_dir = Dir.mktmpdir('woods_wds271_inc')
-      full_dir = Dir.mktmpdir('woods_wds271_full')
+      inc_dir = Dir.mktmpdir('woods_probe_inc')
+      full_dir = Dir.mktmpdir('woods_probe_full')
 
       FileUtils.mkdir_p(File.dirname(concern_path))
       FileUtils.mkdir_p(File.dirname(dynamic_view_path))
       File.write(concern_path, <<~RUBY)
         # frozen_string_literal: true
 
-        module Wds271DispatchConcern
+        module ProbeDispatchConcern
           extend ActiveSupport::Concern
 
           def from_concern
@@ -928,7 +929,7 @@ RSpec.describe 'Booted-app extraction', :booted_app do
       File.write(base_path, <<~RUBY)
         # frozen_string_literal: true
 
-        class Wds271BaseController < ApplicationController
+        class ProbeBaseController < ApplicationController
           def from_parent
             head :ok
           end
@@ -937,8 +938,8 @@ RSpec.describe 'Booted-app extraction', :booted_app do
       File.write(child_path, <<~RUBY)
         # frozen_string_literal: true
 
-        class Wds271ItemsController < Wds271BaseController
-          include Wds271DispatchConcern
+        class ProbeItemsController < ProbeBaseController
+          include ProbeDispatchConcern
 
           def own_action
             head :ok
@@ -948,7 +949,7 @@ RSpec.describe 'Booted-app extraction', :booted_app do
       File.write(dynamic_path, <<~RUBY)
         # frozen_string_literal: true
 
-        class Wds271DynamicController < ApplicationController
+        class ProbeDynamicController < ApplicationController
           def action_missing(_name)
             head :ok
           end
@@ -962,57 +963,57 @@ RSpec.describe 'Booted-app extraction', :booted_app do
       load dynamic_path
 
       Rails.application.routes.draw do
-        get '/wds271/own', to: 'wds271_items#own_action'
-        get '/wds271/parent', to: 'wds271_items#from_parent'
-        get '/wds271/concern', to: 'wds271_items#from_concern'
-        get '/wds271/missing', to: 'wds271_items#nonexistent'
-        get '/wds271/dynamic', to: 'wds271_dynamic#anything'
-        get '/wds271/ghost', to: 'wds271_ghost#index'
-        get '/wds271/redirect', to: redirect('/wds271/own')
+        get '/probe/own', to: 'probe_items#own_action'
+        get '/probe/parent', to: 'probe_items#from_parent'
+        get '/probe/concern', to: 'probe_items#from_concern'
+        get '/probe/missing', to: 'probe_items#nonexistent'
+        get '/probe/dynamic', to: 'probe_dynamic#anything'
+        get '/probe/ghost', to: 'probe_ghost#index'
+        get '/probe/redirect', to: redirect('/probe/own')
       end
 
       Woods::Extractor.new(output_dir: inc_dir).extract_all
       inc_payload = Woods::Generation.new(output_dir: inc_dir).payload_dir
       graph = JSON.parse(Woods::AtomicFile.read(File.join(inc_payload, 'dependency_graph.json')))
 
-      expect(graph['edges']['GET /wds271/own'].first['target_member']).to include(
+      expect(graph['edges']['GET /probe/own'].first['target_member']).to include(
         'kind' => 'action', 'name' => 'own_action', 'resolution' => 'resolved',
-        'owner' => 'Wds271ItemsController', 'defined_in' => 'Wds271ItemsController', 'file' => child_rel
+        'owner' => 'ProbeItemsController', 'defined_in' => 'ProbeItemsController', 'file' => child_rel
       )
-      expect(graph['edges']['GET /wds271/parent'].first['target_member']).to include(
+      expect(graph['edges']['GET /probe/parent'].first['target_member']).to include(
         'kind' => 'action', 'name' => 'from_parent', 'resolution' => 'resolved',
-        'owner' => 'Wds271BaseController', 'defined_in' => 'Wds271BaseController', 'file' => base_rel
+        'owner' => 'ProbeBaseController', 'defined_in' => 'ProbeBaseController', 'file' => base_rel
       )
-      expect(graph['edges']['GET /wds271/concern'].first['target_member']).to include(
+      expect(graph['edges']['GET /probe/concern'].first['target_member']).to include(
         'kind' => 'action', 'name' => 'from_concern', 'resolution' => 'resolved',
-        'owner' => 'Wds271DispatchConcern', 'defined_in' => 'Wds271DispatchConcern', 'file' => concern_rel
+        'owner' => 'ProbeDispatchConcern', 'defined_in' => 'ProbeDispatchConcern', 'file' => concern_rel
       )
-      expect(graph['edges']['GET /wds271/missing'].first['target_member']).to eq(
+      expect(graph['edges']['GET /probe/missing'].first['target_member']).to eq(
         'kind' => 'action', 'name' => 'nonexistent', 'resolution' => 'missing_action'
       )
-      expect(graph['nodes']).to have_key('wds271_dynamic/anything.html.erb')
-      expect(graph['edges']['GET /wds271/dynamic'].first['target_member']).to eq(
+      expect(graph['nodes']).to have_key('probe_dynamic/anything.html.erb')
+      expect(graph['edges']['GET /probe/dynamic'].first['target_member']).to eq(
         'kind' => 'action', 'name' => 'anything', 'resolution' => 'dynamic_action'
       )
-      expect(Woods::DependencyGraph.from_h(graph).edge_records('GET /wds271/dynamic').first[:target_member]).to eq(
+      expect(Woods::DependencyGraph.from_h(graph).edge_records('GET /probe/dynamic').first[:target_member]).to eq(
         kind: 'action', name: 'anything', resolution: 'dynamic_action'
       )
-      expect(graph['edges']['GET /wds271/ghost'].first['target_member']).to eq(
+      expect(graph['edges']['GET /probe/ghost'].first['target_member']).to eq(
         'kind' => 'action', 'name' => 'index', 'resolution' => 'unresolved_controller'
       )
-      expect(graph['edges']['GET /wds271/redirect (redirect)'].map { |edge| edge['via'] })
+      expect(graph['edges']['GET /probe/redirect (redirect)'].map { |edge| edge['via'] })
         .not_to include('route_dispatch')
 
       # Edit controller without touching config/routes.rb: remove `own_action`
       File.write(child_path, <<~RUBY)
         # frozen_string_literal: true
 
-        class Wds271ItemsController < Wds271BaseController
-          include Wds271DispatchConcern
+        class ProbeItemsController < ProbeBaseController
+          include ProbeDispatchConcern
         end
       RUBY
-      Wds271ItemsController.send(:remove_method, :own_action)
-      Wds271ItemsController.clear_action_methods! if Wds271ItemsController.respond_to?(:clear_action_methods!)
+      ProbeItemsController.send(:remove_method, :own_action)
+      ProbeItemsController.clear_action_methods! if ProbeItemsController.respond_to?(:clear_action_methods!)
 
       Woods::Extractor.new(output_dir: inc_dir).extract_changed([child_rel])
       Woods::Extractor.new(output_dir: full_dir).extract_all
@@ -1022,21 +1023,21 @@ RSpec.describe 'Booted-app extraction', :booted_app do
       full_after = JSON.parse(Woods::AtomicFile.read(File.join(Woods::Generation.new(output_dir: full_dir).payload_dir,
                                                                'dependency_graph.json')))
 
-      expect(inc_after['edges']['GET /wds271/own'].first['target_member']).to eq(
+      expect(inc_after['edges']['GET /probe/own'].first['target_member']).to eq(
         'kind' => 'action', 'name' => 'own_action', 'resolution' => 'missing_action'
       )
-      expect(inc_after['edges']['GET /wds271/own']).to eq(full_after['edges']['GET /wds271/own'])
-      expect(inc_after['edges']['GET /wds271/dynamic']).to eq(full_after['edges']['GET /wds271/dynamic'])
-      expect(inc_after['edges']['GET /wds271/dynamic'].first['target_member']).to eq(
+      expect(inc_after['edges']['GET /probe/own']).to eq(full_after['edges']['GET /probe/own'])
+      expect(inc_after['edges']['GET /probe/dynamic']).to eq(full_after['edges']['GET /probe/dynamic'])
+      expect(inc_after['edges']['GET /probe/dynamic'].first['target_member']).to eq(
         'kind' => 'action', 'name' => 'anything', 'resolution' => 'dynamic_action'
       )
-      expect(Woods::DependencyGraph.from_h(inc_after).edge_records('GET /wds271/dynamic').first[:target_member]).to eq(
+      expect(Woods::DependencyGraph.from_h(inc_after).edge_records('GET /probe/dynamic').first[:target_member]).to eq(
         kind: 'action', name: 'anything', resolution: 'dynamic_action'
       )
-      expect(inc_after['reverse_via']['Wds271ItemsController'])
-        .to eq(full_after['reverse_via']['Wds271ItemsController'])
+      expect(inc_after['reverse_via']['ProbeItemsController'])
+        .to eq(full_after['reverse_via']['ProbeItemsController'])
     ensure
-      %i[Wds271ItemsController Wds271BaseController Wds271DynamicController Wds271DispatchConcern].each do |const|
+      %i[ProbeItemsController ProbeBaseController ProbeDynamicController ProbeDispatchConcern].each do |const|
         Object.send(:remove_const, const) if Object.const_defined?(const)
       end
       FileUtils.rm_f([concern_path, base_path, child_path, dynamic_path, dynamic_view_path])
@@ -1090,6 +1091,7 @@ RSpec.describe 'Optional GraphQL extraction', :booted_app do
     expect(status.success?).to be(true), "#{error}\n#{output}"
     result = JSON.parse(output.lines.last.force_encoding('UTF-8'))
     expect(result.fetch('checks')).to include('three working schemas', 'schema source and metadata',
+                                              'healthy enum metadata comes from runtime reflection',
                                               'packaged MCP typed lookup and source search',
                                               'root promotion full/incremental equivalence',
                                               'root demotion full/incremental equivalence',
@@ -1224,12 +1226,15 @@ RSpec.describe 'Controller callbacks across Rails processes', :booted_app do
 end
 
 RSpec.describe 'Resolved filter applicability in a real Rails process (W-8)', :booted_app do
-  def published
+  before(:all) do
     script = File.expand_path('../fixtures/filter_applicability/boot.rb', __dir__)
     output, error, status = Open3.capture3(RbConfig.ruby, '-Ilib', script)
-    expect(status.success?).to be(true), error
-    JSON.parse(output.lines.last.force_encoding('UTF-8')).fetch('units')
+    raise "filter applicability fixture failed:\n#{error}" unless status.success?
+
+    @published = JSON.parse(output.lines.last.force_encoding('UTF-8')).fetch('units')
   end
+
+  attr_reader :published
 
   # The forgery-protection filters come from a framework macro; their owner
   # depends on whether the Rails version's Base already declares them.
@@ -1291,22 +1296,29 @@ RSpec.describe 'Resolved filter applicability in a real Rails process (W-8)', :b
 end
 
 RSpec.describe 'Controllers outside ActionController::Base, in a real Rails process', :booted_app do
-  def controller_lines
+  before(:all) do
+    @first_lines = capture_controller_lines
+  end
+
+  def capture_controller_lines
     script = File.expand_path('../fixtures/controller_runtime/boot.rb', __dir__)
     output, error, status = Open3.capture3(RbConfig.ruby, '-Ilib', script)
-    expect(status.success?).to be(true), error
+    raise "controller runtime fixture failed:\n#{error}" unless status.success?
+
     output.lines.grep(/\A\{/)
   end
 
+  def controller_lines
+    capture_controller_lines
+  end
+
   def extract_controllers
-    controller_lines.to_h { |line| JSON.parse(line).then { |unit| [unit['identifier'], unit] } }
+    @first_lines.to_h { |line| JSON.parse(line).then { |unit| [unit['identifier'], unit] } }
   end
 
   it 'emits byte-identical controller units from two independent boots' do
-    first = controller_lines
-
-    expect(first.size).to eq(4)
-    expect(controller_lines).to eq(first)
+    expect(@first_lines.size).to eq(4)
+    expect(controller_lines).to eq(@first_lines)
   end
 
   it 'indexes ActionController::Metal controllers as metal controller units with their own actions' do

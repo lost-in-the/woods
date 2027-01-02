@@ -240,17 +240,21 @@ RSpec.describe Woods::GemMapper do
   end
 
   it 'records its writer version when loaded as a standalone mapper (#323)' do
-    standalone_dir = Dir.mktmpdir('woods_self_map_standalone')
-    script = <<~RUBY
-      require 'woods/gem_mapper'
-      Woods::GemMapper.new(root: ARGV[0], output_dir: ARGV[1]).map!
-      payload = Woods::Generation.new(output_dir: ARGV[1]).payload_dir
-      puts JSON.parse(File.read(payload.join('manifest.json'))).fetch('woods_version')
-    RUBY
-    out, err, status = Open3.capture3(RbConfig.ruby, '-I', File.join(root, 'lib'), '-e', script, root, standalone_dir)
-    expect(status).to be_success, err
-    expect(out.strip).to eq(Woods::VERSION)
-  ensure
-    FileUtils.rm_rf(standalone_dir)
+    Dir.mktmpdir('woods_self_map_standalone') do |dir|
+      sample_root = File.join(dir, 'repo')
+      standalone_dir = File.join(dir, 'out')
+      FileUtils.mkdir_p(File.join(sample_root, 'lib/woods'))
+      File.write(File.join(sample_root, 'lib/woods/sample.rb'), "module Woods\n  class Sample; end\nend\n")
+      script = <<~RUBY
+        require 'woods/gem_mapper'
+        Woods::GemMapper.new(root: ARGV[0], output_dir: ARGV[1]).map!
+        payload = Woods::Generation.new(output_dir: ARGV[1]).payload_dir
+        puts JSON.parse(File.read(payload.join('manifest.json'))).fetch('woods_version')
+      RUBY
+      out, err, status = Open3.capture3(RbConfig.ruby, '-I', File.join(root, 'lib'), '-e', script,
+                                        sample_root, standalone_dir)
+      expect(status).to be_success, err
+      expect(out.strip).to eq(Woods::VERSION)
+    end
   end
 end

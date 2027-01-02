@@ -19,6 +19,7 @@ RSpec.describe 'Puma-managed watcher lifecycle' do
   around do |example|
     Dir.mktmpdir('woods-puma-') do |root|
       @root = root
+      @socket_dir = allocate_socket_dir(root)
       @server = nil
       FileUtils.mkdir_p(File.join(root, 'bin'))
       File.write(File.join(root, 'bin/woods-watch'), wrapper)
@@ -26,7 +27,18 @@ RSpec.describe 'Puma-managed watcher lifecycle' do
     ensure
       warn File.read(log_path) if example.exception && File.file?(log_path)
       stop_server
+      FileUtils.rm_rf(@socket_dir) if @socket_dir && @socket_dir != @root
     end
+  end
+
+  # Unix domain sockets cap path length at 104 bytes on macOS and 108 on Linux.
+  # When a deep TMPDIR would push `control.sock` near that limit, keep sockets
+  # in a short private directory under `/tmp` while leaving the app root intact.
+  def allocate_socket_dir(root)
+    return root if File.join(root, 'control.sock').bytesize <= 96
+
+    base = File.directory?('/tmp') && File.writable?('/tmp') ? '/tmp' : Dir.tmpdir
+    Dir.mktmpdir('wp-', base)
   end
 
   def wrapper
@@ -43,12 +55,12 @@ RSpec.describe 'Puma-managed watcher lifecycle' do
   def launch(configuration: '', env: {}, args: [], guarded: false)
     config = <<~RUBY_CONFIG
       directory #{@root.inspect}
-      bind #{"unix://#{@root}/puma.sock".inspect}
+      bind #{"unix://#{@socket_dir}/puma.sock".inspect}
       threads 0, 2
       workers 0
       # Puma's own signal handler can wedge its graceful shutdown (see #control_puma),
       # so the examples trigger stop and restart through the control app.
-      activate_control_app #{"unix://#{@root}/control.sock".inspect}, no_token: true
+      activate_control_app #{"unix://#{@socket_dir}/control.sock".inspect}, no_token: true
       # Workers receive TERM as a real signal and hit the same wedge, so let
       # the master KILL a stuck one well inside the spec's own stop timeout.
       worker_shutdown_timeout 3
@@ -87,7 +99,7 @@ RSpec.describe 'Puma-managed watcher lifecycle' do
   #   after the master was killed while a forked child still holds its socket
   def control_puma(command)
     Timeout.timeout(5) do
-      UNIXSocket.open(File.join(@root, 'control.sock')) do |client|
+      UNIXSocket.open(File.join(@socket_dir, 'control.sock')) do |client|
         client.write("GET /#{command} HTTP/1.0\r\n\r\n")
         client.read
       end
@@ -98,10 +110,10 @@ RSpec.describe 'Puma-managed watcher lifecycle' do
   end
 
   def request
-    return '' unless File.socket?(File.join(@root, 'puma.sock'))
+    return '' unless File.socket?(File.join(@socket_dir, 'puma.sock'))
 
     Timeout.timeout(2) do
-      UNIXSocket.open(File.join(@root, 'puma.sock')) do |socket|
+      UNIXSocket.open(File.join(@socket_dir, 'puma.sock')) do |socket|
         socket.write("GET / HTTP/1.0\r\nHost: localhost\r\n\r\n")
         socket.read
       end

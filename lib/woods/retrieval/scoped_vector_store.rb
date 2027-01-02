@@ -15,6 +15,10 @@ module Woods
         @scope = scope
       end
 
+      def snapshot_version
+        @store.snapshot_version if @store.respond_to?(:snapshot_version)
+      end
+
       def search(query_vector, limit: 10, filters: {})
         unless @store.respond_to?(:supports_id_filter?) && @store.supports_id_filter?
           raise Scope::InvalidScopeError, 'vector adapter does not support complete ID-scoped search'

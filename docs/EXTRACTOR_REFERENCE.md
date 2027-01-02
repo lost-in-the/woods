@@ -1554,10 +1554,15 @@ expanded mailer and schedule identities in an existing index.
 
 ### MigrationExtractor
 
-**What it captures:** ActiveRecord migration files from `db/migrate`. Extracts DDL metadata, affected tables, risk indicators, and reversibility.
+**What it captures:** ActiveRecord migration files from `db/migrate` and multi-DB `db/?*_migrate` directories.
+Extracts DDL metadata, affected tables, risk indicators, and reversibility.
 
 **Key details:**
-- Scans `db/migrate/*.rb`
+- Scans `db/migrate/*.rb` and `db/?*_migrate/*.rb`, which requires a nonempty database name for secondary directories.
+  Primary migrations in `db/migrate` keep their bare class-name identifier, such as `CreateEvents`.
+  Secondary migrations in `db/<name>_migrate` get a stable `<name>:<ClassName>` ID, such as `billing:CreateEvents`.
+  They also record the database name in `metadata[:database]`.
+  The prefix keeps same-named migrations across databases distinct without relaxing the collision guard.
 - Extracts: tables created/dropped/modified, columns added/removed, indexes, references
 - Risk indicators: data migrations (manual SQL or bulk updates), irreversible operations (`remove_column` without type), `execute` calls with raw SQL
 - **Table edges resolve against the live schema.** Every table a migration creates, alters, drops or references gets a `via: :migrates` edge to that table's `database_table` unit. A model edge (`via: :table_name` for a changed table, `via: :reference` for a referenced one) is kept only when a model owns the table today, and it names that owner. No class name is derived from a table name, so a migration for a renamed or removed model no longer carries a dangling model edge.
@@ -1643,7 +1648,11 @@ namespace.
 - Edges: table → table for each foreign key (`via: :foreign_key`). Inbound: model → table (`via: :table`), migration → table (`via: :migrates`), view → table (`via: :view_source`), external consumer → table (`via: :reads_table`, `via: :writes_table`)
 - The unit has no `file_path`. The live schema is its source
 - Table units score zero in PageRank and are left out of the hub, orphan, dead-end and cross-database lists. `graph_analysis.json` lists tables no model reads under `unmodelled_tables`
-- Incremental runs re-run the extractor wholesale, together with migrations, database views and external consumers, when a schema dump, a file under `db/migrate`, or a file under `app/models` changes. A model whose `table` edge then disagrees with the live schema is re-extracted; other models are left alone. **A schema change applied with no file change needs a full extraction**
+- Incremental runs refresh the entire extractor on changes to schema dumps or files in `db/migrate` or `db/?*_migrate`.
+  Changes to files under `app/models` can also trigger this refresh.
+  The same refresh re-runs migrations, database views and external consumers.
+  A model whose `table` edge then disagrees with the live schema is re-extracted; other models are left alone.
+  **A schema change applied with no file change needs a full extraction**
 - On Rails 6.0 there is no `connection_db_config`; the database name comes from the pool's connection specification matched against the configured databases. That path is untested in CI
 
 ---
@@ -1677,7 +1686,10 @@ namespace.
   A class that is not loaded gives `unanalysed: class not loaded`; no definition is read by name.
   Same-name definitions on one line are told apart as model callbacks' are.
   When nothing tells them apart, the reason is also `not defined in the model or its concerns`.
-- Returns an array from the file method (like `ScheduledJobExtractor`), cannot be used in the incremental file-based dispatch map; incremental re-extraction re-runs it wholesale on any `.rb` change under the model directories it scans, and on a schema change (`db/schema.rb`, `db/structure.sql`, `db/migrate/**`), since a callback's columns written depend on the columns
+- The file method returns an array, like `ScheduledJobExtractor`, so it cannot use incremental file-based dispatch.
+  Any `.rb` change under the scanned model directories triggers a wholesale refresh.
+  Changes to `db/schema.rb`, `db/structure.sql`, `db/migrate/**` or `db/?*_migrate/**` also trigger a wholesale refresh.
+  This keeps the recorded columns written by callbacks aligned with the schema.
 
 ---
 
@@ -1703,7 +1715,26 @@ namespace.
 **Key details:**
 - Scans controllers, models, and `.erb`, `.haml`, and `.jbuilder` view files (`Woods::Extractors::TemplateExtensions::SCANNED`, derived from `ViewTemplateExtractor::ENGINES`, so a newly registered engine is scanned too). Slim views are not scanned.
 - Recognizes ERB/HAML `cache_if`/`cache_unless` and jbuilder `json.cache!`/`json.cache_if!` blocks as fragment caching
-- Records calls on cache stores a Ruby file obtains itself (`Woods::Extractors::CacheStoreCalls`). A store expression is `X.cache_store(...)` (X not `config`), `ActiveSupport::Cache.lookup_store(...)`, `ActiveSupport::Cache::*Store.new(...)`, or an `||`/`or` with a store on either side. A receiver is a store when it is a local, instance or class variable, or constant assigned from one; a method that returns one, assigns one, or reads a bound variable; an `attr_reader`/`attr_accessor` of a bound instance variable; a forwarder or alias of such a method; or a store expression chained directly. Their `read`, `write`, `fetch`, `delete`, and `exist?` calls are recorded like `Rails.cache` calls, plus `store` (the receiver at the call site) and `store_origin` (the store expression it was first bound from, up to 120 characters), and count as low-level caching. Binding is per file and by name, not by scope.
+- Records calls on cache stores a Ruby file obtains itself (`Woods::Extractors::CacheStoreCalls`).
+  Store expressions include `X.cache_store(...)` (not `config.cache_store`), `ActiveSupport::Cache.lookup_store(...)`,
+  `ActiveSupport::Cache::*Store.new(...)`, and an `||` or `or` expression with a store on either side.
+  The scanner follows direct calls, assignments, and helpers that return or forward a known store.
+  Their `read`, `write`, `fetch`, `delete`, and `exist?` calls count as low-level caching, like `Rails.cache` calls.
+  The result also records `store` (the receiver) and `store_origin` (the binding expression, up to 120 characters).
+- Locals follow lexical scope, while instance variables, class variables, and constants are matched by name in the file.
+  After a conditional, the scanner keeps a possible cache store from either branch.
+  When both branches assign different stores, it reports the first store in source order.
+  A loop can carry a store from one iteration to a later read, even through several local assignments.
+  The scanner reports each call site once.
+  It uses literal counts for integer `times` and literal array `each` or `for` loops without splats.
+  Other iterators may skip their blocks, and the scanner cannot infer how often arbitrary methods yield.
+  Treat a reported call as a possible use, not proof that a particular input reaches it.
+  A rescue clause can see a store from before the protected body or one assigned before a later statement raised.
+  The scanner keeps the successful path separate when checking an `else` clause.
+  Helper methods and aliases are matched within the same declaration body and receiver side.
+  Rails callback blocks such as `after_commit`, `before_save`, and `before_action` look up instance helpers.
+  A block that changes `self`, such as `other.instance_exec`, retains captured locals but drops outer helper lookup.
+  The scanner does not resolve class reopenings, inherited methods, or dynamic receivers.
 - Ignores cache calls inside comments (`Woods::Extractors::CommentBlanking`): Ruby `#` and `=begin`/`=end` in `.rb` and `.jbuilder`, ERB `<%# %>` and `<% # ... %>`, and HAML `-#` blocks and `- # ...` lines. A file whose only cache calls are commented out is not a caching unit. Dependency scans skip comments too, as in every other extractor.
 - Extracts: fragment `cache` blocks, `caches_action`, `Rails.cache` `fetch`/`read`/`write`/`delete`/`exist?` calls, TTLs, and cache keys. Expiry calls (`expire_fragment`, `expire_action`) are not read.
 - Each `metadata.cache_calls` entry has `type`, `key_pattern`, `ttl`, and `options`, read by parsing that call's own arguments with Prism (`Woods::Extractors::CacheCallArguments`):

@@ -19,10 +19,13 @@ require 'rbconfig'
 require 'tmpdir'
 
 require_relative 'parallel_rspec'
+require_relative 'parallel_tmpdir'
 
 ROOT = ParallelRspec::ROOT
 REPORT_DIR = File.expand_path(ENV.fetch('WOODS_PARALLEL_REPORT_DIR', File.join(ROOT, 'tmp', 'parallel')))
+TIMINGS_DIR = File.join(REPORT_DIR, 'timings')
 COVERAGE_DIR = File.expand_path(ENV.fetch('WOODS_COVERAGE_DIR', File.join(ROOT, 'coverage')))
+TIMING_FORMATTER = File.join(ROOT, 'script', 'parallel_rspec_timing_formatter.rb')
 
 def update_timings(report_paths)
   abort 'usage: script/parallel-rspec --update-timings REPORT.json [REPORT.json ...]' if report_paths.empty?
@@ -33,8 +36,12 @@ end
 
 def shard_command(index, files)
   report = File.join(REPORT_DIR, "rspec-#{index}.json")
-  [RbConfig.ruby, File.join(ROOT, 'bin', 'rspec'), '--options', File::NULL, '--require', 'spec_helper',
-   '--format', 'progress', '--format', 'json', '--out', report, *files]
+  timing_report = File.join(TIMINGS_DIR, "rspec-#{index}.json")
+  yjit = ParallelTmpdir.yjit_flags(enabled: !ENV['COVERAGE'])
+  [RbConfig.ruby, *yjit, File.join(ROOT, 'bin', 'rspec'), '--options', File::NULL, '--require', 'spec_helper',
+   '--require', TIMING_FORMATTER, '--format', 'progress',
+   '--format', 'json', '--out', report,
+   '--format', 'ParallelRspecTimingFormatter', '--out', timing_report, *files]
 end
 
 def start_shards(groups, tmp_base)
@@ -126,14 +133,15 @@ if ARGV.first == '--update-timings'
 end
 
 count = Integer(ENV.fetch('WOODS_PARALLEL_PROCESSES', '4'))
+abort "WOODS_PARALLEL_PROCESSES must be positive (got #{count})" unless count.positive?
 timings = File.exist?(ParallelRspec::TIMINGS_PATH) ? ParallelRspec.read_json(ParallelRspec::TIMINGS_PATH) : {}
 groups = ParallelRspec.split(ParallelRspec.spec_files(ARGV), timings, count)
 abort 'no spec files found' if groups.empty?
 
 FileUtils.rm_rf(REPORT_DIR)
-FileUtils.mkdir_p(REPORT_DIR)
+FileUtils.mkdir_p(TIMINGS_DIR)
 FileUtils.rm_rf(COVERAGE_DIR) if ENV['COVERAGE']
-tmp_base = Dir.mktmpdir('woods-parallel')
+tmp_base = ParallelTmpdir.create_base(prefix: 'w-u-')
 begin
   puts "Running #{groups.sum(&:size)} spec files in #{groups.size} processes"
   shards = start_shards(groups, tmp_base)

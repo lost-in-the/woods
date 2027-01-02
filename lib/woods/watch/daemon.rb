@@ -137,17 +137,15 @@ module Woods
       # missed beats.
       HEARTBEAT_INTERVAL = Status::STALE_AFTER / 3.0
 
-      # How long shutdown waits for the heartbeat thread to notice
-      # @stop_reason and exit on its own before falling back to Thread#kill.
+      # How long shutdown waits for the heartbeat thread to finish in-flight
+      # work and exit cooperatively after being signaled, before falling back
+      # to Thread#kill.
       #
       # This is not the correctness backstop — #process's own `ensure`
       # re-merges a batch the heartbeat had drained regardless of whether it
-      # exits cooperatively or gets killed, so a short window is enough. Most
-      # of the time the heartbeat is parked in its own `sleep(heartbeat_tick)`
-      # (up to HEARTBEAT_INTERVAL, minutes, when idle_timeout is unset) and
-      # will not wake up to see @stop_reason inside any bounded wait — this
-      # only pays off when it happens to already be near the end of a cycle,
-      # which most daemon cycles are (a single-file cycle is milliseconds).
+      # exits cooperatively or gets killed, so a short window is enough. An
+      # idle heartbeat parked in {#wait_heartbeat_tick} wakes immediately when
+      # {#stop_heartbeat} signals its condition variable.
       HEARTBEAT_SHUTDOWN_TIMEOUT = 2
 
       # Native registration or a polling baseline must finish before catch-up.
@@ -435,8 +433,13 @@ module Woods
       # @return [void]
       def stop_heartbeat(heartbeat)
         return unless heartbeat
+        return if forked_from_run?
 
-        heartbeat.join(HEARTBEAT_SHUTDOWN_TIMEOUT) || heartbeat.kill
+        @heartbeat_mutex.synchronize do
+          @heartbeat_stopping = true
+          @heartbeat_wake.broadcast
+        end
+        heartbeat.join(HEARTBEAT_SHUTDOWN_TIMEOUT) || heartbeat.kill&.join
       end
 
       # What this batch demands, with two escalations applied. An app that
@@ -480,7 +483,7 @@ module Woods
       # batch, so a declared-root edit lands on its own and not only when an
       # `app/` edit happens to share its debounce window (F15, N-ra-1).
       def declared_root_change?(relative_paths)
-        rules = InputRules.for_index(@output_dir)
+        rules = InputRules.for_index(@output_dir, root: @root)
         return false if rules.extra_roots.empty?
 
         relative_paths.any? { |path| rules.declared_root_ruby?(path) }
@@ -523,9 +526,12 @@ module Woods
       # @param absolute_paths [Array<String>]
       # @return [Array<String>] the reload-class paths the once loader owns
       def once_owned_paths(absolute_paths)
+        rules = nil
         absolute_paths.select do |path|
-          @policy.classify(ChangeSet.new(paths: [path], root: @root).relative_paths.first) == :reload &&
-            @reloader.once_owned?(path)
+          relative = ChangeSet.new(paths: [path], root: @root).relative_paths.first
+          reloadable = @policy.classify(relative) == :reload ||
+                       (rules ||= InputRules.for_index(@output_dir, root: @root)).declared_root_ruby?(relative)
+          reloadable && @reloader.once_owned?(path)
         end
       end
 
@@ -553,6 +559,9 @@ module Woods
         @drain_mutex = Mutex.new
         @retry_thread = nil
         @watcher_ready = Queue.new
+        @heartbeat_mutex = Mutex.new
+        @heartbeat_wake = ConditionVariable.new
+        @heartbeat_stopping = false
       end
 
       # Wait out the debounce window so events that land during it join the
@@ -888,10 +897,11 @@ module Woods
       #
       # @return [Thread]
       def start_heartbeat
+        @heartbeat_mutex.synchronize { @heartbeat_stopping = false }
         Thread.new do
           loop do
-            sleep(heartbeat_tick)
-            break if @stop_reason
+            wait_heartbeat_tick
+            break if @heartbeat_stopping || @stop_reason
 
             if idle_expired?
               @logger.info("[Woods] watch: idle for #{@idle_timeout}s — exiting")
@@ -979,6 +989,18 @@ module Woods
         ticks = [HEARTBEAT_INTERVAL]
         ticks << (@idle_timeout / 4.0) if @idle_timeout.to_f.positive?
         [ticks.min, 0.05].max
+      end
+
+      def wait_heartbeat_tick
+        deadline = monotonic_now + heartbeat_tick
+        @heartbeat_mutex.synchronize do
+          until @heartbeat_stopping || @stop_reason
+            remaining = deadline - monotonic_now
+            break unless remaining.positive?
+
+            @heartbeat_wake.wait(@heartbeat_mutex, remaining)
+          end
+        end
       end
 
       def idle_expired?
@@ -1311,7 +1333,7 @@ module Woods
       end
 
       def actionable_paths(change_set)
-        rules = InputRules.for_index(@output_dir)
+        rules = InputRules.for_index(@output_dir, root: @root)
         change_set.absolute_paths.select do |path|
           relative = change_set.relativize(path)
           @policy.classify(relative) != :ignore || rules.declared_root_ruby?(relative)
@@ -1907,33 +1929,61 @@ module Woods
         # class as it was at boot while publishing the new source (F14). The
         # loader is asked through `cpath_expected_at` where it exists
         # (Zeitwerk >= 2.6.2; the Rails 6.0 floor may run older), and the
-        # configured once paths answer otherwise, or when the file is gone.
+        # registered or configured once paths answer when the file is gone.
         #
         # @param absolute_path [String]
         # @return [Boolean]
         def once_owned?(absolute_path)
           return false unless defined?(Rails) && Rails.application
 
-          answer = once_loader_answer(absolute_path)
-          return answer unless answer.nil?
+          loader = once_loader
+          direct = once_loader_answer(loader, absolute_path)
+          return true if direct
 
-          Array(Rails.application.config.autoload_once_paths).map(&:to_s)
-                                                             .any? { |dir| absolute_path.start_with?("#{dir}#{File::SEPARATOR}") }
+          registered_once_path?(loader, absolute_path, direct)
         rescue StandardError
           false
         end
 
         private
 
+        def once_loader
+          Rails.autoloaders.once if Rails.respond_to?(:autoloaders) && Rails.autoloaders.respond_to?(:once)
+        rescue StandardError
+          nil
+        end
+
+        def registered_once_path?(loader, absolute_path, direct)
+          configured = Array(Rails.application.config.autoload_once_paths).map(&:to_s)
+          once_roots(loader, configured).any? do |dir|
+            path = registered_path(absolute_path, dir)
+            next false unless path
+
+            answer = path == absolute_path ? direct : once_loader_answer(loader, path)
+            answer.nil? || answer
+          end
+        end
+
+        def once_roots(loader, configured)
+          loader.respond_to?(:dirs) ? configured | loader.dirs.map(&:to_s) : configured
+        end
+
+        # Resolve only the directory so this also works for a deleted file.
+        def registered_path(path, dir)
+          return path if path.start_with?("#{dir}/")
+
+          prefix = "#{File.realpath(dir)}/"
+          File.join(dir, path.delete_prefix(prefix)) if path.start_with?(prefix)
+        rescue SystemCallError
+          nil
+        end
+
         # The once loader's verdict, or nil when it cannot give one (no
         # `cpath_expected_at` on this Zeitwerk, or the file is gone and the
         # call raises). A deleted file's owner is still told by the paths.
         #
         # @return [Boolean, nil]
-        def once_loader_answer(absolute_path)
-          return nil unless Rails.respond_to?(:autoloaders) && Rails.autoloaders.respond_to?(:once)
-
-          once = Rails.autoloaders.once
+        def once_loader_answer(once, absolute_path)
           return nil unless once.respond_to?(:cpath_expected_at)
 
           !once.cpath_expected_at(absolute_path).nil?

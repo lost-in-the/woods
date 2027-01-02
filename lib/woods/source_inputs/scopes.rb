@@ -31,7 +31,7 @@ module Woods
 
       def initialize(extra_roots: [])
         require 'woods/extractor' unless defined?(Woods::Extractor::EXTRACTORS)
-        @extra_roots = Array(extra_roots).map { |path| validate_root(path) }.uniq.sort
+        @extra_roots = InputRules.collapse_roots(Array(extra_roots).map { |path| validate_root(path) })
         @file_rules = PathDispatcher.file_rules
         @whole_rules = PathDispatcher.whole_app_rules
         @policy = ReloadPolicy.new

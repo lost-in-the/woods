@@ -12,6 +12,7 @@ require 'tmpdir'
 RSpec.describe 'Job queue publication across independent Rails processes', :booted_app do
   before(:all) do
     @scratch = Dir.mktmpdir('woods_job_queue_determinism')
+    @first_full = run_build('full')
   end
 
   after(:all) do
@@ -20,12 +21,17 @@ RSpec.describe 'Job queue publication across independent Rails processes', :boot
 
   # Every build uses the same application root, so the persisted files may
   # differ only in `extracted_at`, the time the unit was written.
-  def build(mode)
+  def run_build(mode)
     script = File.expand_path('../fixtures/job_queue_determinism/boot.rb', __dir__)
     env = { 'JOB_QUEUE_ROOT' => File.join(@scratch, 'app'), 'JOB_QUEUE_MODE' => mode }
     output, error, status = Open3.capture3(env, RbConfig.ruby, '-Ilib', script)
-    expect(status.success?).to be(true), error
+    raise "job queue fixture failed:\n#{error}" unless status.success?
+
     JSON.parse(output.lines.last)
+  end
+
+  def build(mode)
+    run_build(mode)
   end
 
   def persisted(result, identifier)
@@ -42,14 +48,13 @@ RSpec.describe 'Job queue publication across independent Rails processes', :boot
   end
 
   it 'publishes the same block-queue job from two independent full builds' do
-    first = build('full')
     second = build('full')
 
-    expect(persisted(second, 'ReportDigestJob')).to eq(persisted(first, 'ReportDigestJob'))
+    expect(persisted(second, 'ReportDigestJob')).to eq(persisted(@first_full, 'ReportDigestJob'))
   end
 
   it 'leaves a block queue unresolved in the metadata and the container' do
-    expect_unresolved_queue(build('full'))
+    expect_unresolved_queue(@first_full)
   end
 
   it 'publishes the same block-queue job after an incremental edit as a clean full build of the edited tree' do
@@ -62,10 +67,8 @@ RSpec.describe 'Job queue publication across independent Rails processes', :boot
   end
 
   it 'keeps a queue stated as a symbol or a string by name' do
-    result = build('full')
-
     { 'ReportLowJob' => 'low', 'ReportCriticalJob' => 'critical' }.each do |identifier, queue|
-      metadata = persisted(result, identifier).fetch('metadata')
+      metadata = persisted(@first_full, identifier).fetch('metadata')
       expect(metadata['queue']).to eq(queue)
       expect(metadata.fetch('container')).to eq('kind' => 'jobs', 'queue' => queue)
     end

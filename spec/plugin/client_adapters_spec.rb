@@ -21,7 +21,7 @@ RSpec.describe 'explicit edit client adapters' do
       @rake = File.join(root, 'rake.sh')
       File.write(@rake, <<~SH)
         #!/bin/sh
-        #{RbConfig.ruby} -rjson -rbase64 -e 'File.write(ARGV[1] + ".tmp", Base64.strict_decode64(ARGV[0].split("[", 2).last.delete_suffix("]"))); File.rename(ARGV[1] + ".tmp", ARGV[1])' "$1" "#{@record}"
+        RUBYOPT= RUBYLIB= #{RbConfig.ruby} --disable-gems -e 'File.write(ARGV[1] + ".tmp", ARGV[0].split("[", 2).last.delete_suffix("]").unpack1("m0")); File.rename(ARGV[1] + ".tmp", ARGV[1])' "$1" "#{@record}"
       SH
       File.chmod(0o755, @rake)
       example.run

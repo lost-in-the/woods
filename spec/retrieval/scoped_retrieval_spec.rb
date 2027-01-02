@@ -112,6 +112,114 @@ RSpec.describe 'Explicit retrieval scope' do
     results.each { |result| expect([result.context, result.sources]).to eq([reference.context, reference.sources]) }
   end
 
+  it 'refreshes hybrid_ltr lexical and scope records on in-place add, move, and delete' do
+    invoice_key = add('Invoice')
+    add('Outside', package: 'packs/other')
+    hybrid = Woods::Retriever.new(metadata_store: metadata, vector_store: vectors, graph_store: graph,
+                                  embedding_provider: provider, mode: :hybrid_ltr)
+    reference = hybrid.retrieve('How does billing work?', packages: ['packs/billing'])
+    expect(reference.sources.map { |source| source[:identifier] }).to eq(['Invoice'])
+
+    allow(metadata).to receive(:find).and_call_original
+    allow(metadata).to receive(:all_identifiers).and_call_original
+
+    repeated = hybrid.retrieve('How does billing work?', packages: ['packs/billing'])
+    expect(metadata).not_to have_received(:find)
+    expect(metadata).not_to have_received(:all_identifiers)
+    expect(repeated.sources.map { |source| source[:identifier] }).to eq(['Invoice'])
+
+    statement_key = add('Statement')
+    after_add = hybrid.retrieve('billing', packages: ['packs/billing'])
+    expect(metadata).to have_received(:all_identifiers).once
+    expect(metadata).to have_received(:find).exactly(metadata.count).times
+    expect(after_add.sources.map { |source| source[:identifier] }).to contain_exactly('Invoice', 'Statement')
+    expect(after_add.applied_scope).to include(eligible_units: 2)
+
+    # Move Statement to packs/other in place.
+    metadata.store(statement_key, {
+                     identifier: 'Statement', type: 'model', file_path: 'packs/other/app/Statement.rb',
+                     source_code: 'class Statement; def billing; end; end', metadata: { package: 'packs/other' }
+                   })
+    after_move_billing = hybrid.retrieve('billing', packages: ['packs/billing'])
+    after_move_other = hybrid.retrieve('Statement', packages: ['packs/other'])
+    expect(after_move_billing.sources.map { |source| source[:identifier] }).to eq(['Invoice'])
+    expect(after_move_billing.applied_scope).to include(eligible_units: 1)
+    expect(after_move_other.sources.map { |source| source[:identifier] }).to include('Statement')
+
+    # Remove Invoice in place while another unit stays in packs/billing:
+    # deleted record must never be selected or formatted from stale state.
+    keep_key = add('Ledger')
+    metadata.delete(invoice_key)
+    after_delete = hybrid.retrieve('Invoice', packages: ['packs/billing'])
+    expect(after_delete.sources.map { |source| source[:identifier] }).not_to include('Invoice')
+    expect(after_delete.applied_scope).to include(eligible_units: 1)
+    expect(after_delete.context).not_to include('Invoice')
+
+    # Remove the last unit in packs/billing: package is no longer known.
+    metadata.delete(keep_key)
+    expect do
+      hybrid.retrieve('billing', packages: ['packs/billing'])
+    end.to raise_error(Woods::Retrieval::Scope::InvalidScopeError, %r{unknown package scope: packs/billing})
+  end
+
+  it 'reflects post-startup SQLite additions, moves, and removals in hybrid_ltr without restart' do
+    durable = Woods::Storage::MetadataStore::SQLite.new(database: ':memory:')
+    invoice_key = add('Invoice')
+    add('Outside', package: 'packs/other')
+    metadata.all_identifiers.each { |key| durable.store(key, metadata.find(key)) }
+
+    hybrid = Woods::Retriever.new(metadata_store: durable, vector_store: vectors, graph_store: graph,
+                                  embedding_provider: provider, mode: :hybrid_ltr)
+    initial = hybrid.retrieve('How does billing work?', packages: ['packs/billing'])
+    expect(initial.sources.map { |source| source[:identifier] }).to eq(['Invoice'])
+
+    # Add a new unit directly to SQLite + vectors after construction.
+    statement_key = Woods::StorageIdentity.key('Statement', 'model')
+    durable.store(statement_key, {
+                    identifier: 'Statement', type: 'model', file_path: 'packs/billing/app/Statement.rb',
+                    source_code: 'class Statement; def billing_statement; end; end',
+                    metadata: { package: 'packs/billing' }
+                  })
+    vectors.store(statement_key, [1.0, 0.1], {})
+
+    after_add = hybrid.retrieve('billing_statement', packages: ['packs/billing'])
+    unscoped_add = hybrid.retrieve('billing_statement')
+    expect(after_add.sources.map { |source| source[:identifier] }).to include('Statement')
+    expect(after_add.applied_scope).to include(eligible_units: 2)
+    expect(unscoped_add.sources.map { |source| source[:identifier] }).to include('Statement')
+
+    # Move Statement to packs/other in SQLite.
+    durable.store(statement_key, {
+                    identifier: 'Statement', type: 'model', file_path: 'packs/other/app/Statement.rb',
+                    source_code: 'class Statement; def billing_statement; end; end',
+                    metadata: { package: 'packs/other' }
+                  })
+    after_move = hybrid.retrieve('billing_statement', packages: ['packs/billing'])
+    expect(after_move.sources.map { |source| source[:identifier] }).not_to include('Statement')
+    expect(after_move.applied_scope).to include(eligible_units: 1)
+
+    # Remove Invoice from SQLite while another unit stays in packs/billing.
+    ledger_key = Woods::StorageIdentity.key('Ledger', 'model')
+    durable.store(ledger_key, {
+                    identifier: 'Ledger', type: 'model', file_path: 'packs/billing/app/Ledger.rb',
+                    source_code: 'class Ledger; def entries; end; end',
+                    metadata: { package: 'packs/billing' }
+                  })
+    vectors.store(ledger_key, [0.0, 1.0], {})
+    durable.delete(invoice_key)
+
+    after_delete = hybrid.retrieve('Invoice', packages: ['packs/billing'])
+    expect(after_delete.sources.map { |source| source[:identifier] }).not_to include('Invoice')
+    expect(after_delete.applied_scope).to include(eligible_units: 1)
+    expect(after_delete.context).not_to include('Invoice')
+
+    # Remove the last unit in packs/billing from SQLite: package disappears immediately.
+    durable.delete(ledger_key)
+    expect do
+      hybrid.retrieve('billing', packages: ['packs/billing'])
+    end.to raise_error(Woods::Retrieval::Scope::InvalidScopeError, %r{unknown package scope: packs/billing})
+  end
+
   it 'keeps unscoped calls byte-identical and leaves scope metadata absent' do
     add('Invoice')
     ordinary = retriever.retrieve('How does billing work?')

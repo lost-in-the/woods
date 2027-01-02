@@ -1573,7 +1573,7 @@ RSpec.describe Woods::DependencyGraph do
       expect(graph.dependencies_of('Order')).to eq(['User'])
     end
 
-    describe 'route_dispatch target_member resolution (WDS-271)' do
+    describe 'route_dispatch target_member resolution' do
       def unit_with_metadata(type:, identifier:, metadata: {}, dependencies: [])
         unit = make_unit(type: type, identifier: identifier, dependencies: dependencies)
         unit.metadata = metadata

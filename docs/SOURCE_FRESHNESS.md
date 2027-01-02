@@ -97,6 +97,15 @@ run that consumes it refreshes its declared-scope identity, so `woods:source_sta
 returns to `current`. Earlier releases dropped such an edit with no output (the
 daemon only when nothing under `app/` shared its debounce window); on those,
 `woods-extract --source-root PATH refresh <type>` or a full run updates the unit.
+After Rails boots, Woods also discovers application directories registered with
+Rails autoloaders or configured for autoloading or eager loading. It records
+these roots in the manifest so later readers can recognize them without Rails.
+Automatic discovery skips roots whose configured or resolved path the default watcher ignores.
+Examples include `tmp/domain`, `public/assets/models` and `packs/.hidden`.
+For preboot verification, pass `--source-root` for each additional directory or
+a common parent. If Rails discovers more roots than the launcher captured,
+Woods scans again after boot and reports unverified boot coverage.
+
 The hook task prints one stderr line naming any Ruby path it dropped and the
 roots it knows. Paths are separate arguments, preserving spaces,
 commas and newlines. Refresh accepts known extractor names. Invalid arguments
