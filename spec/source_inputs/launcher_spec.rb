@@ -59,6 +59,15 @@ RSpec.describe Woods::SourceInputs::Launcher do
     end
   end
 
+  it 'uses the same roots for a nested declaration and its parent in the boot handoff' do
+    FileUtils.mkdir_p(File.join(@app, 'packs/billing'))
+    expect(run_launcher('--source-root', 'packs', '--source-root', 'packs/billing', 'full')).to eq(0)
+
+    expect(child.fetch('descriptor').fetch('extra_roots')).to eq(['packs'])
+    parent = Woods::SourceInputs::Scopes.new(extra_roots: ['packs'])
+    expect(child.fetch('capture').fetch('rules')).to eq(parent.fingerprint)
+  end
+
   it 'captures before a fresh child and cleans the private handoff after success' do
     FileUtils.mkdir_p(File.join(@app, 'app/services'))
     File.write(File.join(@app, 'app/services/pay.rb'), 'before boot')

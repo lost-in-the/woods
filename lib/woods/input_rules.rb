@@ -6,6 +6,7 @@ require 'woods/reload_policy'
 require 'woods/path_dispatcher'
 require 'woods/generation'
 require 'woods/atomic_file'
+require 'woods/autoloaded_roots'
 
 module Woods
   # Shared fresh-process action contract. Loading this class does not boot Rails.
@@ -21,13 +22,34 @@ module Woods
     # @return [Array<String>] root-relative directories declared as source
     attr_reader :extra_roots
 
-    # The rules for a published index: its manifest's declared roots, or none
-    # when the index, the manifest or the field is missing or malformed.
+    # The rules for a published index: its manifest's declared roots, plus any
+    # autoloaded directories outside `app/` and `lib/` when +root+ is given in
+    # a booted Rails process.
     #
     # @param output_dir [String, Pathname] index root
+    # @param root [String, Pathname, nil] application root for autoloader lookup
     # @return [InputRules]
-    def self.for_index(output_dir)
-      new(extra_roots: declared_roots_of(output_dir))
+    def self.for_index(output_dir, root: nil)
+      roots = declared_roots_of(output_dir)
+      roots = collapse_roots(roots + autoloaded_roots(root: root)) if root
+      new(extra_roots: roots)
+    end
+
+    # Autoloaded directories outside the standard `app/` and `lib/` roots that
+    # the booted Rails application resolves constants from.
+    #
+    # @param root [String, Pathname, nil] application root (defaults to Rails.root)
+    # @return [Array<String>] collapsed, sorted root-relative directories
+    def self.autoloaded_roots(root: nil)
+      AutoloadedRoots.call(root: root)
+    end
+
+    # Drop duplicate and nested roots so a parent root covers child roots beneath it.
+    #
+    # @param roots [Array<String>] root-relative directories
+    # @return [Array<String>] sorted, minimal root set
+    def self.collapse_roots(roots)
+      AutoloadedRoots.collapse(roots)
     end
 
     # @param output_dir [String, Pathname]
