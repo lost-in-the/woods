@@ -64,35 +64,8 @@ RSpec.describe 'release artifact identity resolution' do
     }.merge(overrides)
   end
 
-  def fake_gh_script
-    <<~'RUBY'
-      #!/usr/bin/env ruby
-      require 'json'
-      endpoint = ARGV.fetch(-1)
-      File.open(ENV.fetch('GH_API_LOG'), 'a') { |file| file.puts(endpoint) }
-      slurp = lambda do |raw|
-        abort("expected --paginate --slurp for #{endpoint}") unless ARGV.include?('--paginate') && ARGV.include?('--slurp')
-        parsed = JSON.parse(raw)
-        JSON.generate(parsed.is_a?(Array) ? parsed : [parsed])
-      end
-      case endpoint
-      when %r{/actions/runs/\d+/artifacts\?per_page=100\z} then print slurp.call(ENV.fetch('GH_ARTIFACTS_JSON'))
-      when %r{/actions/runs/\d+/jobs\?per_page=100\z} then print slurp.call(ENV.fetch('GH_JOBS_JSON'))
-      when %r{/actions/runs/\d+\z} then print ENV.fetch('GH_RUN_JSON')
-      when %r{/actions/workflows/ci\.yml\z} then print ENV.fetch('GH_WORKFLOW_JSON')
-      when %r{/environments/release\z} then print ENV.fetch('GH_ENVIRONMENT_JSON')
-      else abort("unexpected endpoint: #{endpoint}")
-      end
-    RUBY
-  end
-
   def write_fake_gh(directory)
-    fake_bin = File.join(directory, 'bin')
-    FileUtils.mkdir_p(fake_bin)
-    gh = File.join(fake_bin, 'gh')
-    File.write(gh, fake_gh_script)
-    FileUtils.chmod(0o755, gh)
-    fake_bin
+    FakeGh.write_env_shim(directory)
   end
 
   def artifacts_payload(artifacts, artifact_pages)
@@ -113,7 +86,8 @@ RSpec.describe 'release artifact identity resolution' do
         'GH_ARTIFACTS_JSON' => JSON.generate(artifacts_payload(artifacts, artifact_pages))
       }
 
-      stdout, stderr, status = Open3.capture3(env, 'ruby', run_validator)
+      stdout, stderr, status = Open3.capture3(FakeGh::STDLIB_ENV.merge(env), RbConfig.ruby, '--disable-gems',
+                                              run_validator)
       outputs = File.exist?(env['GITHUB_OUTPUT']) ? File.read(env['GITHUB_OUTPUT']) : ''
       calls = File.exist?(env['GH_API_LOG']) ? File.readlines(env['GH_API_LOG'], chomp: true) : []
       return stdout, stderr, status, outputs, calls

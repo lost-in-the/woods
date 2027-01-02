@@ -71,10 +71,11 @@ RSpec.describe Woods::MCP::LookupPages, 'page size bound' do
     end
   end
 
-  # Every page of +text+ in a text format, as the lookup tool renders it.
-  def text_page_texts(text, limit)
-    pages = described_class.page(text, max_chars: limit, number: 1).pages
-    (1..pages).map { |number| described_class.render(described_class.page(text, max_chars: limit, number: number)) }
+  # Every page of +text+ in a text format, fetched once so length and
+  # losslessness checks share the same page objects.
+  def text_pages(text, limit)
+    first = described_class.page(text, max_chars: limit, number: 1)
+    [first] + (2..first.pages).map { |number| described_class.page(text, max_chars: limit, number: number) }
   end
 
   # 1,000 is the smallest page size a lookup accepts (MIN_MAX_CHARS).
@@ -103,11 +104,10 @@ RSpec.describe Woods::MCP::LookupPages, 'page size bound' do
 
       it "keeps every Markdown page of #{name} within #{limit} characters, losing nothing" do
         text = Woods::MCP::ToolResponseRenderer.for(:markdown).render(:lookup, unit)
-        pages = text_page_texts(text, limit)
+        pages = text_pages(text, limit)
 
-        expect(pages.map(&:length).max).to be <= limit
-        bodies = (1..pages.size).map { |number| described_class.page(text, max_chars: limit, number: number).text }
-        expect(bodies.join).to eq(text)
+        expect(pages.map { |page| described_class.render(page).length }.max).to be <= limit
+        expect(pages.map(&:text).join).to eq(text)
       end
     end
   end

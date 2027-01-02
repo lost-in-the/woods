@@ -8,6 +8,7 @@ module ParallelRspec
   ROOT = File.expand_path('..', __dir__)
   TIMINGS_PATH = File.join(ROOT, 'script', 'parallel_rspec_timings.json')
   DEFAULT_SECONDS = 1.0
+  MIN_SECONDS = 0.05
 
   module_function
 
@@ -29,13 +30,36 @@ module ParallelRspec
   # @param count [Integer] number of groups
   # @return [Array<Array<String>>] non-empty groups of files
   def split(files, timings, count)
-    groups = Array.new([count, files.size].min) { { files: [], seconds: 0.0 } }
-    files.sort_by { |file| [-timings.fetch(file, DEFAULT_SECONDS), file] }.each do |file|
-      group = groups.min_by { |candidate| candidate[:seconds] }
+    validate_count!(count)
+    return [] if files.empty?
+
+    groups = Array.new([count, files.size].min) { |index| { index: index, files: [], seconds: 0.0 } }
+    weighted_files(files, timings).each do |file, seconds|
+      group = next_group(groups)
       group[:files] << file
-      group[:seconds] += timings.fetch(file, DEFAULT_SECONDS)
+      group[:seconds] += seconds
     end
-    groups.map { |group| group[:files].sort }
+    groups.map { |group| group[:files].sort }.reject(&:empty?)
+  end
+
+  def validate_count!(count)
+    return if count.is_a?(Integer) && count.positive?
+
+    raise ArgumentError, "process count must be positive (got #{count.inspect})"
+  end
+
+  def weighted_files(files, timings)
+    files.map { |file| [file, effective_seconds(timings, file)] }
+         .sort_by { |file, seconds| [-seconds, file] }
+  end
+
+  def next_group(groups)
+    groups.min_by { |candidate| [candidate[:seconds], candidate[:files].size, candidate[:index]] }
+  end
+
+  def effective_seconds(timings, file)
+    value = timings.fetch(file, DEFAULT_SECONDS).to_f
+    value.positive? ? [value, MIN_SECONDS].max : MIN_SECONDS
   end
 
   # Reports, resultsets and timings are UTF-8 whatever the locale: a bare
@@ -49,14 +73,27 @@ module ParallelRspec
   end
 
   # @param report_paths [Array<String>] outputs of rspec --format json, one per process
-  # @return [Hash{String=>Float}] summed example seconds per spec file
+  # @return [Hash{String=>Float}] per-file seconds (group timings sidecar when present, else summed examples)
   def timings_from(*report_paths)
     seconds = Hash.new(0.0)
     report_paths.each do |report_path|
-      read_json(report_path).fetch('examples').each do |example|
-        seconds[example.fetch('file_path').delete_prefix('./')] += example.fetch('run_time')
+      sidecar = timing_sidecar_for(report_path)
+      if sidecar && File.file?(sidecar)
+        read_json(sidecar).fetch('files').each do |file, elapsed|
+          seconds[file.delete_prefix('./')] += elapsed.to_f
+        end
+      else
+        read_json(report_path).fetch('examples').each do |example|
+          seconds[example.fetch('file_path').delete_prefix('./')] += example.fetch('run_time')
+        end
       end
     end
     seconds.transform_values { |value| value.round(2) }.sort.to_h
+  end
+
+  # @param report_path [String] path to a shard JSON report (e.g. `tmp/parallel/rspec-1.json`)
+  # @return [String] path to the matching group-timing sidecar outside the `rspec-*.json` glob
+  def timing_sidecar_for(report_path)
+    File.join(File.dirname(report_path), 'timings', File.basename(report_path))
   end
 end
