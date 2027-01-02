@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'set'
+require_relative '../route_dispatch_target'
 require_relative 'graph_invariant_validator/membership_checks'
 require_relative 'graph_invariant_validator/node_checks'
 require_relative 'graph_invariant_validator/reverse_relationship_checks'
@@ -18,6 +19,9 @@ module Woods
       include MembershipChecks
       include NodeChecks
       include ReverseRelationshipChecks
+
+      MEMBER_KEYS = (%i[kind name resolution] + RouteDispatchTarget::SOURCE_STRING_KEYS +
+                     RouteDispatchTarget::SOURCE_INTEGER_KEYS).map(&:to_s).freeze
 
       def initialize(graph:, index_entries:)
         @graph = graph
@@ -110,9 +114,17 @@ module Woods
         %w[via through through_db].each do |key|
           error(label, "#{key} must be a string or null") unless edge[key].nil? || edge[key].is_a?(String)
         end
+        validate_target_member(edge['target_member'], label) unless edge['target_member'].nil?
         return if [nil, true, false].include?(edge['disable_joins'])
 
         error(label, 'disable_joins must be a boolean or null')
+      end
+
+      def validate_target_member(member, label)
+        normalized = RouteDispatchTarget.normalize_member(member)
+        return if normalized && normalized.transform_keys(&:to_s).eql?(member.slice(*MEMBER_KEYS))
+
+        error(label, 'target_member must have a nonempty kind and name, valid resolution and typed source fields')
       end
     end
   end

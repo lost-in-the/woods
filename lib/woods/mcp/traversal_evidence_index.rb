@@ -98,6 +98,7 @@ module Woods
       def record(source, type, target, stored)
         result = { source: { identifier: source, type: type }, target: identity(target) }
         ATTRIBUTES.each { |attribute| result[attribute.to_sym] = stored[attribute] }
+        result[:target_member] = stored['target_member'] if stored['target_member'].is_a?(Hash)
         result[:evidence] = EdgeEvidence.for(type, result[:via])
         result[:evidence_mixed] = true if EdgeEvidence.mixed?(type, result[:via])
         result

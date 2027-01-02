@@ -416,6 +416,12 @@ see the [search contract](MCP_SERVERS.md#search-completeness).
 }
 ```
 
+When tracing route dispatch with `dependencies` / `dependents` (`explain: true`) or `path`, `route_dispatch` hops carry
+an additive `target_member` object naming the routed action, its `resolution` (`resolved`, `inherited_gem_action`,
+`implicit_render`, `dynamic_action`, `missing_action`, `unresolved_controller`, or `unresolved`), and the
+runtime-reflected `owner` / `defined_in` / `file` / `line` when available (including inherited and concern definitions)
+without changing unit-level endpoints or shortest-path semantics.
+
 ---
 
 ### "What jobs does CheckoutService trigger?"

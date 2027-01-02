@@ -83,6 +83,89 @@ RSpec.describe 'Woods::DependencyGraph#shortest_path' do
       expect(restored.shortest_path('A', 'C')).to eq(graph.shortest_path('A', 'C'))
       expect(restored.shortest_path('A', 'C')[:hops].last[:via]).to eq(['job_enqueue'])
     end
+
+    it 'preserves additive target_member on a route_dispatch hop without altering reach or hop count' do
+      controller = make_unit(:controller, 'OrdersController', { target: 'Order', via: :code_reference })
+      controller.metadata = {
+        actions: ['create'],
+        action_sources: {
+          'create' => { owner: 'OrdersController', defined_in: 'OrdersController',
+                        file: 'app/controllers/orders_controller.rb', line: 10 }
+        }
+      }
+      route = make_unit(:route, 'POST /orders',
+                        { target: 'OrdersController', via: :route_dispatch,
+                          target_member: { kind: 'action', name: 'create' } })
+      register(route, controller, make_unit(:model, 'Order'))
+
+      result = graph.shortest_path('POST /orders', 'Order')
+
+      expect(result).to include(found: true, hop_count: 2)
+      expect(result[:hops].first[:target_member]).to eq(
+        kind: 'action', name: 'create', resolution: 'resolved', owner: 'OrdersController',
+        defined_in: 'OrdersController', file: 'app/controllers/orders_controller.rb', line: 10
+      )
+      expect(result[:hops].last).not_to have_key(:target_member)
+    end
+
+    it 'attaches controller action members only to controller hops when types collide, before and after reload' do
+      controller = make_unit(:controller, 'OrdersController')
+      controller.metadata = {
+        actions: ['show'],
+        action_sources: {
+          'show' => { owner: 'OrdersController', defined_in: 'OrdersController',
+                      file: 'app/controllers/orders_controller.rb', line: 2 }
+        }
+      }
+      service = make_unit(:service, 'OrdersController', { target: 'Ledger', via: :code_reference })
+      route = make_unit(:route, 'GET /orders',
+                        { target: 'OrdersController', via: :route_dispatch,
+                          target_member: { kind: 'action', name: 'show' } })
+      register(route, controller, service, make_unit(:model, 'Ledger'))
+      reloaded = Woods::DependencyGraph.from_h(JSON.parse(JSON.generate(graph.to_h)))
+
+      [graph, reloaded].each do |current|
+        to_controller = current.shortest_path('GET /orders', 'OrdersController',
+                                              from_type: :route, to_type: :controller)
+        expect(to_controller[:hops].first).to include(target_type: 'controller',
+                                                      target_types: %w[controller service])
+        expect(to_controller[:hops].first[:target_member]).to include(
+          kind: 'action', name: 'show', resolution: 'resolved', owner: 'OrdersController'
+        )
+
+        to_service = current.shortest_path('GET /orders', 'OrdersController', from_type: :route, to_type: :service)
+        expect(to_service).to include(found: true, hop_count: 1)
+        expect(to_service[:hops].first).to include(target_type: 'service', target_types: %w[controller service])
+        expect(to_service[:hops].first).not_to have_key(:target_member)
+        expect(to_service[:hops].first).not_to have_key(:target_members)
+
+        through_service = current.shortest_path('GET /orders', 'Ledger', from_type: :route, to_type: :model)
+        expect(through_service).to include(found: true, hop_count: 2)
+        expect(through_service[:hops].first).to include(target: 'OrdersController', target_type: 'service')
+        expect(through_service[:hops].first).not_to have_key(:target_member)
+        expect(through_service[:hops].first).not_to have_key(:target_members)
+
+        rev_controller = current.shortest_path('OrdersController', 'GET /orders',
+                                               from_type: :controller, to_type: :route, direction: 'either')
+        expect(rev_controller).to include(found: true, direction: 'reverse', hop_count: 1)
+        expect(rev_controller[:hops].first[:target_member]).to include(name: 'show', resolution: 'resolved',
+                                                                       owner: 'OrdersController')
+
+        rev_service = current.shortest_path('OrdersController', 'GET /orders',
+                                            from_type: :service, to_type: :route, direction: 'either')
+        expect(rev_service).to include(found: true, direction: 'reverse', hop_count: 1)
+        expect(rev_service[:hops].first).to include(target_type: 'service')
+        expect(rev_service[:hops].first).not_to have_key(:target_member)
+        expect(rev_service[:hops].first).not_to have_key(:target_members)
+
+        rev_downstream = current.shortest_path('Ledger', 'GET /orders',
+                                               from_type: :model, to_type: :route, direction: 'either')
+        expect(rev_downstream).to include(found: true, direction: 'reverse', hop_count: 2)
+        expect(rev_downstream[:hops].first).to include(target: 'OrdersController', target_type: 'service')
+        expect(rev_downstream[:hops].first).not_to have_key(:target_member)
+        expect(rev_downstream[:hops].first).not_to have_key(:target_members)
+      end
+    end
   end
 
   describe 'determinism' do

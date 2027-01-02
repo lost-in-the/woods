@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'edge_evidence'
+require_relative 'route_dispatch_target'
 
 module Woods
   # A shortest chain of published forward edges from one unit to another:
@@ -160,30 +161,30 @@ module Woods
     #
     # @return [Array<Array(Array(String, Symbol), Hash)>]
     def neighbours(node, goal)
-      labels_by_target(node).sort.flat_map do |target, labels|
+      edges_by_target(node).sort.flat_map do |target, edges|
         types = @graph.node_types(target)
         types.filter_map do |type|
           neighbour = [target, type]
           next if DependencyGraph::DOCUMENTATION_UNIT_TYPES.include?(type) && neighbour != goal
 
-          [neighbour, hop(node, neighbour, labels, types)]
+          [neighbour, hop(node, neighbour, edges, types)]
         end
       end
     end
 
-    # @return [Hash{String => Array<String, nil>}] every via on the node's edges, by target
-    def labels_by_target(node)
-      @graph.edge_records(node.first, type: node.last).each_with_object({}) do |edge, by_target|
-        (by_target[edge[:target]] ||= []) << edge[:via]&.to_s
-      end
+    # @return [Hash{String => Array<Hash>}] target => edge records
+    def edges_by_target(node)
+      @graph.edge_records(node.first, type: node.last).group_by { |edge| edge[:target] }
     end
 
     # @return [Hash] one hop, as {#call} documents it
-    def hop(source, target, labels, target_types)
+    def hop(source, target, edges, target_types)
+      vias = edges.filter_map { |edge| edge[:via]&.to_s }.uniq.sort
       hop = { source: source.first, source_type: source.last.to_s, target: target.first,
-              target_type: target.last.to_s, via: labels.compact.uniq.sort }
+              target_type: target.last.to_s, via: vias }
       hop[:target_types] = target_types.map(&:to_s) if target_types.size > 1
-      hop.merge(EdgeEvidence.hop(hop[:source_type], hop[:via]))
+      hop.merge(RouteDispatchTarget.hop_member_attributes(edges, target_type: target.last),
+                EdgeEvidence.hop(hop[:source_type], vias))
     end
 
     # @return [Array<Hash>] the hops from the start to +goal+, in order

@@ -6,7 +6,7 @@ module Woods
       # The additive reverse relationship index must preserve every typed
       # forward record. Legacy graphs can omit it entirely.
       module ReverseRelationshipChecks
-        RELATIONSHIP_KEYS = %w[via through through_db disable_joins].freeze
+        RELATIONSHIP_KEYS = %w[via through through_db disable_joins target_member].freeze
 
         private
 

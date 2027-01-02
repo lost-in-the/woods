@@ -23,6 +23,8 @@ module Woods
             stored = value(edge, attribute)
             "#{attribute}=#{stored.nil? ? 'unknown' : stored}"
           end
+          member = target_member_attribute(value(edge, :target_member))
+          attributes << member if member
           lines << "#{id}: #{identity(value(edge, :source))} -> #{identity(value(edge, :target))}; " \
                    "#{attributes.join('; ')}; evidence=#{evidence(edge)}"
         end
@@ -61,10 +63,31 @@ module Woods
           "witness types unambiguous=#{complete}; context only=#{context}#{"; selection=#{selection}" if selection}"
       end
 
+      def self.target_member_attribute(member)
+        return nil unless member.is_a?(Hash)
+
+        kind = value(member, :kind)
+        name = value(member, :name)
+        return nil unless kind && name
+
+        details = []
+        resolution = value(member, :resolution)
+        details << resolution if resolution
+        owner = value(member, :owner)
+        details << "owner=#{owner}" if owner
+        defined_in = value(member, :defined_in)
+        details << "defined_in=#{defined_in}" if defined_in
+        file = value(member, :file)
+        line = value(member, :line)
+        details << "file=#{line ? "#{file}:#{line}" : file}" if file
+        suffix = details.empty? ? '' : " (#{details.join('; ')})"
+        "target_member=#{kind}:#{name}#{suffix}"
+      end
+
       def self.value(hash, key)
         hash.key?(key.to_sym) ? hash[key.to_sym] : hash[key.to_s]
       end
-      private_class_method :identity, :evidence, :witness_line, :value
+      private_class_method :identity, :evidence, :witness_line, :target_member_attribute, :value
     end
   end
 end
