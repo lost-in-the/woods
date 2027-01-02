@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'extractors/source_origin'
+require_relative 'watch/tree_scan'
 
 module Woods
   # Discovers Rails autoloaded directories outside the standard `app/` and
@@ -42,8 +43,7 @@ module Woods
     end
 
     def resolve_app_root(root)
-      candidate = root || (Rails.root if defined?(Rails) && Rails.respond_to?(:root))
-      text = candidate.to_s
+      text = (root || (Rails.root if defined?(Rails) && Rails.respond_to?(:root))).to_s
       text.empty? ? nil : text
     end
 
@@ -111,13 +111,15 @@ module Woods
     end
 
     def strip_root_prefix(path, prefixes)
-      prefix = path && prefixes.find { |candidate| path.start_with?(candidate) }
-      prefix&.then { |matched| path.delete_prefix(matched).delete_suffix('/') }
+      prefixes.find { |base| path&.start_with?(base) }&.then { |prefix| path.delete_prefix(prefix).delete_suffix('/') }
     end
 
     def valid_relative?(relative, allow_standard: false)
       parts = relative.to_s.split('/', -1)
-      parts.any? && (allow_standard || !STANDARD_ROOTS.include?(parts.first)) && (parts & REJECTED_SEGMENTS).empty?
+      return false if parts.empty? || (parts & REJECTED_SEGMENTS).any?
+
+      (allow_standard || !STANDARD_ROOTS.include?(parts.first)) &&
+        !Watch::TreeScan.skip?(relative, Watch::TreeScan::DEFAULT_IGNORED_DIRECTORIES)
     end
 
     def real_directory(path)

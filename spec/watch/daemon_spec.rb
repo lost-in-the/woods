@@ -2078,6 +2078,24 @@ RSpec.describe Woods::Watch::Daemon do
       expect(rails_reloader.once_owned?(File.join(root, 'app/models/user.rb'))).to be(false)
     end
 
+    it 'asks the once loader about the registered spelling of a resolved path' do
+      physical = File.join(root, 'components/domain')
+      FileUtils.mkdir_p(physical)
+      FileUtils.mkdir_p(File.dirname(once_root))
+      File.symlink(physical, once_root)
+      loader = double('once loader', dirs: [once_root])
+      allow(loader).to receive(:cpath_expected_at) { |path| path == owned ? 'Setting' : nil }
+      stub_rails(loader)
+
+      expect(rails_reloader.once_owned?(owned)).to be(true)
+      expect(rails_reloader.once_owned?(File.join(physical, 'setting.rb'))).to be(true)
+      expect(rails_reloader.once_owned?(File.join(physical, 'ignored.rb'))).to be(false)
+      expect(rails_reloader.once_owned?("#{physical}_other/setting.rb")).to be(false)
+
+      stub_rails(double('legacy loader'))
+      expect(rails_reloader.once_owned?(File.join(physical, 'deleted.rb'))).to be(true)
+    end
+
     it 'falls back to the configured once paths below Zeitwerk 2.6.2 or when the file is gone' do
       stub_rails(double('zeitwerk 2.2 loader'))
       expect(rails_reloader.once_owned?(owned)).to be(true)

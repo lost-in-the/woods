@@ -1917,26 +1917,54 @@ module Woods
         def once_owned?(absolute_path)
           return false unless defined?(Rails) && Rails.application
 
-          answer = once_loader_answer(absolute_path)
-          return answer unless answer.nil?
+          loader = once_loader
+          direct = once_loader_answer(loader, absolute_path)
+          return true if direct
 
-          Array(Rails.application.config.autoload_once_paths).map(&:to_s)
-                                                             .any? { |dir| absolute_path.start_with?("#{dir}#{File::SEPARATOR}") }
+          registered_once_path?(loader, absolute_path, direct)
         rescue StandardError
           false
         end
 
         private
 
+        def once_loader
+          Rails.autoloaders.once if Rails.respond_to?(:autoloaders) && Rails.autoloaders.respond_to?(:once)
+        rescue StandardError
+          nil
+        end
+
+        def registered_once_path?(loader, absolute_path, direct)
+          configured = Array(Rails.application.config.autoload_once_paths).map(&:to_s)
+          once_roots(loader, configured).any? do |dir|
+            path = registered_path(absolute_path, dir)
+            next false unless path
+
+            answer = path == absolute_path ? direct : once_loader_answer(loader, path)
+            answer.nil? ? configured.include?(dir) : answer
+          end
+        end
+
+        def once_roots(loader, configured)
+          loader.respond_to?(:dirs) ? configured | loader.dirs.map(&:to_s) : configured
+        end
+
+        # Resolve only the directory so this also works for a deleted file.
+        def registered_path(path, dir)
+          return path if path.start_with?("#{dir}/")
+
+          prefix = "#{File.realpath(dir)}/"
+          File.join(dir, path.delete_prefix(prefix)) if path.start_with?(prefix)
+        rescue SystemCallError
+          nil
+        end
+
         # The once loader's verdict, or nil when it cannot give one (no
         # `cpath_expected_at` on this Zeitwerk, or the file is gone and the
         # call raises). A deleted file's owner is still told by the paths.
         #
         # @return [Boolean, nil]
-        def once_loader_answer(absolute_path)
-          return nil unless Rails.respond_to?(:autoloaders) && Rails.autoloaders.respond_to?(:once)
-
-          once = Rails.autoloaders.once
+        def once_loader_answer(once, absolute_path)
           return nil unless once.respond_to?(:cpath_expected_at)
 
           !once.cpath_expected_at(absolute_path).nil?

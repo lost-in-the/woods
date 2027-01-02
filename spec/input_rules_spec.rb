@@ -109,6 +109,18 @@ RSpec.describe Woods::InputRules do
     end
   end
 
+  it 'discovers only roots visible to the default watch scan' do
+    Dir.mktmpdir('woods-watch-roots') do |root|
+      dirs = %w[tmp/domain log/jobs storage/files coverage/code public/assets/src public/packs/src
+                .private/models packs/.hidden tmp_models packs/tmp/models]
+      dirs.each { |dir| FileUtils.mkdir_p(File.join(root, dir)) }
+      File.symlink('tmp/domain', File.join(root, 'domain'))
+      stub_const('Rails', double('Rails', autoloaders: [double('main', dirs: dirs + ['domain'])]))
+
+      expect(described_class.autoloaded_roots(root: root)).to eq(%w[packs/tmp/models tmp_models])
+    end
+  end
+
   it 'keeps linked app and lib directories in the standard preboot scope' do
     Dir.mktmpdir('woods-standard-links') do |root|
       FileUtils.mkdir_p(File.join(root, 'app'))
