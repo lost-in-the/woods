@@ -97,7 +97,9 @@ module Woods
 
       relative = strip_root_prefix(physical, prefixes)
       # Watch events may use the loader's spelling or the resolved directory.
-      valid_relative?(relative) ? [relative, logical] : []
+      return [] unless valid_relative?(relative, allow_standard: true)
+
+      STANDARD_ROOTS.include?(relative.split('/').first) ? [logical] : [relative, logical]
     end
 
     def existing_app_dir(dir, expanded_root, gem_roots)
@@ -113,11 +115,9 @@ module Woods
       prefix&.then { |matched| path.delete_prefix(matched).delete_suffix('/') }
     end
 
-    def valid_relative?(relative)
-      return false if relative.to_s.empty? || relative.start_with?('/')
-      return false if STANDARD_ROOTS.any? { |std| relative == std || relative.start_with?("#{std}/") }
-
-      relative.split('/', -1).none? { |part| REJECTED_SEGMENTS.include?(part) }
+    def valid_relative?(relative, allow_standard: false)
+      parts = relative.to_s.split('/', -1)
+      parts.any? && (allow_standard || !STANDARD_ROOTS.include?(parts.first)) && (parts & REJECTED_SEGMENTS).empty?
     end
 
     def real_directory(path)

@@ -122,6 +122,22 @@ RSpec.describe Woods::InputRules do
     end
   end
 
+  it 'tracks a custom alias into app without admitting excluded directories' do
+    Dir.mktmpdir('woods-app-alias') do |root|
+      FileUtils.mkdir_p(File.join(root, 'app/models'))
+      FileUtils.mkdir_p(File.join(root, 'app/vendor'))
+      File.symlink('app/models', File.join(root, 'domain'))
+      File.symlink('app/vendor', File.join(root, 'excluded'))
+      loader = double('main', dirs: %w[domain excluded])
+      stub_const('Rails', double('Rails', autoloaders: [loader]))
+
+      expect(described_class.autoloaded_roots(root: root)).to eq(['domain'])
+      rules = described_class.for_index(nil, root: root)
+      expect(rules.action('domain/invoice.rb')).to eq(:incremental)
+      expect(rules.action('app/models/invoice.rb')).to eq(:incremental)
+    end
+  end
+
   it 'recognizes both spellings of a linked autoload directory inside the application' do
     Dir.mktmpdir('woods-linked-root') do |root|
       FileUtils.mkdir_p(File.join(root, 'components/domain'))
