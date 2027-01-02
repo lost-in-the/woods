@@ -115,6 +115,175 @@ RSpec.describe Woods::Extractors::MigrationExtractor do
       units = described_class.new.extract_all
       expect(units.map(&:identifier)).to eq(%w[CreateUsers CreatePosts])
     end
+
+    it 'discovers migrations in secondary multi-DB db/*_migrate directories sorted by timestamp' do
+      create_file('db/migrate/20240201000000_create_users.rb', <<~RUBY)
+        class CreateUsers < ActiveRecord::Migration[7.1]
+          def change
+            create_table :users
+          end
+        end
+      RUBY
+      create_file('db/billing_migrate/20240101000000_create_invoices.rb', <<~RUBY)
+        class CreateInvoices < ActiveRecord::Migration[7.1]
+          def change
+            create_table :invoices
+          end
+        end
+      RUBY
+      create_file('db/queue_migrate/20240301000000_create_jobs.rb', <<~RUBY)
+        class CreateJobs < ActiveRecord::Migration[7.1]
+          def change
+            create_table :jobs
+          end
+        end
+      RUBY
+      create_file('db/billing_migrate/archive/20240102000000_archived.rb', <<~RUBY)
+        class Archived < ActiveRecord::Migration[7.1]
+          def change
+            create_table :archived
+          end
+        end
+      RUBY
+      create_file('db/_migrate/20240103000000_empty_prefix.rb', <<~RUBY)
+        class EmptyPrefix < ActiveRecord::Migration[7.1]
+          def change
+            create_table :empty_prefix
+          end
+        end
+      RUBY
+
+      units = described_class.new.extract_all
+      expect(units.map(&:identifier)).to eq(%w[billing:CreateInvoices CreateUsers queue:CreateJobs])
+      expect(units.first.metadata[:database]).to eq('billing')
+      expect(units[1].metadata).not_to have_key(:database)
+      expect(units.last.metadata[:database]).to eq('queue')
+    end
+
+    it 'extracts secondary db/*_migrate directories even when db/migrate does not exist' do
+      create_file('db/cable_migrate/20240101000000_create_channels.rb', <<~RUBY)
+        class CreateChannels < ActiveRecord::Migration[8.0]
+          def change
+            create_table :channels
+          end
+        end
+      RUBY
+
+      units = described_class.new.extract_all
+      expect(units.map(&:identifier)).to eq(['cable:CreateChannels'])
+      expect(units.first.metadata[:database]).to eq('cable')
+    end
+
+    it 'uses the logical secondary directory name for migrations in an in-app directory alias' do
+      create_file('db/shared_migrations/20240101000000_create_invoices.rb', <<~RUBY)
+        class CreateInvoices < ActiveRecord::Migration[7.1]
+          def change
+            create_table :invoices
+          end
+        end
+      RUBY
+      File.symlink('shared_migrations', Rails.root.join('db/billing_migrate'))
+
+      units = described_class.new.extract_all
+      expect(units.map(&:identifier)).to eq(['billing:CreateInvoices'])
+      expect(units.first.metadata[:database]).to eq('billing')
+    end
+
+    it 'keeps same-named migrations distinct across primary and secondary DBs during full and incremental runs' do
+      require 'active_support/core_ext/time/calculations'
+      require 'woods'
+      require 'woods/extractor'
+      require 'woods/mcp/index_reader'
+
+      configuration = Woods::Configuration.new
+      configuration.concurrent_extraction = true
+      allow(Woods).to receive(:configuration).and_return(configuration)
+
+      primary_rel = 'db/migrate/20240101000000_create_events.rb'
+      billing_rel = 'db/billing_migrate/20240201000000_create_events.rb'
+
+      create_file(primary_rel, <<~RUBY)
+        class CreateEvents < ActiveRecord::Migration[7.1]
+          def change
+            create_table :events do |t|
+              t.string :kind
+            end
+          end
+        end
+      RUBY
+      create_file(billing_rel, <<~RUBY)
+        class CreateEvents < ActiveRecord::Migration[7.1]
+          def change
+            create_table :billing_events do |t|
+              t.integer :amount_cents
+            end
+          end
+        end
+      RUBY
+
+      output_dir = Dir.mktmpdir('woods-multi-db-migrations')
+      begin
+        allow(Rails).to receive(:version).and_return('7.2.0')
+        allow(Rails).to receive(:env).and_return('test')
+        allow(Rails.application).to receive(:eager_load!)
+        allow(Rails.application).to receive(:config).and_return(
+          double('Config', autoload_paths: [], eager_load_paths: [], autoload_once_paths: [])
+        )
+        allow(Time).to receive(:current).and_return(Time.now.utc)
+        stub_const('Woods::Extractor::EXTRACTORS', { migrations: described_class })
+        stub_const('Woods::Extractor::WHOLE_APP_EXTRACTORS', {})
+
+        Woods::Extractor.new(output_dir: output_dir).extract_all
+
+        reader = Woods::MCP::IndexReader.new(output_dir)
+        primary_before = reader.find_unit('CreateEvents', type: 'migration')
+        billing_before = reader.find_unit('billing:CreateEvents', type: 'migration')
+
+        expect(primary_before).not_to be_nil
+        expect(billing_before).not_to be_nil
+        expect(primary_before.dig('metadata', 'tables_affected')).to eq(['events'])
+        expect(primary_before['metadata']).not_to have_key('database')
+        expect(billing_before.dig('metadata', 'tables_affected')).to eq(['billing_events'])
+        expect(billing_before.dig('metadata', 'database')).to eq('billing')
+
+        create_file(billing_rel, <<~RUBY)
+          class CreateEvents < ActiveRecord::Migration[7.1]
+            def change
+              create_table :billing_events do |t|
+                t.integer :amount_cents
+                t.string :currency
+              end
+            end
+          end
+        RUBY
+
+        Woods::Extractor.new(output_dir: output_dir).extract_changed([billing_rel])
+
+        reloaded = Woods::MCP::IndexReader.new(output_dir)
+        primary_after = reloaded.find_unit('CreateEvents', type: 'migration')
+        billing_after = reloaded.find_unit('billing:CreateEvents', type: 'migration')
+
+        expect(primary_after['source_code']).to eq(primary_before['source_code'])
+        expect(primary_after['metadata']).to eq(primary_before['metadata'])
+        expect(billing_after.dig('metadata', 'columns_added')).to include(
+          { 'table' => 'billing_events', 'column' => 'currency', 'type' => 'string' }
+        )
+
+        # Duplicate class name inside the same secondary DB directory still triggers the collision guard.
+        create_file('db/billing_migrate/20240301000000_duplicate_events.rb', <<~RUBY)
+          class CreateEvents < ActiveRecord::Migration[7.1]
+            def change
+              create_table :other_billing_events
+            end
+          end
+        RUBY
+
+        expect { Woods::Extractor.new(output_dir: output_dir).extract_all }
+          .to raise_error(Woods::IdentityCollisionError, /billing:CreateEvents/)
+      ensure
+        FileUtils.remove_entry(output_dir) if File.directory?(output_dir)
+      end
+    end
   end
 
   # ── Filename Parsing ─────────────────────────────────────────────────

@@ -97,6 +97,9 @@ RSpec.describe Woods::ReloadPolicy do
       it 'only needs re-extraction for locales, migrations, views and tests' do
         expect(policy.classify('config/locales/en.yml')).to eq(:reextract)
         expect(policy.classify('db/migrate/20240101000000_create_posts.rb')).to eq(:reextract)
+        expect(policy.classify('db/billing_migrate/20240101000000_create_invoices.rb')).to eq(:reextract)
+        expect(policy.classify('db/queue_migrate/20240101000000_create_jobs.rb')).to eq(:reextract)
+        expect(policy.classify('db/_migrate/20240101000000_empty.rb')).to eq(:ignore)
         expect(policy.classify('db/views/reports_v01.sql')).to eq(:reextract)
         expect(policy.classify('spec/models/post_spec.rb')).to eq(:reextract)
         expect(policy.classify('test/models/post_test.rb')).to eq(:reextract)

@@ -95,7 +95,7 @@ woods_input_action() {
     case "$operation" in delete|move) printf full ;; *) printf incremental ;; esac
     return
   fi
-  if { { { [[ "$path" == *.rb ]]; } && { [[ "${path%/*}" == db/migrate ]]; }; }; }; then
+  if { [[ "$path" =~ ^db/[^/]+_migrate/[^/]+\.rb$ ]] || { { [[ "$path" == *.rb ]]; } && { [[ "${path%/*}" == db/migrate ]]; }; }; }; then
     case "$operation" in delete|move) printf full ;; *) printf incremental ;; esac
     return
   fi
@@ -175,7 +175,7 @@ woods_input_action() {
     case "$operation" in delete|move) printf full ;; *) printf incremental ;; esac
     return
   fi
-  if { [[ "$path" == db/schema.rb ]] || [[ "$path" == db/structure.sql ]] || { { [[ "$path" == *.rb ]]; } && { [[ "$path" == db/migrate/* ]] || [[ "$path" == app/models/* ]]; }; }; }; then
+  if { [[ "$path" == db/schema.rb ]] || [[ "$path" == db/structure.sql ]] || [[ "$path" =~ ^db/[^/]+_migrate/.+\.rb$ ]] || { { [[ "$path" == *.rb ]]; } && { [[ "$path" == db/migrate/* ]] || [[ "$path" == app/models/* ]]; }; }; }; then
     case "$operation" in delete|move) printf full ;; *) printf incremental ;; esac
     return
   fi
@@ -195,7 +195,7 @@ woods_input_action() {
     case "$operation" in delete|move) printf full ;; *) printf incremental ;; esac
     return
   fi
-  if { [[ "$path" == db/schema.rb ]] || [[ "$path" == db/structure.sql ]] || { { [[ "$path" == *.rb ]]; } && { [[ "$path" == db/migrate/* ]] || [[ "$path" == app/models/* ]]; }; }; }; then
+  if { [[ "$path" == db/schema.rb ]] || [[ "$path" == db/structure.sql ]] || [[ "$path" =~ ^db/[^/]+_migrate/.+\.rb$ ]] || { { [[ "$path" == *.rb ]]; } && { [[ "$path" == db/migrate/* ]] || [[ "$path" == app/models/* ]]; }; }; }; then
     case "$operation" in delete|move) printf full ;; *) printf incremental ;; esac
     return
   fi

@@ -13,7 +13,8 @@ RSpec.shared_context 'extractor setup' do
     routes_double = double('Routes', named_routes: {})
     app_double = double('Application', routes: routes_double)
     stub_const('Rails', double('Rails', root: rails_root, logger: logger, application: app_double))
-    stub_const('Woods::ModelNameCache', double('ModelNameCache', model_names_regex: /(?!)/, reset!: nil))
+    cache_double = double('ModelNameCache', model_names: [], model_names_regex: /(?!)/, reset!: nil)
+    stub_const('Woods::ModelNameCache', cache_double)
   end
 
   after do

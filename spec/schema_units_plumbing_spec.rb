@@ -35,7 +35,7 @@ RSpec.describe 'Schema unit registration' do
   end
 
   %w[db/schema.rb db/structure.sql db/billing_schema.rb db/migrate/20240101000000_create_widgets.rb
-     app/models/widget.rb].each do |path|
+     db/billing_migrate/20240101000000_create_invoices.rb app/models/widget.rb].each do |path|
     it "re-runs tables when #{path} changes" do
       expect(dispatcher.whole_app_keys_for(path)).to include(:database_tables)
       expect(dispatcher.relevant?(path)).to be(true)
