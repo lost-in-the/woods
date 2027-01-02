@@ -35,6 +35,10 @@ module Woods
     # index in memory.
     MEMO_LIMIT = 1_000
 
+    # Maximum distinct method ports expanded per unit within one flow, keeping
+    # method-scoped expansion bounded on classes with many helper calls.
+    MAX_METHODS_PER_UNIT = 32
+
     # Node types whose children are statements run in turn.
     STATEMENT_LISTS = %i[program begin class module].freeze
     private_constant :STATEMENT_LISTS
@@ -213,16 +217,22 @@ module Woods
       FlowDocument.new(entry_point: entry_point, route: nil, max_depth: max_depth, steps: steps)
     end
 
-    # Each defined callback runs in the same model, so the model is
-    # re-entered once per callback; units they reach are still expanded once.
+    # Each defined callback registration gets its own top-level step in chain
+    # order, even when the same method is registered on multiple hooks or a
+    # model declares more than {MAX_METHODS_PER_UNIT} callbacks. Deduplication
+    # and the per-unit method cap still govern recursive calls reached from
+    # inside those callbacks, and `path` still detects genuine cycles.
     def expand_callbacks(unit_id, operations, steps, max_depth)
       visited = Set.new
       operations.each do |operation|
         next if operation[:unexpanded]
 
-        visited.delete(unit_id)
         owner = operation[:defined_in] || unit_id
-        expand("#{owner}##{operation[:method]}", steps, visited, depth: 1, max_depth: max_depth)
+        expand(
+          "#{owner}##{operation[:method]}",
+          steps, visited,
+          depth: 1, max_depth: max_depth, explicit_entry: true
+        )
       end
     end
 
@@ -297,15 +307,19 @@ module Woods
     #   resolve to a bare unit id and so cannot encode it in +identifier+
     #   itself. `identifier`'s own `#method` suffix (entry points) wins when
     #   both are present.
-    def expand(identifier, steps, visited, depth:, max_depth:, path: Set.new, method_name: nil)
+    # @param explicit_entry [Boolean] true for explicit callback registrations
+    #   in {#expand_callbacks} so deduplication and {MAX_METHODS_PER_UNIT} apply
+    #   to recursive calls without dropping registered callback steps.
+    def expand(identifier, steps, visited, depth:, max_depth:, path: Set.new, method_name: nil, explicit_entry: false)
       return if depth > max_depth
 
       # Parse identifier into unit name and optional method
       unit_id, parsed_method = parse_identifier(identifier)
       method_name = parsed_method || method_name
+      visit_key = [unit_id, method_name]
 
-      if path.include?(unit_id)
-        # Genuine cycle — the unit is an ancestor of itself on this path.
+      if on_path?(path, unit_id, method_name)
+        # Genuine cycle — the unit/method is an ancestor of itself on this path.
         steps << {
           unit: unit_id,
           type: 'cycle',
@@ -315,10 +329,10 @@ module Woods
       end
 
       # Already expanded through another branch — dedup, not a cycle.
-      return if visited.include?(unit_id)
+      return if !explicit_entry && already_visited?(visited, unit_id, method_name)
 
-      visited.add(unit_id)
-      path.add(unit_id)
+      visited.add(visit_key) unless explicit_entry
+      path.add(visit_key)
 
       begin
         # Load the unit data from disk
@@ -351,8 +365,20 @@ module Woods
       ensure
         # Pop on every exit (including the early returns above) — a unit
         # left on the path would make sibling branches report false cycles.
-        path.delete(unit_id)
+        path.delete(visit_key)
       end
+    end
+
+    def on_path?(path, unit_id, method_name)
+      return path.any? { |(id, _)| id == unit_id } if method_name.nil?
+
+      path.include?([unit_id, method_name]) || path.include?([unit_id, nil])
+    end
+
+    def already_visited?(visited, unit_id, method_name)
+      return true if visited.include?([unit_id, method_name]) || visited.include?([unit_id, nil])
+
+      !method_name.nil? && visited.count { |(id, _)| id == unit_id } >= MAX_METHODS_PER_UNIT
     end
 
     # Extract operations from source code for a specific method — or, when no

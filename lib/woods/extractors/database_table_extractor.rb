@@ -66,7 +66,9 @@ module Woods
 
           cache[[metadata['database'], metadata['table_name']]] = {
             columns: symbolized(metadata['columns']), indexes: symbolized(metadata['indexes']),
-            foreign_keys: symbolized(metadata['foreign_keys']), primary_key: metadata['primary_key']
+            foreign_keys: symbolized(metadata['foreign_keys']),
+            check_constraints: symbolized(metadata['check_constraints']),
+            primary_key: metadata['primary_key']
           }
         end
       end
@@ -136,7 +138,7 @@ module Woods
       # Schema reads
       # ──────────────────────────────────────────────────────────────────────
 
-      # @return [Hash] `{ columns:, indexes:, foreign_keys:, primary_key: }`
+      # @return [Hash] `{ columns:, indexes:, foreign_keys:, check_constraints:, primary_key: }`
       def read_live_schema(table)
         name = table.name
         reads = @schema_reads&.for_table(table.pool, name)
@@ -145,6 +147,7 @@ module Woods
             columns: connection.columns(name).map { |column| column_facts(column) },
             indexes: read_indexes(connection, name, reads),
             foreign_keys: read_foreign_keys(connection, name, reads),
+            check_constraints: read_check_constraints(connection, name),
             primary_key: primary_key_of(connection, name)
           }
         end
@@ -161,7 +164,7 @@ module Woods
       def column_facts(column)
         function = column.respond_to?(:default_function) ? column.default_function : nil
         present = !column.default.nil? || !function.nil?
-        {
+        facts = {
           name: column.name.to_s,
           type: column.type.to_s,
           sql_type: column.sql_type.to_s,
@@ -169,6 +172,9 @@ module Woods
           has_default: present,
           default_digest: present ? default_digest(column.default, function) : nil
         }
+        facts[:auto_increment] = true if column.respond_to?(:auto_increment?) && column.auto_increment?
+        facts[:virtual] = true if column.respond_to?(:virtual?) && column.virtual?
+        facts
       end
 
       # @return [String] 16 hex characters of SHA-256 over the default and its function
@@ -178,7 +184,40 @@ module Woods
 
       # An expression index reports its columns as one SQL string.
       def index_facts(index)
-        { name: index.name.to_s, columns: Array(index.columns).map(&:to_s), unique: index.unique ? true : false }
+        facts = {
+          name: index.name.to_s,
+          columns: Array(index.columns).map(&:to_s),
+          unique: index.unique ? true : false
+        }
+        facts[:expression] = true if index.columns.is_a?(String)
+        add_index_option(facts, index, :where)
+        add_index_option(facts, index, :using)
+        add_index_option(facts, index, :type)
+        add_index_option(facts, index, :comment)
+        add_index_collections(facts, index)
+        facts
+      end
+
+      def add_index_option(facts, index, attr)
+        return unless index.respond_to?(attr)
+
+        value = index.public_send(attr)
+        facts[attr] = value.to_s unless value.nil? || value.to_s.empty?
+      end
+
+      def add_index_collections(facts, index)
+        if index.respond_to?(:include)
+          included = Array(index.include).map(&:to_s)
+          facts[:include] = included if included.any?
+        end
+        %i[orders opclasses].each do |attr|
+          next unless index.respond_to?(attr)
+
+          raw = index.public_send(attr)
+          next unless raw.is_a?(Hash) && raw.any?
+
+          facts[attr] = raw.sort_by { |k, _| k.to_s }.to_h { |k, v| [k.to_s, v.to_s] }
+        end
       end
 
       def read_foreign_keys(connection, name, reads)
@@ -200,9 +239,28 @@ module Woods
       #
       # @return [Hash{Symbol => String, nil}]
       def referential_actions(key)
-        %i[on_delete on_update].each_with_object({}) do |action, facts|
-          facts[action] = key.public_send(action)&.to_s if key.respond_to?(action)
+        facts = %i[on_delete on_update].each_with_object({}) do |action, out|
+          out[action] = key.public_send(action)&.to_s if key.respond_to?(action)
         end
+        if key.respond_to?(:deferrable)
+          deferrable = key.deferrable
+          facts[:deferrable] = deferrable.to_s if deferrable
+        end
+        facts
+      end
+
+      def read_check_constraints(connection, name)
+        return [] unless connection.respond_to?(:supports_check_constraints?) && connection.supports_check_constraints?
+        return [] unless connection.respond_to?(:check_constraints)
+
+        constraints = connection.check_constraints(name).map do |constraint|
+          entry = { name: constraint.name&.to_s, expression: constraint.expression.to_s }
+          entry[:validated] = constraint.validated? if constraint.respond_to?(:validated?)
+          entry
+        end
+        constraints.sort_by { |entry| [entry[:name].to_s, entry[:expression]] }
+      rescue NotImplementedError
+        []
       end
 
       # @return [String, Array<String>, nil]
@@ -227,7 +285,8 @@ module Woods
           column_count: schema[:columns].size,
           columns: schema[:columns],
           indexes: schema[:indexes],
-          foreign_keys: schema[:foreign_keys]
+          foreign_keys: schema[:foreign_keys],
+          check_constraints: schema[:check_constraints] || []
         }
       end
 
@@ -250,6 +309,8 @@ module Woods
         lines.concat(section('Columns', metadata[:columns].map { |column| render_column(column) }))
         lines.concat(section('Indexes', metadata[:indexes].map { |index| render_index(index) }))
         lines.concat(section('Foreign keys', metadata[:foreign_keys].map { |key| render_foreign_key(key) }))
+        lines.concat(section('Check constraints',
+                             Array(metadata[:check_constraints]).map { |c| render_check_constraint(c) }))
         "#{lines.join("\n")}\n"
       end
 
@@ -261,15 +322,24 @@ module Woods
         flags = []
         flags << 'NOT NULL' unless column[:null]
         flags << 'DEFAULT' if column[:has_default]
+        flags << 'AUTO_INCREMENT' if column[:auto_increment]
+        flags << 'VIRTUAL' if column[:virtual]
         [column[:name].ljust(28), column[:sql_type].ljust(18), flags.join(' ')].join(' ').rstrip
       end
 
       def render_index(index)
-        "#{index[:name]}: [#{index[:columns].join(', ')}]#{' (unique)' if index[:unique]}"
+        parts = ["#{index[:name]}: [#{index[:columns].join(', ')}]#{' (unique)' if index[:unique]}"]
+        parts << "USING #{index[:using]}" if index[:using]
+        parts << "WHERE #{index[:where]}" if index[:where]
+        parts.join(' ')
       end
 
       def render_foreign_key(key)
         "#{key[:column]} -> #{key[:to_table]}.#{key[:primary_key] || 'id'}"
+      end
+
+      def render_check_constraint(constraint)
+        "#{constraint[:name] || '(unnamed)'}: #{constraint[:expression]}"
       end
     end
   end

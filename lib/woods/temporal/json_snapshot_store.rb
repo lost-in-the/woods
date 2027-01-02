@@ -40,6 +40,9 @@ module Woods
       class InvalidSnapshot < StandardError; end
       private_constant :InvalidSnapshot
 
+      # Hash facets compared across snapshot versions, in stable order matching {#diff}.
+      HASH_FACETS = %i[source metadata dependencies].freeze
+
       def initialize(dir:, retention: nil)
         @dir = File.join(dir, 'snapshots')
         @retention = resolve_retention(retention)
@@ -247,7 +250,14 @@ module Woods
         entries.group_by { |entry| entry[:unit_type] }.each_value do |versions|
           versions.each_with_index do |entry, index|
             older = versions[index + 1]
-            entry[:changed] = older.nil? || entry[:source_hash] != older[:source_hash]
+            if older.nil?
+              entry[:changed] = true
+              entry[:changed_facets] = []
+            else
+              facets = HASH_FACETS.reject { |facet| entry[:"#{facet}_hash"] == older[:"#{facet}_hash"] }
+              entry[:changed] = facets.any?
+              entry[:changed_facets] = facets
+            end
           end
         end
         entries

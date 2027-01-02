@@ -204,6 +204,88 @@ RSpec.describe Woods::Extractors::DatabaseTableExtractor do
       expect(keys.flat_map(&:keys).uniq).not_to include(:on_delete, :on_update)
     end
 
+    context 'when the adapter reports rich index, column, check constraint, and deferrable FK metadata' do
+      let(:rich_pool) do
+        cols = [
+          double('Col(id)', name: 'id', type: :integer, sql_type: 'bigint', null: false, default: nil,
+                            default_function: nil, auto_increment?: true, virtual?: false),
+          double('Col(full_name)', name: 'full_name', type: :string, sql_type: 'text', null: true, default: nil,
+                                   default_function: "first || ' ' || last", auto_increment?: false, virtual?: true)
+        ]
+        idxs = [
+          double('Idx(partial)', name: 'index_users_on_active_email', columns: ['email'], unique: true,
+                                 where: 'active = true', using: :btree, type: nil, comment: 'active emails',
+                                 include: ['id'], orders: { email: :desc },
+                                 opclasses: { email: 'varchar_pattern_ops' }),
+          double('Idx(expr)', name: 'index_users_on_lower_email', columns: 'lower(email)', unique: false,
+                              where: nil, using: :gin, type: nil, comment: nil, include: [], orders: {}, opclasses: {})
+        ]
+        fks = [
+          double('FK(deferrable)', from_table: 'users', to_table: 'orgs', column: 'org_id', primary_key: 'id',
+                                   name: 'fk_users_org', on_delete: :cascade, on_update: nil, deferrable: :deferred)
+        ]
+        checks = [
+          double('Check(email)', name: 'users_email_nonempty', expression: "email <> ''", validated?: true),
+          double('Check(age)', name: 'users_age_positive', expression: 'age >= 0', validated?: false)
+        ]
+        connection = double('RichConnection',
+                            supports_foreign_keys?: true, supports_check_constraints?: true,
+                            columns: cols, indexes: idxs, foreign_keys: fks,
+                            check_constraints: checks, primary_keys: ['id'])
+        pool = double('RichPool')
+        allow(pool).to receive(:with_connection).and_yield(connection)
+        pool
+      end
+
+      let(:rich_catalog) do
+        catalog_class.new([catalog_class::Table.new(name: 'users', database: 'primary', models: ['User'],
+                                                    qualified: false, pool: rich_pool)])
+      end
+
+      it 'captures rich schema details and round-trips them identically through schema_cache_from' do
+        live = described_class.new(table_catalog: rich_catalog).extract_all
+        meta = live.first.metadata
+
+        expect(meta[:columns].first).to include(name: 'id', auto_increment: true)
+        expect(meta[:columns].first).not_to have_key(:virtual)
+        expect(meta[:columns].last).to include(name: 'full_name', virtual: true)
+        expect(meta[:indexes]).to eq(
+          [
+            { name: 'index_users_on_active_email', columns: ['email'], unique: true,
+              where: 'active = true', using: 'btree', comment: 'active emails',
+              include: ['id'], orders: { 'email' => 'desc' }, opclasses: { 'email' => 'varchar_pattern_ops' } },
+            { name: 'index_users_on_lower_email', columns: ['lower(email)'], unique: false,
+              expression: true, using: 'gin' }
+          ]
+        )
+        expect(meta[:foreign_keys].first).to include(deferrable: 'deferred', on_delete: 'cascade', on_update: nil)
+        expect(meta[:check_constraints]).to eq(
+          [
+            { name: 'users_age_positive', expression: 'age >= 0', validated: false },
+            { name: 'users_email_nonempty', expression: "email <> ''", validated: true }
+          ]
+        )
+        expect(live.first.source_code).to include('AUTO_INCREMENT', 'VIRTUAL', 'USING btree WHERE active = true',
+                                                  'Check constraints:', 'users_age_positive: age >= 0')
+
+        cache = described_class.schema_cache_from(live.map { |u| JSON.parse(JSON.generate(u.to_h)) })
+        cached = described_class.new(table_catalog: rich_catalog, schema_cache: cache).extract_all
+        expect(cached.map(&:metadata)).to eq(live.map(&:metadata))
+        expect(cached.map(&:source_code)).to eq(live.map(&:source_code))
+      end
+    end
+
+    it 'tolerates an adapter whose check_constraints raises NotImplementedError' do
+      pool = double('Pool')
+      connection = double('Connection', supports_foreign_keys?: false, supports_check_constraints?: true,
+                                        columns: [], indexes: [], primary_keys: [])
+      allow(connection).to receive(:check_constraints).and_raise(NotImplementedError)
+      allow(pool).to receive(:with_connection).and_yield(connection)
+      catalog = catalog_class.new([catalog_class::Table.new(name: 'widgets', models: [], pool: pool)])
+
+      expect(described_class.new(table_catalog: catalog).extract_all.first.metadata[:check_constraints]).to eq([])
+    end
+
     it 'links foreign keys to live table units only, never to itself' do
       expect(unit('table:ledger_entries').dependencies).to eq(
         [{ type: :database_table, target: 'table:widgets', via: :foreign_key }]

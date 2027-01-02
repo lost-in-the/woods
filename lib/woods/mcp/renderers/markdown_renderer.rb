@@ -326,7 +326,13 @@ module Woods
           lines = []
           lines << '## PageRank Scores'
           lines << ''
-          lines << "Ranking #{fetch_key(data, :total_nodes)} nodes in the dependency graph."
+          total = fetch_key(data, :total_nodes)
+          filtered = fetch_key(data, :filtered_total)
+          lines << if filtered.nil?
+                     "Ranking #{total} nodes in the dependency graph."
+                   else
+                     "Ranking #{filtered} matching nodes (of #{total} in the dependency graph)."
+                   end
           lines << ''
           lines << '| Rank | Identifier | Type | Score |'
           lines << '|------|-----------|------|-------|'
