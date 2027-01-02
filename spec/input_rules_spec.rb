@@ -109,6 +109,19 @@ RSpec.describe Woods::InputRules do
     end
   end
 
+  it 'keeps linked app and lib directories in the standard preboot scope' do
+    Dir.mktmpdir('woods-standard-links') do |root|
+      FileUtils.mkdir_p(File.join(root, 'app'))
+      FileUtils.mkdir_p(File.join(root, 'shared_services'))
+      File.symlink('../shared_services', File.join(root, 'app/services'))
+      File.symlink('shared_services', File.join(root, 'lib'))
+      loader = double('main', dirs: %w[app/services lib])
+      stub_const('Rails', double('Rails', autoloaders: [loader]))
+
+      expect(described_class.autoloaded_roots(root: root)).to be_empty
+    end
+  end
+
   it 'recognizes both spellings of a linked autoload directory inside the application' do
     Dir.mktmpdir('woods-linked-root') do |root|
       FileUtils.mkdir_p(File.join(root, 'components/domain'))

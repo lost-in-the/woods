@@ -87,16 +87,17 @@ module Woods
 
     def normalize_dir(dir, expanded_root, prefixes, gem_roots)
       absolute = existing_app_dir(dir, expanded_root, gem_roots)
-      return [] unless absolute
+      # The launcher already captures app/ and lib/ under their logical names.
+      # Resolving those links first would add a new scope only after Rails boots.
+      logical = strip_root_prefix(absolute, prefixes)
+      return [] unless valid_relative?(logical)
 
       physical = real_directory(absolute)
       return [] unless physical && gem_roots.none? { |prefix| physical.start_with?(prefix) }
 
       relative = strip_root_prefix(physical, prefixes)
-      return [] unless valid_relative?(relative)
-
       # Watch events may use the loader's spelling or the resolved directory.
-      [relative, strip_root_prefix(absolute, prefixes)].select { |path| valid_relative?(path) }
+      valid_relative?(relative) ? [relative, logical] : []
     end
 
     def existing_app_dir(dir, expanded_root, gem_roots)
