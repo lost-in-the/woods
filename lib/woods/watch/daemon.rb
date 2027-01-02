@@ -480,7 +480,7 @@ module Woods
       # batch, so a declared-root edit lands on its own and not only when an
       # `app/` edit happens to share its debounce window (F15, N-ra-1).
       def declared_root_change?(relative_paths)
-        rules = InputRules.for_index(@output_dir)
+        rules = InputRules.for_index(@output_dir, root: @root)
         return false if rules.extra_roots.empty?
 
         relative_paths.any? { |path| rules.declared_root_ruby?(path) }
@@ -1311,7 +1311,7 @@ module Woods
       end
 
       def actionable_paths(change_set)
-        rules = InputRules.for_index(@output_dir)
+        rules = InputRules.for_index(@output_dir, root: @root)
         change_set.absolute_paths.select do |path|
           relative = change_set.relativize(path)
           @policy.classify(relative) != :ignore || rules.declared_root_ruby?(relative)

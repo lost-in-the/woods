@@ -31,7 +31,7 @@ module Woods
 
         paths = ChangeSet.new(paths: diffed + untracked, root: @root).relative_paths
                          .reject { |path| Pathname.new(path).absolute? }
-        rules = InputRules.for_index(@index)
+        rules = InputRules.for_index(@index, root: @root)
         paths = paths.reject { |path| rules.action(path) == :ignore }
         boot = paths.find { |path| rules.action(path) == :full }
         raise Unverifiable, "#{boot} changed and needs a fresh Rails boot" if boot
