@@ -61,7 +61,7 @@ RSpec.describe Woods::InputRules do
     end
   end
 
-  it 'discovers autoloaded roots outside app/ and lib/ from Rails autoloaders and config paths (WDS-239)' do
+  it 'discovers autoloaded roots outside app/ and lib/ from Rails autoloaders and config paths' do
     Dir.mktmpdir('woods-autoload-roots') do |root|
       %w[
         app/models
@@ -134,19 +134,21 @@ RSpec.describe Woods::InputRules do
     end
   end
 
-  it 'tracks a custom alias into app without admitting excluded directories' do
-    Dir.mktmpdir('woods-app-alias') do |root|
-      FileUtils.mkdir_p(File.join(root, 'app/models'))
-      FileUtils.mkdir_p(File.join(root, 'app/vendor'))
-      File.symlink('app/models', File.join(root, 'domain'))
-      File.symlink('app/vendor', File.join(root, 'excluded'))
-      loader = double('main', dirs: %w[domain excluded])
-      stub_const('Rails', double('Rails', autoloaders: [loader]))
+  %w[app/models lib/models].each do |target|
+    it "tracks a custom alias into #{target} without admitting excluded directories" do
+      Dir.mktmpdir('woods-app-alias') do |root|
+        FileUtils.mkdir_p(File.join(root, target))
+        FileUtils.mkdir_p(File.join(root, 'app/vendor'))
+        File.symlink(target, File.join(root, 'domain'))
+        File.symlink('app/vendor', File.join(root, 'excluded'))
+        loader = double('main', dirs: %w[domain excluded])
+        stub_const('Rails', double('Rails', autoloaders: [loader]))
 
-      expect(described_class.autoloaded_roots(root: root)).to eq(['domain'])
-      rules = described_class.for_index(nil, root: root)
-      expect(rules.action('domain/invoice.rb')).to eq(:incremental)
-      expect(rules.action('app/models/invoice.rb')).to eq(:incremental)
+        expect(described_class.autoloaded_roots(root: root)).to eq(['domain'])
+        rules = described_class.for_index(nil, root: root)
+        expect(rules.action('domain/invoice.rb')).to eq(:incremental)
+        expect(rules.action("#{target}/invoice.rb")).to eq(:incremental)
+      end
     end
   end
 

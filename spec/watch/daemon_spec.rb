@@ -2096,6 +2096,19 @@ RSpec.describe Woods::Watch::Daemon do
       expect(rails_reloader.once_owned?(File.join(physical, 'deleted.rb'))).to be(true)
     end
 
+    it 'uses loader registrations for deleted files outside the configured once paths' do
+      directory = File.join(root, 'domain')
+      loader = double('once loader', dirs: [directory])
+      allow(loader).to receive(:cpath_expected_at) do |path|
+        raise Errno::ENOENT, 'missing file' if path.end_with?('deleted.rb')
+      end
+      stub_rails(loader)
+
+      expect(rails_reloader.once_owned?(File.join(directory, 'deleted.rb'))).to be(true)
+      expect(rails_reloader.once_owned?(File.join(directory, 'ignored.rb'))).to be(false)
+      expect(rails_reloader.once_owned?(File.join(root, 'other/deleted.rb'))).to be(false)
+    end
+
     it 'falls back to the configured once paths below Zeitwerk 2.6.2 or when the file is gone' do
       stub_rails(double('zeitwerk 2.2 loader'))
       expect(rails_reloader.once_owned?(owned)).to be(true)

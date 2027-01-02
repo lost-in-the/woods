@@ -1910,7 +1910,7 @@ module Woods
         # class as it was at boot while publishing the new source (F14). The
         # loader is asked through `cpath_expected_at` where it exists
         # (Zeitwerk >= 2.6.2; the Rails 6.0 floor may run older), and the
-        # configured once paths answer otherwise, or when the file is gone.
+        # registered or configured once paths answer when the file is gone.
         #
         # @param absolute_path [String]
         # @return [Boolean]
@@ -1941,7 +1941,7 @@ module Woods
             next false unless path
 
             answer = path == absolute_path ? direct : once_loader_answer(loader, path)
-            answer.nil? ? configured.include?(dir) : answer
+            answer.nil? || answer
           end
         end
 
