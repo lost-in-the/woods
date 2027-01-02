@@ -42,6 +42,38 @@ module ReleaseProfile # rubocop:disable Metrics/ModuleLength
   V2_MAINTENANCE_BASE = '838252a79b89846937be6dbd21e283fa7cad897f'
   # Protected-branch CI run 36205538304 passed all 24 required jobs.
   V2_MAINTENANCE_APPROVED_SHA = '07442a730c3d8f305711d81b3242bcb136433bd3'
+  # Frozen CI job-prefix snapshot at the v2.0.1 candidate SHA (predates ci-gate
+  # and the standalone rails-fixtures job).
+  V2_MAINTENANCE_REQUIRED_CI_JOBS = {
+    'test' => 'Unit specs (Ruby ',
+    'rails-matrix' => 'Booted extraction (Ruby ',
+    'live-backends' => 'Live backends (pgvector + Qdrant + Solid Cache + Redis)',
+    'http-transport' => 'MCP transports (official clients)',
+    'minimum-dependencies' => 'Minimum runtime dependencies (Ruby 3.0)',
+    'c-locale' => 'Artifact readers under a POSIX locale',
+    'package-smoke' => 'Packaged gem smoke',
+    'coverage' => 'coverage',
+    'security' => 'security',
+    'lint' => 'lint',
+    'build' => 'build'
+  }.freeze
+
+  # Frozen CI job-prefix snapshot at the v2.1.1 / v2.1.2 candidate SHAs
+  # (includes ci-gate, predates the standalone rails-fixtures job).
+  V21_SECURITY_REQUIRED_CI_JOBS = {
+    'test' => 'Unit specs (Ruby ',
+    'rails-matrix' => 'Booted extraction (Ruby ',
+    'live-backends' => 'Live backends (pgvector + Qdrant + Solid Cache + Redis)',
+    'http-transport' => 'MCP transports (official clients)',
+    'minimum-dependencies' => 'Minimum runtime dependencies (Ruby 3.0)',
+    'c-locale' => 'Artifact readers under a POSIX locale',
+    'package-smoke' => 'Packaged gem smoke',
+    'ci-gate' => 'CI gate',
+    'coverage' => 'coverage',
+    'security' => 'security',
+    'lint' => 'lint',
+    'build' => 'build'
+  }.freeze
 
   # Reviewed protected-branch candidates; exact SHA pins retain fresh tag-push
   # CI, artifact-identity, and protected-environment publication gates.
@@ -89,7 +121,7 @@ module ReleaseProfile # rubocop:disable Metrics/ModuleLength
         package_spec: 'spec/integration/maintenance_packaged_gem_spec.rb', package_mcp_floor: '0.23.0' }
     when V2_MAINTENANCE_TAG
       { branch: V2_MAINTENANCE_BRANCH, base: V2_MAINTENANCE_BASE, base_tag: 'v2.0.0',
-        approved_sha: V2_MAINTENANCE_APPROVED_SHA }
+        approved_sha: V2_MAINTENANCE_APPROVED_SHA, required_ci_jobs: V2_MAINTENANCE_REQUIRED_CI_JOBS }
     else
       pending_security_profile(tag)
     end
@@ -103,14 +135,14 @@ module ReleaseProfile # rubocop:disable Metrics/ModuleLength
         package_spec: 'spec/integration/maintenance_packaged_gem_spec.rb', package_mcp_floor: '1.2.0' }
     when V21_SECURITY_TAG
       { branch: V21_SECURITY_BRANCH, base: V21_SECURITY_BASE, base_tag: 'v2.1.0',
-        approved_sha: V21_SECURITY_APPROVED_SHA }
+        approved_sha: V21_SECURITY_APPROVED_SHA, required_ci_jobs: V21_SECURITY_REQUIRED_CI_JOBS }
     when V1_WAVE2_TAG
       { branch: V1_WAVE2_BRANCH, base: V1_WAVE2_BASE, base_tag: 'v1.6.5',
         approved_sha: V1_WAVE2_APPROVED_SHA, exact_ci_jobs: V1_PATCH_JOBS,
         package_spec: 'spec/integration/maintenance_packaged_gem_spec.rb', package_mcp_floor: '1.2.0' }
     when V21_WAVE2_TAG
       { branch: V21_WAVE2_BRANCH, base: V21_WAVE2_BASE, base_tag: 'v2.1.1',
-        approved_sha: V21_WAVE2_APPROVED_SHA }
+        approved_sha: V21_WAVE2_APPROVED_SHA, required_ci_jobs: V21_SECURITY_REQUIRED_CI_JOBS }
     end
   end
 
@@ -141,6 +173,10 @@ module ReleaseProfile # rubocop:disable Metrics/ModuleLength
 
   def exact_ci_jobs(tag)
     maintenance_profile(tag)&.fetch(:exact_ci_jobs, nil)
+  end
+
+  def required_ci_jobs(tag)
+    maintenance_profile(tag)&.fetch(:required_ci_jobs, nil)
   end
 
   def package_spec(tag)

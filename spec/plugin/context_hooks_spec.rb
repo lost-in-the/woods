@@ -126,7 +126,8 @@ RSpec.describe 'Opt-in Claude context hook entry points' do
       Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
     end
     expect(timed.call('300')).to be_between(0.3, 0.75)
-    %w[abc 50 99999 0x300].each { |invalid| expect(timed.call(invalid)).to be_between(0.85, 1.25) }
+    results = %w[abc 50 99999 0x300].map { |invalid| Thread.new { [invalid, timed.call(invalid)] } }.map(&:value)
+    results.each { |invalid, elapsed| expect(elapsed).to be_between(0.85, 1.25), "deadline=#{invalid}" }
   end
 
   it 'stops the helper at three quarters of the plugin deadline' do

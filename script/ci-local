@@ -71,10 +71,6 @@ module WorkflowSpecs
     spec_args('rails-matrix', 'Run booted-app extraction', root: root)
   end
 
-  def harness_files(root:)
-    spec_args('rails-matrix', 'Run incremental equivalence harness', root: root)
-  end
-
   def c_locale_specs(root:)
     spec_args('c-locale', 'Run artifact-reader specs under LC_ALL=C', root: root)
   end
@@ -82,7 +78,7 @@ module WorkflowSpecs
   def booted_steps(root)
     return [].freeze unless File.file?(File.join(root, CI_WORKFLOW))
 
-    [booted_files(root: root).freeze, :incremental_equivalence].freeze
+    [booted_files(root: root).freeze].freeze
   end
 end
 
@@ -311,21 +307,13 @@ def booted_steps(full, match = nil, hosted_pr: false, seed: nil)
     next [] if hosted_pr && !CiLocalEnvironment::PULL_REQUEST_ROWS.include?(name)
 
     ops, seeds = CiLocalEnvironment.profile(full, hosted_pr, row[:ruby])
-    env = bundle_env(name).merge('WOODS_RUN_BOOTED_APP' => '1')
     source = @profiles ? @profiles.fetch(name) : ROOT
-    regular = matching_specs(WorkflowSpecs.booted_files(root: source), match)
-    harness = matching_specs(WorkflowSpecs.harness_files(root: source), match)
-    row_steps = []
-    unless regular.empty?
-      label = "[ruby #{row[:ruby]} / rails #{row[:rails]}] script/parallel-booted (#{regular.size} files)"
-      row_steps << Step.new(label, row[:ruby], env, parallel_booted_argv(regular, seed), name)
-    end
-    unless harness.empty?
-      step_env = env.merge('WOODS_DIFF_OPS' => ops, 'WOODS_DIFF_SEEDS' => seeds)
-      label = "[ruby #{row[:ruby]} / rails #{row[:rails]}] script/parallel-booted #{harness.join(' ')}"
-      row_steps << Step.new(label, row[:ruby], step_env, parallel_booted_argv(harness, seed), name)
-    end
-    row_steps
+    files = matching_specs(WorkflowSpecs.booted_files(root: source), match)
+    next [] if files.empty?
+
+    env = bundle_env(name).merge('WOODS_RUN_BOOTED_APP' => '1', 'WOODS_DIFF_OPS' => ops, 'WOODS_DIFF_SEEDS' => seeds)
+    label = "[ruby #{row[:ruby]} / rails #{row[:rails]}] script/parallel-booted (#{files.size} files)"
+    [Step.new(label, row[:ruby], env, parallel_booted_argv(files, seed), name)]
   end
 end
 

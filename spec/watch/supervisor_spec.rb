@@ -26,8 +26,12 @@ RSpec.describe Woods::Watch::Supervisor do
       #{body}
     RUBY
     @log = StringIO.new
-    @supervisor = described_class.new(command: [Gem.ruby, *flags, '-e', script], root: @root,
-                                      logger: @log, shutdown_timeout: 0.1, retry_delays: [0.02], **options)
+    uses_bundler = flags.include?('-rbundler/setup')
+    command_flags = uses_bundler ? flags : ['--disable-gems', *flags]
+    child_env = uses_bundler ? options[:env] : { 'RUBYOPT' => nil }.merge(options[:env] || {})
+    supervisor_options = child_env ? options.merge(env: child_env) : options
+    @supervisor = described_class.new(command: [Gem.ruby, *command_flags, '-e', script], root: @root,
+                                      logger: @log, shutdown_timeout: 0.1, retry_delays: [0.02], **supervisor_options)
     @thread = Thread.new { @supervisor.run }
   end
 

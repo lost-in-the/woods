@@ -16,6 +16,7 @@ RSpec.describe Woods::Evaluation::AblationTimedExecutor do
   describe 'with a real subprocess (AblationExecutor)' do
     [false, true].each do |parent_exits|
       it "stops TERM-resistant descendants when the parent #{parent_exits ? 'already exited' : 'is waiting'}" do
+        stub_const("#{described_class}::TERM_GRACE_SECONDS", 0.3)
         Dir.mktmpdir('woods-ablation-descendant') do |dir|
           child_script = File.join(dir, 'child.rb')
           parent_script = File.join(dir, 'parent.rb')
@@ -30,7 +31,7 @@ RSpec.describe Woods::Evaluation::AblationTimedExecutor do
           RUBY
           File.write(parent_script, <<~RUBY)
             require 'rbconfig'
-            child = Process.spawn(RbConfig.ruby, #{child_script.inspect})
+            child = Process.spawn(RbConfig.ruby, '--disable-gems', #{child_script.inspect})
             File.write(#{pid_path.inspect}, child.to_s)
             Process.wait(child) unless #{parent_exits}
           RUBY
@@ -42,7 +43,8 @@ RSpec.describe Woods::Evaluation::AblationTimedExecutor do
           # these fixtures, so clear it; keep the budget generous for loaded
           # runners (the assertions are about cleanup, not speed).
           timed = described_class.new(executor, timeout: 1.0)
-          _, error, success = timed.call("RUBYOPT= #{[RbConfig.ruby, parent_script].shelljoin}", chdir: dir)
+          cmd = "RUBYOPT= exec #{[RbConfig.ruby, '--disable-gems', parent_script].shelljoin}"
+          _, error, success = timed.call(cmd, chdir: dir)
           expect(success).to be(false)
           expect(error).to include('timed out')
           expect(File).to exist(heartbeat)
@@ -66,7 +68,8 @@ RSpec.describe Woods::Evaluation::AblationTimedExecutor do
       executor = Woods::Evaluation::AblationExecutor.new
       timed = described_class.new(executor, timeout: 0.2)
 
-      stdout, stderr, success = timed.call("ruby -e 'sleep 30'", chdir: Dir.pwd)
+      cmd = "RUBYOPT= exec #{[RbConfig.ruby, '--disable-gems', '-e', 'sleep 30'].shelljoin}"
+      stdout, stderr, success = timed.call(cmd, chdir: Dir.pwd)
       pid = executor.pid
 
       expect(success).to be(false)
@@ -80,17 +83,24 @@ RSpec.describe Woods::Evaluation::AblationTimedExecutor do
     # the KILL fallback. A child that traps and swallows TERM does (#280
     # re-review).
     it 'falls back to KILL when the process traps and ignores TERM, and still reports a timed-out failure' do
-      executor = Woods::Evaluation::AblationExecutor.new
-      timed = described_class.new(executor, timeout: 0.2)
+      stub_const("#{described_class}::TERM_GRACE_SECONDS", 0.3)
+      Dir.mktmpdir('woods-ablation-term-trap') do |dir|
+        trapped = File.join(dir, 'trapped')
+        code = "trap('TERM') { File.write(#{trapped.inspect}, 'yes') }; sleep 30"
+        executor = Woods::Evaluation::AblationExecutor.new
+        timed = described_class.new(executor, timeout: 0.25)
 
-      stdout, stderr, success = timed.call(%(ruby -e 'trap("TERM"){}; sleep 30'), chdir: Dir.pwd)
-      pid = executor.pid
+        cmd = "RUBYOPT= exec #{[RbConfig.ruby, '--disable-gems', '-e', code].shelljoin}"
+        stdout, stderr, success = timed.call(cmd, chdir: dir)
+        pid = executor.pid
 
-      expect(success).to be(false)
-      expect(stderr).to include('timed out')
-      expect(stdout).to eq('')
-      expect(pid).to be_a(Integer)
-      expect { Process.kill(0, pid) }.to raise_error(Errno::ESRCH)
+        expect(success).to be(false)
+        expect(stderr).to include('timed out')
+        expect(stdout).to eq('')
+        expect(File.exist?(trapped)).to be(true)
+        expect(pid).to be_a(Integer)
+        expect { Process.kill(0, pid) }.to raise_error(Errno::ESRCH)
+      end
     end
 
     # F10. The timeout interrupts the wrapped executor's own Process.wait2,
@@ -102,7 +112,8 @@ RSpec.describe Woods::Evaluation::AblationTimedExecutor do
       timed = described_class.new(executor, timeout: 0.2)
 
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      _, stderr, success = timed.call("ruby -e 'sleep 30'", chdir: Dir.pwd)
+      cmd = "RUBYOPT= exec #{[RbConfig.ruby, '--disable-gems', '-e', 'sleep 30'].shelljoin}"
+      _, stderr, success = timed.call(cmd, chdir: Dir.pwd)
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
 
       expect(success).to be(false)
@@ -166,7 +177,8 @@ RSpec.describe Woods::Evaluation::AblationTimedExecutor do
         original.call(signal, target)
       end
 
-      stdout, stderr, success = timed.call(%(ruby -e 'trap("TERM"){}; sleep 30'), chdir: Dir.pwd)
+      cmd = "RUBYOPT= exec #{[RbConfig.ruby, '--disable-gems', '-e', 'trap("TERM"){}; sleep 30'].shelljoin}"
+      stdout, stderr, success = timed.call(cmd, chdir: Dir.pwd)
       pid = executor.pid
 
       expect(success).to be(false)

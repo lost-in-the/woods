@@ -4,6 +4,7 @@ require 'spec_helper'
 require 'tmpdir'
 require 'json'
 require 'fileutils'
+require 'digest'
 require 'open3'
 
 # Booted-app extraction test (#136). Boots the minimal Rails app under
@@ -1021,12 +1022,15 @@ RSpec.describe 'Controller callbacks across Rails processes', :booted_app do
 end
 
 RSpec.describe 'Resolved filter applicability in a real Rails process (W-8)', :booted_app do
-  def published
+  before(:all) do
     script = File.expand_path('../fixtures/filter_applicability/boot.rb', __dir__)
     output, error, status = Open3.capture3(RbConfig.ruby, '-Ilib', script)
-    expect(status.success?).to be(true), error
-    JSON.parse(output.lines.last.force_encoding('UTF-8')).fetch('units')
+    raise "filter applicability fixture failed:\n#{error}" unless status.success?
+
+    @published = JSON.parse(output.lines.last.force_encoding('UTF-8')).fetch('units')
   end
+
+  attr_reader :published
 
   # The forgery-protection filters come from a framework macro; their owner
   # depends on whether the Rails version's Base already declares them.
@@ -1088,22 +1092,29 @@ RSpec.describe 'Resolved filter applicability in a real Rails process (W-8)', :b
 end
 
 RSpec.describe 'Controllers outside ActionController::Base, in a real Rails process', :booted_app do
-  def controller_lines
+  before(:all) do
+    @first_lines = capture_controller_lines
+  end
+
+  def capture_controller_lines
     script = File.expand_path('../fixtures/controller_runtime/boot.rb', __dir__)
     output, error, status = Open3.capture3(RbConfig.ruby, '-Ilib', script)
-    expect(status.success?).to be(true), error
+    raise "controller runtime fixture failed:\n#{error}" unless status.success?
+
     output.lines.grep(/\A\{/)
   end
 
+  def controller_lines
+    capture_controller_lines
+  end
+
   def extract_controllers
-    controller_lines.to_h { |line| JSON.parse(line).then { |unit| [unit['identifier'], unit] } }
+    @first_lines.to_h { |line| JSON.parse(line).then { |unit| [unit['identifier'], unit] } }
   end
 
   it 'emits byte-identical controller units from two independent boots' do
-    first = controller_lines
-
-    expect(first.size).to eq(4)
-    expect(controller_lines).to eq(first)
+    expect(@first_lines.size).to eq(4)
+    expect(controller_lines).to eq(@first_lines)
   end
 
   it 'indexes ActionController::Metal controllers as metal controller units with their own actions' do

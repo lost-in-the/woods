@@ -19,7 +19,10 @@ TRUSTED_CI_WORKFLOW_PATH = '.github/workflows/ci.yml'
 TRUSTED_CI_WORKFLOW_NAME = 'CI'
 REQUIRED_CI_JOBS = {
   'test' => 'Unit specs (Ruby ',
+  'test-required-shard-1' => 'Unit specs (Ruby 3.3, shard 1/2)',
+  'test-required-shard-2' => 'Unit specs (Ruby 3.3, shard 2/2)',
   'rails-matrix' => 'Booted extraction (Ruby ',
+  'rails-fixtures' => 'Rails optional fixtures',
   'live-backends' => 'Live backends (pgvector + Qdrant + Solid Cache + Redis)',
   'http-transport' => 'MCP transports (official clients)',
   'minimum-dependencies' => 'Minimum runtime dependencies (Ruby 3.0)',
@@ -31,6 +34,12 @@ REQUIRED_CI_JOBS = {
   'lint' => 'lint',
   'build' => 'build'
 }.freeze
+
+REQUIRED_EXACT_UNIT_JOBS = [
+  'Unit specs (Ruby 3.3)',
+  'Unit specs (Ruby 3.3, shard 1/2)',
+  'Unit specs (Ruby 3.3, shard 2/2)'
+].freeze
 
 RELEASE_ENVIRONMENT = 'release'
 
@@ -148,7 +157,8 @@ begin
       end
     end
   else
-    REQUIRED_CI_JOBS.each do |job_id, name_prefix|
+    required_jobs = ReleaseProfile.required_ci_jobs(tag) || REQUIRED_CI_JOBS
+    required_jobs.each do |job_id, name_prefix|
       matches = run_jobs.select { |job| job['name'].to_s.start_with?(name_prefix) }
       if matches.empty?
         fail_validation(
@@ -163,6 +173,14 @@ begin
         "CI run #{run_id} job #{failed.first['name'].inspect} concluded #{failed.first['conclusion']}, " \
         "expected success for required CI contract job #{job_id.inspect}"
       )
+    end
+    if required_jobs.equal?(REQUIRED_CI_JOBS)
+      REQUIRED_EXACT_UNIT_JOBS.each do |name|
+        matches = run_jobs.select { |job| job['name'] == name }
+        unless matches.one? && matches.first['conclusion'] == 'success'
+          fail_validation("CI run #{run_id} requires exactly one successful unit job #{name.inspect}")
+        end
+      end
     end
   end
 

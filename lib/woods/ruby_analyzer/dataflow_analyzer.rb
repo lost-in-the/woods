@@ -26,6 +26,8 @@ module Woods
         *SERIALIZATION_METHODS.map { |m| [m, :serialization] },
         *DESERIALIZATION_METHODS.map { |m| [m, :deserialization] }
       ].to_h.freeze
+      CANDIDATE_PATTERN = /\b(?:#{CATEGORY_BY_METHOD.keys.map { |name| Regexp.escape(name) }.join('|')})\b/
+      private_constant :CANDIDATE_PATTERN
 
       # @param parser [Ast::Parser, nil] Parser instance (creates default if nil)
       def initialize(parser: nil)
@@ -51,6 +53,8 @@ module Woods
       private
 
       def detect_transformations(source)
+        return [] if source.valid_encoding? && !source.match?(CANDIDATE_PATTERN)
+
         root = @parser.parse(source)
         calls = @call_site_extractor.extract(root)
 

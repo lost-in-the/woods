@@ -6,6 +6,7 @@ require 'fileutils'
 require 'json'
 require 'open3'
 require 'rbconfig'
+require 'timeout'
 require 'tmpdir'
 require 'woods/version'
 
@@ -31,34 +32,132 @@ RSpec.describe 'MCP CLI integration' do
   let(:ruby_bin) { File.join(gem_root, 'exe/woods-mcp') }
   let(:fixture_dir) { File.expand_path('../fixtures/woods', __dir__) }
 
+  def ruby_cmd(*args)
+    [RbConfig.ruby, '-rbundler/setup', ruby_bin, *args]
+  end
+
+  def probe_stdio_boot(env, *command)
+    request = JSON.generate(jsonrpc: '2.0', id: 1, method: 'initialize',
+                            params: { protocolVersion: '2025-06-18', capabilities: {},
+                                      clientInfo: { name: 'cli-probe', version: '1' } })
+    Open3.popen3(env, *command) do |stdin, stdout, stderr, wait|
+      errors = Thread.new { stderr.read }
+      stdin.puts(request)
+      stdin.close
+      response = Timeout.timeout(30) { stdout.gets }
+      raise Timeout::Error, 'MCP boot probe did not exit within 15 seconds' unless wait.join(15)
+
+      [response, utf8(errors.value), wait.value]
+    ensure
+      stop_stdio_process(wait) if wait.alive?
+      errors&.join(5)
+    end
+  end
+
+  def stop_stdio_process(wait)
+    Process.kill('TERM', wait.pid)
+    return if wait.join(5)
+
+    Process.kill('KILL', wait.pid)
+    wait.join
+  rescue Errno::ESRCH
+    wait.join
+  end
+
+  describe 'boot probe shutdown' do
+    def guard_probe_result(thread, child)
+      allow(thread).to receive(:value).and_wrap_original do |value|
+        raise 'probe tried to collect results from a live child' if child.alive?
+
+        value.call
+      end
+    end
+
+    it 'raises on exit timeout and reaps a child that ignores TERM' do
+      command = <<~RUBY
+        trap('TERM', 'IGNORE')
+        STDIN.gets
+        STDOUT.sync = true
+        puts '{"jsonrpc":"2.0","id":1,"result":{}}'
+        sleep
+      RUBY
+      pipes = nil
+      child = nil
+      reaped = nil
+      reader = nil
+      allow(Open3).to receive(:popen3).and_wrap_original do |popen3, *args, &probe|
+        popen3.call(*args) do |stdin, stdout, stderr, wait|
+          pipes = [stdin, stdout, stderr]
+          child = wait
+          allow(wait).to receive(:join).and_call_original
+          allow(wait).to receive(:join).with(15).and_return(nil)
+          allow(wait).to receive(:join).with(5).and_return(nil)
+          # Guard both blocking result reads without running either deadline.
+          guard_probe_result(wait, wait)
+          allow(Thread).to receive(:new).and_wrap_original do |spawn, *thread_args, &body|
+            spawn.call(*thread_args, &body).tap do |thread|
+              unless reader
+                reader = thread # The probe starts its stderr reader before waiting for the response.
+                guard_probe_result(reader, wait)
+              end
+            end
+          end
+          probe.call(stdin, stdout, stderr, wait)
+        ensure
+          reaped = !wait.alive?
+          # Keep this spec safe even if the probe stops cleaning up.
+          begin
+            Process.kill('KILL', wait.pid) unless reaped
+          rescue Errno::ESRCH
+            # The probe already signaled the child; Open3 will reap it.
+          end
+        end
+      end
+
+      expect { probe_stdio_boot({}, RbConfig.ruby, '-e', command) }
+        .to raise_error(Timeout::Error, 'MCP boot probe did not exit within 15 seconds')
+      expect(reaped).to be(true)
+      expect(child.value.termsig).to eq(Signal.list.fetch('KILL'))
+      expect(reader.alive?).to be(false)
+      expect(pipes).to all(be_closed)
+    end
+
+    it 'returns the response, stderr, and status when the child exits' do
+      command = <<~RUBY
+        STDIN.gets
+        puts '{"jsonrpc":"2.0","id":1,"result":{}}'
+        warn 'fixture diagnostic'
+      RUBY
+      response, errors, status = probe_stdio_boot({}, RbConfig.ruby, '-e', command)
+
+      expect(JSON.parse(response)).to include('id' => 1, 'result' => {})
+      expect(errors).to eq("fixture diagnostic\n")
+      expect(status).to be_success
+    end
+  end
+
   describe 'initialization guidance over stdio' do
-    def initialize_over_stdio(request, index_dir)
+    def stdio_requests(requests, index_dir)
       env = { 'BUNDLE_GEMFILE' => File.join(gem_root, 'Gemfile'), 'MCP_PROTOCOL_VERSION' => nil,
               'WOODS_REQUIRE_INDEX' => nil, 'OPENAI_API_KEY' => nil,
               'OLLAMA_BASE_URL' => 'http://127.0.0.1:0' }
-      Open3.popen3(env, 'bundle', 'exec', 'ruby', ruby_bin, index_dir) do |stdin, stdout, stderr, wait|
+      Open3.popen3(env, *ruby_cmd(index_dir)) do |stdin, stdout, stderr, wait|
         output = Thread.new { stdout.read }
         errors = Thread.new { stderr.read }
-        stdin.puts(JSON.generate(request))
+        requests.each { |request| stdin.puts(JSON.generate(request)) }
         stdin.close
         raise 'MCP initialization did not finish within 30 seconds' unless wait.join(30)
 
         [output.value, errors.value, wait.value]
       ensure
-        stop_guidance_process(wait)
+        stop_stdio_process(wait) if wait.alive?
         output&.join(5)
         errors&.join(5)
       end
     end
 
-    def stop_guidance_process(wait)
-      Process.kill('TERM', wait.pid) if wait.alive?
-      return if wait.join(5)
-
-      Process.kill('KILL', wait.pid)
-      wait.join
-    rescue Errno::ESRCH
-      wait.join
+    def initialize_over_stdio(request, index_dir)
+      stdio_requests([request], index_dir)
     end
 
     %w[2025-06-18 2024-11-05].each do |version|
@@ -88,36 +187,40 @@ RSpec.describe 'MCP CLI integration' do
         'io.modelcontextprotocol/clientInfo' => { name: 'traversal-data-cli', version: '1' },
         'io.modelcontextprotocol/clientCapabilities' => {}
       }
-      request = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: meta } }
-      output, errors, status = initialize_over_stdio(request, fixture_dir)
+      cases = [
+        ['dependencies', 'Comment', 1], ['dependencies', 'Comment', 1000],
+        ['dependents', 'Post', 1], ['dependents', 'Post', 1000]
+      ]
+      requests = [{ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: meta } }]
+      cases.each_with_index do |(name, identifier, max_nodes), index|
+        arguments = { identifier: identifier, max_nodes: max_nodes, explain: true, limit: 1 }
+        requests << { jsonrpc: '2.0', id: index + 2, method: 'tools/call',
+                      params: { name: name, arguments: arguments, _meta: meta } }
+      end
+      output, errors, status = stdio_requests(requests, fixture_dir)
       expect(status.success?).to be(true), utf8(errors)
-      tools = JSON.parse(utf8(output)).fetch('result').fetch('tools')
+      responses = utf8(output).lines.map { |line| JSON.parse(line) }
+                              .to_h { |msg| [msg.fetch('id'), msg.fetch('result')] }
+      tools = responses.fetch(1).fetch('tools')
       expect(tools.size).to eq(16)
-      { 'dependencies' => 'Comment', 'dependents' => 'Post' }.each do |name, identifier|
+      cases.each_with_index do |(name, identifier, max_nodes), index|
         tool = tools.find { |entry| entry['name'] == name }
         expect(tool.fetch('inputSchema').fetch('properties')).not_to have_key('format')
         schema = MCP::Tool::OutputSchema.new(tool.fetch('outputSchema'))
-        [1, 1000].each do |max_nodes|
-          arguments = { identifier: identifier, max_nodes: max_nodes, explain: true, limit: 1 }
-          request = { jsonrpc: '2.0', id: 2, method: 'tools/call',
-                      params: { name: name, arguments: arguments, _meta: meta } }
-          output, errors, status = initialize_over_stdio(request, fixture_dir)
-          expect(status.success?).to be(true), utf8(errors)
-          result = JSON.parse(utf8(output)).fetch('result')
-          expect(result['isError']).to be(false)
-          data = result.fetch('structuredContent').fetch('data')
-          expect(data.fetch('total_is_exact')).to eq(max_nodes != 1)
-          expect(data.fetch('graph_coverage')).to include('scope' => 'published_relationships')
-          expect(data.fetch('nodes').keys).to eq([identifier])
-          if max_nodes == 1
-            expect(data).to include('partial' => true, 'partial_reason' => 'node_budget')
-          else
-            expect(data).to include('nodes_total' => name == 'dependencies' ? 2 : 3, 'nodes_truncated' => true)
-          end
-          expect(data).to have_key('explanation')
-          expect(result.dig('structuredContent', 'text')).to eq(result.dig('content', 0, 'text'))
-          expect { schema.validate_result(result.fetch('structuredContent')) }.not_to raise_error
+        result = responses.fetch(index + 2)
+        expect(result['isError']).to be(false)
+        data = result.fetch('structuredContent').fetch('data')
+        expect(data.fetch('total_is_exact')).to eq(max_nodes != 1)
+        expect(data.fetch('graph_coverage')).to include('scope' => 'published_relationships')
+        expect(data.fetch('nodes').keys).to eq([identifier])
+        if max_nodes == 1
+          expect(data).to include('partial' => true, 'partial_reason' => 'node_budget')
+        else
+          expect(data).to include('nodes_total' => name == 'dependencies' ? 2 : 3, 'nodes_truncated' => true)
         end
+        expect(data).to have_key('explanation')
+        expect(result.dig('structuredContent', 'text')).to eq(result.dig('content', 0, 'text'))
+        expect { schema.validate_result(result.fetch('structuredContent')) }.not_to raise_error
       end
     end
 
@@ -185,15 +288,10 @@ RSpec.describe 'MCP CLI integration' do
         File.write(File.join(dir, 'generation.json'),
                    JSON.generate('number' => 1, 'token' => 'abc', 'payload' => 'payloads/gen-1'))
 
-        stdin, stdout, stderr, wait_thr = Open3.popen3(wrapper, dir)
-        sleep 2
-        Process.kill('TERM', wait_thr.pid) if wait_thr.alive?
-        wait_thr.join(5)
-        error_output = utf8(stderr.read)
-        stdin.close
-        stdout.close
-        stderr.close
+        response, error_output, status = probe_stdio_boot({}, wrapper, dir)
 
+        expect(status).to be_success, error_output
+        expect(JSON.parse(response).dig('result', 'serverInfo', 'name')).to eq('woods')
         expect(error_output).not_to match(/Could not resolve a published Woods index/)
       end
     end
@@ -218,14 +316,9 @@ RSpec.describe 'MCP CLI integration' do
     # four protocol revisions behind.
     describe 'protocol version handling' do
       def boot_wrapper(env)
-        stdin, stdout, stderr, wait_thr = Open3.popen3(env, wrapper, fixture_dir)
-        sleep 2
-        Process.kill('TERM', wait_thr.pid) if wait_thr.alive?
-        wait_thr.join(5)
-        error_output = utf8(stderr.read)
-        stdin.close
-        stdout.close
-        stderr.close
+        response, error_output, status = probe_stdio_boot(env, wrapper, fixture_dir)
+        expect(status).to be_success, error_output
+        expect(JSON.parse(response)).to have_key('result')
         error_output
       end
 
@@ -257,17 +350,9 @@ RSpec.describe 'MCP CLI integration' do
     # We give the subprocess a short window, kill it, then inspect stderr.
     def boot_with_fixture(env = {})
       env = { 'BUNDLE_GEMFILE' => File.join(gem_root, 'Gemfile') }.merge(env)
-      stdin, stdout, stderr, wait_thr = Open3.popen3(env, 'bundle', 'exec', 'ruby', ruby_bin, fixture_dir)
-
-      # Let the process get past boot. 2s is generous for a fixture index.
-      sleep 2
-      Process.kill('TERM', wait_thr.pid) if wait_thr.alive?
-      wait_thr.join(5)
-
-      stderr_output = utf8(stderr.read)
-      stdin.close
-      stdout.close
-      stderr.close
+      response, stderr_output, status = probe_stdio_boot(env, *ruby_cmd(fixture_dir))
+      expect(status).to be_success, stderr_output
+      expect(JSON.parse(response)).to have_key('result')
       stderr_output
     end
 
@@ -297,25 +382,17 @@ RSpec.describe 'MCP CLI integration' do
           # Dead port so autodetect can't wire a real Ollama provider.
           'OLLAMA_BASE_URL' => 'http://127.0.0.1:19999'
         }
-        stdin, stdout, stderr, wait_thr = Open3.popen3(env, 'bundle', 'exec', 'ruby', ruby_bin, dir)
-        sleep 2
-        # Still alive == booted into the server (did not exit 2 on MissingArtifact).
-        booted = wait_thr.alive?
-        Process.kill('TERM', wait_thr.pid) if wait_thr.alive?
-        wait_thr.join(5)
-        err = utf8(stderr.read)
-        stdin.close
-        stdout.close
-        stderr.close
+        response, err, status = probe_stdio_boot(env, *ruby_cmd(dir))
 
-        expect(booted).to be(true)
+        expect(status).to be_success, err
+        expect(JSON.parse(response)).to have_key('result')
         expect(err).not_to include('MissingArtifact')
       end
     end
 
     it 'exits non-zero when pointed at a missing index directory' do
       env = { 'BUNDLE_GEMFILE' => File.join(gem_root, 'Gemfile') }
-      _out, err, status = Open3.capture3(env, 'bundle', 'exec', 'ruby', ruby_bin, '/no/such/path')
+      _out, err, status = Open3.capture3(env, *ruby_cmd('/no/such/path'))
 
       expect(status.exitstatus).to eq(1)
       expect(utf8(err)).to match(/Index directory does not exist/i)
@@ -324,7 +401,7 @@ RSpec.describe 'MCP CLI integration' do
     it 'exits non-zero when the directory is missing manifest.json' do
       Dir.mktmpdir do |empty_dir|
         env = { 'BUNDLE_GEMFILE' => File.join(gem_root, 'Gemfile') }
-        _out, err, status = Open3.capture3(env, 'bundle', 'exec', 'ruby', ruby_bin, empty_dir)
+        _out, err, status = Open3.capture3(env, *ruby_cmd(empty_dir))
 
         expect(status.exitstatus).to eq(1)
         expect(utf8(err)).to match(/Could not resolve a published Woods index/)
@@ -356,7 +433,7 @@ RSpec.describe 'MCP CLI integration' do
           # The fixture has a manifest, so resolve_index_dir passes;
           # build_retriever runs and hits MissingArtifact because there's
           # no woods.json and strict mode is requested.
-          _out, err, status = Open3.capture3(env, 'bundle', 'exec', 'ruby', ruby_bin, dir)
+          _out, err, status = Open3.capture3(env, *ruby_cmd(dir))
 
           expect(status.exitstatus).to eq(2)
           expect(utf8(err)).to match(/MissingArtifact/)
@@ -378,17 +455,10 @@ RSpec.describe 'MCP CLI integration' do
             'OPENAI_API_KEY' => '',
             'OLLAMA_BASE_URL' => 'http://127.0.0.1:19999'
           }
-          stdin, stdout, stderr, wait_thr = Open3.popen3(env, 'bundle', 'exec', 'ruby', ruby_bin, dir)
-          sleep 2
-          booted = wait_thr.alive?
-          Process.kill('TERM', wait_thr.pid) if wait_thr.alive?
-          wait_thr.join(5)
-          err = utf8(stderr.read)
-          stdin.close
-          stdout.close
-          stderr.close
+          response, err, status = probe_stdio_boot(env, *ruby_cmd(dir))
 
-          expect(booted).to be(true)
+          expect(status).to be_success, err
+          expect(JSON.parse(response)).to have_key('result')
           expect(err).not_to include('ConfigurationError')
           expect(err).not_to match(/from .+\.rb:\d+:in/) # backtrace frame
         end
@@ -412,7 +482,7 @@ RSpec.describe 'MCP CLI integration' do
             'OPENAI_API_KEY' => nil
           }
 
-          _out, err, status = Open3.capture3(env, 'bundle', 'exec', 'ruby', ruby_bin, dir)
+          _out, err, status = Open3.capture3(env, *ruby_cmd(dir))
           err = utf8(err)
 
           expect(status.exitstatus).to eq(2)

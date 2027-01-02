@@ -53,9 +53,14 @@ module Woods
         #
         # @return [Array<String>] root-relative paths that changed
         def write!
-          drift.each do |relative|
-            path = ROOT.join(relative)
-            path.write(rewrite(SurfaceInventory.read_utf8(path)))
+          current = counts
+          targets.filter_map do |path|
+            source = SurfaceInventory.read_utf8(path)
+            updated = rewrite(source, current)
+            next if updated == source
+
+            path.write(updated)
+            path.relative_path_from(ROOT).to_s
           end
         end
       end

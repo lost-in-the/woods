@@ -412,18 +412,63 @@ RSpec.describe 'The generated MCP entry' do
   # runs the same invocation and refuses a directory that does not resolve
   # the requested application root.
   describe 'woods-agent-config setup for a Compose service' do
-    def indexed_application(root)
-      FileUtils.mkdir_p(root)
-      git(@base, 'init', '-q', '-b', 'main', root)
-      File.write(File.join(root, 'Gemfile'), "source 'https://rubygems.org'\ngem 'woods', path: #{repo.inspect}\n")
-      lock_application(root)
-      FileUtils.mkdir_p(File.join(root, 'lib'))
-      File.write(File.join(root, 'lib', 'post.rb'), "class Post\n  def title; end\nend\n")
-      Woods::GemMapper.new(root: root, output_dir: File.join(root, 'tmp', 'woods')).map!
+    before(:all) do
+      @compose_repo = File.expand_path('../..', __dir__)
+      @compose_fixture_dir = File.realpath(Dir.mktmpdir('woods-generated-compose'))
+      @shared_app = File.join(@compose_fixture_dir, 'shop')
+      @shared_other = File.join(@compose_fixture_dir, 'other')
+      [@shared_app, @shared_other].each do |dir|
+        FileUtils.mkdir_p(dir)
+        out, st = Open3.capture2e('git', '-C', @compose_fixture_dir, 'init', '-q', '-b', 'main', dir)
+        raise "git init failed: #{out}" unless st.success?
+
+        File.write(File.join(dir, 'Gemfile'),
+                   "source 'https://rubygems.org'\ngem 'woods', path: #{@compose_repo.inspect}\n")
+        env = Bundler.unbundled_env.reject { |key, _| key.start_with?('BUNDLE_') }
+        installed = Bundler.settings[:path]
+        env['BUNDLE_PATH'] = File.expand_path(installed, @compose_repo) if installed
+        env['BUNDLE_GEMFILE'] = File.join(dir, 'Gemfile')
+        out, st = Open3.capture2e(env, 'bundle', 'lock', '--local', chdir: dir, unsetenv_others: true)
+        raise "bundle lock failed: #{out}" unless st.success?
+
+        if Gem::Version.new(Bundler::VERSION) >= Gem::Version.new('4')
+          finalize = <<~'RUBY'
+            require 'bundler'
+            require 'rubygems/package'
+            definition = Bundler.definition
+            abort 'Bundler 4 lock must carry CHECKSUMS' unless definition.locked_checksums
+            definition.sources.local_only!
+            resolved = definition.resolve
+            specs = resolved.materialize(definition.requested_dependencies)
+            resolved.each do |locked|
+              next unless locked.source.is_a?(Bundler::Source::Rubygems)
+
+              spec = specs.find { |candidate| candidate.lock_name == locked.lock_name }
+              archive = spec && spec.source.cached_built_in_gem(spec, local: true)
+              abort "No cached archive for #{locked.full_name}" unless archive && File.file?(archive)
+              spec.source.checksum_store.register(spec, Bundler::Checksum.from_gem_package(Gem::Package.new(archive)))
+            end
+            definition.lock
+          RUBY
+          out, st = Open3.capture2e(env, Gem.ruby, '-e', finalize, chdir: dir, unsetenv_others: true)
+          raise "finalize lock failed: #{out}" unless st.success?
+        end
+
+        FileUtils.mkdir_p(File.join(dir, 'lib'))
+        File.write(File.join(dir, 'lib', 'post.rb'), "class Post\n  def title; end\nend\n")
+        Woods::GemMapper.new(root: dir, output_dir: File.join(dir, 'tmp', 'woods')).map!
+      end
+      @shared_compose_digests = [@shared_app, @shared_other].to_h do |dir|
+        [dir, [File.binread(File.join(dir, 'Gemfile.lock')), File.binread(File.join(dir, 'tmp/woods/generation.json'))]]
+      end
     end
 
-    def compose_setup(working_dir, container_root: @app, image: {})
-      agent_config(@app, 'setup', '--plan', File.join(@base, 'compose.json'), '--mode', 'compose',
+    after(:all) do
+      FileUtils.rm_rf(@compose_fixture_dir) if @compose_fixture_dir && File.exist?(@compose_fixture_dir)
+    end
+
+    def compose_setup(working_dir, container_root: @shared_app, image: {})
+      agent_config(@shared_app, 'setup', '--plan', File.join(@base, 'compose.json'), '--mode', 'compose',
                    '--service', 'web', '--container-root', container_root,
                    env: stand_in_compose(working_dir).merge(image))
     end
@@ -446,35 +491,35 @@ RSpec.describe 'The generated MCP entry' do
       { 'STAND_IN_IMAGE_PATH' => bin }
     end
 
-    before { indexed_application(@app) }
+    after do
+      @shared_compose_digests.each do |dir, (lock, gen)|
+        expect(File.binread(File.join(dir, 'Gemfile.lock'))).to eq(lock)
+        expect(File.binread(File.join(dir, 'tmp/woods/generation.json'))).to eq(gen)
+      end
+    end
 
     it 'writes the relative entry when the service starts in the application root' do
-      output, status = compose_setup(@app)
+      output, status = compose_setup(@shared_app)
 
       expect(status.success?).to be(true), output
       expect(JSON.parse(output[/^\{.*\}\s*\z/m])).to include('entry_form' => 'relative')
     end
 
     it 'refuses a service that starts in another application, naming both directories' do
-      other = File.join(@base, 'other')
-      indexed_application(other)
-
-      output, status = compose_setup(other)
+      output, status = compose_setup(@shared_other)
 
       expect(status.success?).to be(false), output
-      expect(output).to include("working directory, #{other}", "--container-root #{@app}", 'working_dir')
-      expect(output).to include("preflight failed: The launch starts in #{other} and resolves the application at " \
-                                "#{other}, not #{@app}\n")
+      expect(output).to include("working directory, #{@shared_other}", "--container-root #{@shared_app}", 'working_dir')
+      expect(output).to include("preflight failed: The launch starts in #{@shared_other} and resolves the " \
+                                "application at #{@shared_other}, not #{@shared_app}\n")
     end
 
     it 'refuses a service in the application root whose bundle binstub resolves another application' do
-      other = File.join(@base, 'other')
-      indexed_application(other)
-
-      output, status = compose_setup(@app, image: bundle_binstub_image(File.join(other, 'Gemfile')))
+      output, status = compose_setup(@shared_app, image: bundle_binstub_image(File.join(@shared_other, 'Gemfile')))
 
       expect(status.success?).to be(false), output
-      expect(output).to include("preflight failed: The launch resolves the application at #{other}, not #{@app}\n")
+      expect(output).to include("preflight failed: The launch resolves the application at #{@shared_other}, " \
+                                "not #{@shared_app}\n")
       expect(output).not_to include('working directory,')
     end
 
@@ -485,26 +530,26 @@ RSpec.describe 'The generated MCP entry' do
       output, status = compose_setup(empty)
 
       expect(status.success?).to be(false), output
-      expect(output).to include("working directory, #{empty}", "--container-root #{@app}", 'working_dir')
+      expect(output).to include("working directory, #{empty}", "--container-root #{@shared_app}", 'working_dir')
     end
 
     it 'refuses a service outside any checkout even when a bundle binstub resolves the application there' do
       outside = File.join(@base, 'opt')
       FileUtils.mkdir_p(outside)
 
-      output, status = compose_setup(outside, image: bundle_binstub_image(File.join(@app, 'Gemfile')))
+      output, status = compose_setup(outside, image: bundle_binstub_image(File.join(@shared_app, 'Gemfile')))
 
       expect(status.success?).to be(false), output
-      expect(output).to include("working directory, #{outside}", "--container-root #{@app}", 'working_dir')
-      expect(output).to include("preflight failed: The launch starts in #{outside}, not #{@app}\n")
+      expect(output).to include("working directory, #{outside}", "--container-root #{@shared_app}", 'working_dir')
+      expect(output).to include("preflight failed: The launch starts in #{outside}, not #{@shared_app}\n")
     end
 
     it 'accepts the application root reached through a symlink, and a container root with a trailing slash' do
       link = File.join(@base, 'shop-link')
-      File.symlink(@app, link)
+      File.symlink(@shared_app, link)
 
-      output, status = compose_setup(link, container_root: "#{@app}/",
-                                           image: bundle_binstub_image(File.join(@app, 'Gemfile')))
+      output, status = compose_setup(link, container_root: "#{@shared_app}/",
+                                           image: bundle_binstub_image(File.join(@shared_app, 'Gemfile')))
 
       expect(status.success?).to be(true), output
     end
