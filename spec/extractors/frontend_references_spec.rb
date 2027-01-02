@@ -187,6 +187,97 @@ RSpec.describe Woods::Extractors::FrontendReferences do
       )
     end
 
+    it 'records sorted, unique action descriptors even without controller declarations' do
+      host.apply_frontend_references(unit, <<~ERB)
+        <button data-action="resize@window->missing#update clipboard#copy
+            keydown.ctrl+a->clipboard#selectAll:prevent:!passive clipboard#copy"></button>
+      ERB
+
+      expect(unit.metadata[:stimulus_actions]).to eq(
+        [{ descriptor: 'clipboard#copy', controller: 'clipboard', method: 'copy',
+           module: 'app/javascript/controllers/clipboard_controller.js' },
+         { descriptor: 'keydown.ctrl+a->clipboard#selectAll:prevent:!passive', controller: 'clipboard',
+           method: 'selectAll', module: 'app/javascript/controllers/clipboard_controller.js' },
+         { descriptor: 'resize@window->missing#update', controller: 'missing', method: 'update', module: nil }]
+      )
+      expect(unit.dependencies).to eq([{ type: :controller, target: 'WidgetsController', via: :view_render }])
+      expect(unit.metadata).not_to have_key(:unresolved_frontend_references)
+    end
+
+    it 'reads action attributes in HAML and literal Ruby data keys' do
+      host.apply_frontend_references(unit, <<~SOURCE)
+        %button(data-action='clipboard#paste')
+        %button{ data: { :action => 'focus->clipboard#focus' } }
+        <%= button_to 'Next', data: { "action" => 'click->clipboard#next' } %>
+        div(data_action: "clipboard#reset")
+        div("data-action": "clipboard#back")
+        div("data" => { "action": "clipboard#forward" })
+      SOURCE
+
+      expect(unit.metadata[:stimulus_actions].map { |action| action[:method] }).to eq(
+        %w[next back forward paste reset focus]
+      )
+    end
+
+    it 'ignores action examples inside a tooltip and keeps the following attribute' do
+      host.apply_frontend_references(unit, <<~HTML)
+        <button title='1 < 2 click data-action="ghost#fake" now' data-action="clipboard#copy"></button>
+        <button title="data-action='ghost#other' here" data-action='clipboard#paste'></button>
+      HTML
+
+      expect(unit.metadata[:stimulus_actions].map { |action| action[:method] }).to eq(%w[copy paste])
+    end
+
+    it 'keeps direct action keys after quoted braces and escaped quotes' do
+      host.apply_frontend_references(unit, <<~'RUBY')
+        div(data: { label: "}", action: "clipboard#copy" })
+        div(data: { label: "say \"{\"", action: "clipboard#paste" })
+      RUBY
+
+      expect(unit.metadata[:stimulus_actions].map { |action| action[:method] }).to eq(%w[copy paste])
+    end
+
+    it 'excludes nested call and array arguments from direct data keys' do
+      host.apply_frontend_references(unit, <<~RUBY)
+        div(data: { link: url_for(controller: "posts", action: "other#fake", id: 1),
+                    items: [1, action: "other#nested", extra: 2], action: "clipboard#copy" })
+      RUBY
+
+      expect(unit.metadata[:stimulus_actions].map { |action| action[:method] }).to eq(%w[copy])
+    end
+
+    it 'keeps literal siblings while discarding tokens containing interpolation' do
+      host.apply_frontend_references(unit, <<~'SOURCE')
+        <button data-action="clipboard#copy prefix<%= ' whitespace ' %>->clipboard#skip clipboard#cut"></button>
+        %button{ data: { action: "clipboard#save #{ { key: " clipboard#fake " }.fetch(:key) }clipboard#skip" } }
+        <button data-action="clipboard#copy:<%= prefix %>passive"></button>
+        <button data-action="clipboard#before clipboard#<%= method %> clipboard#after"></button>
+      SOURCE
+
+      expect(unit.metadata[:stimulus_actions].map { |action| action[:method] }).to eq(%w[after before copy cut save])
+    end
+
+    it 'ignores malformed descriptors, computed values and action keys outside the data hash' do
+      host.apply_frontend_references(unit, <<~SOURCE)
+        <button data-action="clipboard click->clipboard# #copy click->clipboard#copy: clipboard#copy!"></button>
+        <button data-action="click->clipboard#copy:! bad->clipboard#copy:stop: other->#copy"></button>
+        <button data-action=clipboard#copy></button>
+        <button metadata-action="clipboard#copy"></button>
+        <%= link_to 'Widgets', action: "clipboard#copy", controller: "widgets" %>
+        div(action: "clipboard#copy")
+        div(data: { params: { action: "clipboard#copy" }, label: "action: 'clipboard#copy'" })
+        div(data: { action: ["clipboard#copy"] })
+        div(data: { action: "clipboard#copy" + suffix })
+        div(data: { action: "clipboard#copy".freeze })
+        div(data: { action: "clipboard#copy"
+                     + suffix })
+        data_action = "clipboard#copy"
+        <button data-action="clipboard#copy
+      SOURCE
+
+      expect(unit.metadata).to eq(template_engine: 'erb')
+    end
+
     it 'leaves a unit without frontend references untouched' do
       host.apply_frontend_references(unit, '<p>plain</p>')
 
@@ -198,11 +289,19 @@ RSpec.describe Woods::Extractors::FrontendReferences do
       Dir.mktmpdir do |root|
         FileUtils.mkdir_p(File.join(root, 'app/components'))
         File.write(File.join(root, 'app/components/widget_component.html.erb'),
-                   %(<div data-controller="clipboard" x-data="dropdown"></div>))
+                   %(<div data-controller="clipboard" data-action="clipboard#copy" x-data="dropdown"></div>))
         stub_const('Rails', double('Rails', root: Pathname.new(root)))
         unit.metadata[:sidecar_template] = 'app/components/widget_component.html.erb'
 
-        host.apply_frontend_references(unit, 'class WidgetComponent < ViewComponent::Base; end')
+        host.apply_frontend_references(unit, <<~RUBY)
+          class WidgetComponent < ViewComponent::Base
+            def view_template
+              div(data_action: "clipboard#copy clipboard#cut")
+            end
+          end
+        RUBY
+
+        expect(unit.metadata[:stimulus_actions].map { |action| action[:method] }).to eq(%w[copy cut])
 
         expect(unit.dependencies.select { |d| d[:type] == :js_module }.map { |d| d[:via] })
           .to eq(%i[alpine_data stimulus_controller])
@@ -223,9 +322,16 @@ RSpec.describe Woods::Extractors::FrontendReferences do
 
       it 'ignores references inside ERB and HAML comments' do
         erb = unit_at('app/views/widgets/show.html.erb')
-        host.apply_frontend_references(erb, %(<%# <div data-controller="clipboard"> %>\n<p></p>))
+        host.apply_frontend_references(erb, <<~ERB)
+          <%# <div data-controller="clipboard" data-action="clipboard#copy"> %>
+          <p></p>
+        ERB
         haml = unit_at('app/views/widgets/show.html.haml')
-        host.apply_frontend_references(haml, %(-# %div{ "x-data" => "dropdown" }\n%p))
+        host.apply_frontend_references(haml, <<~HAML)
+          -# %div{ "x-data" => "dropdown" }
+            %button(data-action="clipboard#copy")
+          %p
+        HAML
 
         expect(erb.dependencies + haml.dependencies).to eq([])
         expect(erb.metadata).to eq({})
@@ -235,14 +341,15 @@ RSpec.describe Woods::Extractors::FrontendReferences do
         component = unit_at('app/components/widget_component.rb')
         host.apply_frontend_references(component, <<~RUBY)
           class WidgetComponent < ViewComponent::Base
-            # div(data_controller: "clipboard")
+            # div(data_controller: "clipboard", data_action: "clipboard#fake")
             erb_template <<~ERB
-              <div x-data="dropdown"></div>
+              <div x-data="dropdown" data-action="clipboard#copy"></div>
             ERB
           end
         RUBY
 
         expect(edge_vias(component)).to eq([['app/javascript/alpine.js', :alpine_data]])
+        expect(component.metadata[:stimulus_actions].map { |action| action[:method] }).to eq(['copy'])
       end
     end
 
