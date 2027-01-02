@@ -165,4 +165,64 @@ RSpec.describe Woods::GraphAnalyzer, 'cluster assignment' do
 
     expect(cluster_for('Root')).to be_nil
   end
+
+  it 'does not rescan unrelated clusters to pick merge candidates or score neighbors' do
+    register('Source::One', dependencies: [['Target::One']])
+    register('Target::One')
+    register('Target::Two')
+    32.times { |index| register("Unrelated#{index}::One") }
+
+    size_reads = 0
+    neighbor_probes = 0
+    allow(analyzer).to receive(:seed_namespace_clusters).and_wrap_original do |original, *arguments|
+      original.call(*arguments).tap do |clusters|
+        clusters.each do |name, cluster|
+          next unless name.start_with?('Unrelated')
+
+          allow(cluster[:members]).to receive(:size).and_wrap_original do |size|
+            size_reads += 1
+            size.call
+          end
+          allow(cluster[:member_set]).to receive(:include?).and_wrap_original do |include_member, identifier|
+            neighbor_probes += 1 if identifier == 'Target::One'
+            include_member.call(identifier)
+          end
+        end
+      end
+    end
+
+    target = analyzer.domain_clusters(min_size: 2).find { |cluster| cluster[:name] == 'Target' }
+    expect(target[:members]).to eq(%w[Source::One Target::One Target::Two])
+    aggregate_failures do
+      expect(size_reads).to be <= 3 * 32
+      expect(neighbor_probes).to eq(0)
+    end
+  end
+
+  it 'reorders growing targets and scores neighbors using their new owners' do
+    %w[Zulu Yankee].each do |name|
+      4.times { |index| register("#{name}::Member#{index}") }
+    end
+    register('Charlie::One', dependencies: [['Alpha::One']])
+    register('Beta::One', dependencies: [['Yankee::Member0'], ['Zulu::Member0']])
+    register('Alpha::One', dependencies: [['Beta::One'], ['Beta::One', :render]])
+
+    members_by_name = lambda do |min_size|
+      analyzer.domain_clusters(min_size: min_size).to_h { |cluster| cluster.values_at(:name, :members) }
+    end
+    expect(members_by_name.call(3)).to include('Beta' => %w[Alpha::One Beta::One Charlie::One])
+    expect(members_by_name.call(4)).to eq(
+      'Yankee' => (0...4).map { |index| "Yankee::Member#{index}" },
+      'Zulu' => %w[Alpha::One Beta::One Charlie::One] + (0...4).map { |index| "Zulu::Member#{index}" }
+    )
+  end
+
+  it 'allows a cluster with no outgoing merge target to receive members and stay unmergeable' do
+    register('Alpha::Record', type: :model)
+    register('Beta::One', dependencies: [['Alpha::Record'], ['Alpha::Record', :render], ['Zulu::One']])
+    %w[Zulu::One Zulu::Two Zulu::Three].each { |id| register(id) }
+
+    members = analyzer.domain_clusters(min_size: 3).to_h { |cluster| cluster.values_at(:name, :members) }
+    expect(members).to eq('Alpha' => %w[Alpha::Record Beta::One], 'Zulu' => %w[Zulu::One Zulu::Three Zulu::Two])
+  end
 end

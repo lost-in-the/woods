@@ -844,6 +844,10 @@ them for its **delta**:
 - **Untouched controllers' entries carry forward** from the previous
   generation, which payload seeding hardlinks into the run's payload
   directory.
+  Run one full `woods:extract` after upgrading Woods across changes to flow operations or step expansion.
+  Examples include `with_lock` preservation and per-method port expansion.
+  By default, `trace_flow` prefers precomputed files on disk.
+  Without a full extraction, untouched controllers can keep serving pre-upgrade flow documents.
 
 Re-assembly is scoped further, because a flow document only reaches
 `FlowPrecomputer::DEFAULT_MAX_DEPTH` units. The run walks the pre-change graph
@@ -1053,6 +1057,13 @@ failed runs. It is not another phase to sum. Compare it with phase durations
 to find unaccounted work; each line rounds to hundredths of a second. Rails
 boot, Bundler and watch reload work outside the call require separate wall
 measurements. Do not infer that all unaccounted time is boot.
+
+Set `WOODS_PROFILE_OUT=/path/to/profile.json` to write a structured JSON
+report at the end of `extract_all`, `extract_changed`, or `refresh`.
+Each report records per-phase and whole-run wall time, CPU time, object
+allocations, GC counts, and `extractor_timings`, and is exposed in-process
+through `Woods::Extractor#last_profile` (nil when profiling is disabled).
+Compare two raw JSON receipts with `ruby script/profile-compare BASE.json CAND.json`.
 
 Per-family extractor time needs no flag: every run records the wall seconds
 each extractor family spent (per file or wholesale, whichever the run reached)

@@ -86,7 +86,7 @@ module Woods
           # A dead heartbeat leaves the run unprotected for the rest of its
           # life, which is the same silent-failure class this class exists to
           # prevent.
-          warn "[Woods] lock heartbeat stopped: #{e.class}: #{e.message}"
+          warn "[Woods] lock heartbeat stopped: #{IndexFile.failure_summary(e)}"
         end
         thread.report_on_exception = false
         thread

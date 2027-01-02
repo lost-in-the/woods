@@ -22,10 +22,8 @@ module Woods
 
       Edge = Struct.new(:from, :from_type, :via, :to, :to_type, :reached_type, keyword_init: true)
 
-      # @return [Array<Edge>] the edges drawn, after the filters
-      def edges
-        @edges ||= collect.select { |edge| keep_type?(edge) && keep_via?(edge) }
-      end
+      # @return [Array<Edge>] the edges drawn, filtered per hop during traversal
+      def edges = @edges ||= collect
 
       private
 
@@ -65,8 +63,9 @@ module Woods
       def mermaid
         lines = ['flowchart LR'] + mermaid_nodes.map { |node| "  #{mermaid_node(*node)}" }
         edges.each do |edge|
-          arrow = edge.via.empty? ? '-->' : "-->|#{edge.via}|"
-          lines << "  #{node_id(edge.from, edge.from_type)} #{arrow} #{node_id(edge.to, edge.to_type)}"
+          via = sanitize_edge_label(edge.via)
+          lines << "  #{node_id(edge.from, edge.from_type)} #{via.empty? ? '-->' : "-->|#{via}|"} " \
+                   "#{node_id(edge.to, edge.to_type)}"
         end
         (lines + ['  classDef focus stroke-width:3px', "  class #{node_id(*@focus)} focus"]).join("\n")
       end
@@ -80,8 +79,11 @@ module Woods
       end
 
       def mermaid_node(identifier, type)
-        "#{node_id(identifier, type)}[#{"#{identifier} (#{type})".to_json}]"
+        "#{node_id(identifier, type)}[#{sanitize_mermaid_text("#{identifier} (#{type})").to_json}]"
       end
+
+      def sanitize_mermaid_text(text) = text.to_s.gsub(/[\x00-\x1f\x7f`"]/, ' ').gsub('%%{', '%{').squeeze(' ').strip
+      def sanitize_edge_label(label) = label.to_s.gsub(/[\x00-\x1f\x7f|`"]/, ' ').gsub('%%{', '%{').squeeze(' ').strip
 
       def collect
         seen = {}
@@ -95,9 +97,11 @@ module Woods
           key = [edge.from, edge.from_type, edge.via, edge.to, edge.to_type]
           next if seen.key?(key)
 
-          seen[key] = edge
           reached = [edge.from, edge.from_type] == node ? [edge.to, edge.to_type] : [edge.from, edge.from_type]
           edge.reached_type = reached.last
+          next unless keep_type?(edge) && keep_via?(edge)
+
+          seen[key] = edge
           reached
         end
       end

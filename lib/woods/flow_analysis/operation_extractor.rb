@@ -113,6 +113,8 @@ module Woods
           handle_conditional(node, operations)
         when :case
           handle_case(node, operations)
+        when :return
+          handle_return(node, operations)
         when :def, :defs
           @inside_definition ? walk_nested_definition(node, operations) : walk_definition(node, operations)
         else
@@ -157,12 +159,14 @@ module Woods
           # Walk block body (children after the send node)
           node.children&.drop(1)&.each { |child| walk(child, nested) }
 
-          operations << {
+          operation = {
             type: :transaction,
             receiver: send_child.receiver,
             **call_lines(send_child),
             nested: nested
           }
+          operation[:method] = send_child.method_name if send_child.method_name == 'with_lock'
+          operations << operation
         elsif super_call?(send_child)
           # The parser gem wraps `super do ... end` the way it wraps a call.
           handle_super(send_child, node.children.drop(1), operations)
@@ -332,12 +336,23 @@ module Woods
 
         operations << {
           type: :conditional,
-          kind: 'if',
+          kind: node.method_name == 'unless' ? 'unless' : 'if',
           condition: condition_source(children[0]) || node.source,
           line: node.line,
           then_ops: then_ops,
           else_ops: else_ops
         }
+      end
+
+      # Handle :return nodes - walk any call/enqueue inside the returned
+      # expression, then record the explicit return so guard clauses and early
+      # exits remain visible in assembled flows.
+      def handle_return(node, operations)
+        walk_children(node, operations)
+        op = { type: :return, line: node.line }
+        value = node.source&.strip
+        op[:value] = value if value && !value.empty?
+        operations << op
       end
 
       # Handle :case nodes as a conditional variant.

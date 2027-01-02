@@ -42,11 +42,12 @@ module Woods
         provenance.merge(spans: provenance[:spans].map { |span| span.slice(*SPAN_FIELDS_BESIDE_TEXT).compact })
       end
 
-      def initialize(unit:, query: nil, generation: nil, parser: Ast::Parser.new)
+      def initialize(unit:, query: nil, generation: nil, indexed_ref: nil, parser: Ast::Parser.new)
         @unit = unit
         @source = field(:source_code).to_s
         @query = terms(query)
         @generation = generation
+        @indexed_ref = indexed_ref
         @parser = parser
       end
 
@@ -209,10 +210,12 @@ module Woods
       end
 
       def format_evidence(mode, selected, metadata, total)
+        generation_line = "Generation: #{@generation || 'unavailable (not recorded by this metadata store)'}"
+        generation_line = "#{generation_line}; ref: #{@indexed_ref}" if @indexed_ref
         parts = ["Evidence: #{mode}; published-unit coordinates (physical location unavailable).",
                  "Unit: #{field(:type)}:#{field(:identifier)}; #{SourceContributors.label(@unit)}",
                  "Source SHA256: #{Digest::SHA256.hexdigest(@source)}",
-                 "Generation: #{@generation || 'unavailable (not recorded by this metadata store)'}"]
+                 generation_line]
         selected.each do |span|
           label = "#{span.kind} #{span.lexical_owner} #{span.name}; published lines #{span.start_line}-#{span.end_line}"
           parts << (mode == 'outline' ? label : "#{label}\n```ruby\n#{span_text(span)}\n```")

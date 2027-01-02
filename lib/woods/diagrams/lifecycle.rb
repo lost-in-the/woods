@@ -91,16 +91,25 @@ module Woods
       end
 
       def mermaid
-        lines = ['sequenceDiagram', '  autonumber', '  participant App', "  participant M as #{@unit['identifier']}"]
-        @hops.participants.each_with_index { |target, i| lines << "  participant A#{i} as #{target}" }
+        lines = [
+          'sequenceDiagram', '  autonumber', '  participant App',
+          "  participant M as #{sanitize_sequence(@unit['identifier'])}"
+        ]
+        @hops.participants.each_with_index do |target, i|
+          lines << "  participant A#{i} as #{sanitize_sequence(target)}"
+        end
         @steps.each do |s|
           lines << if s.async?
-                     "  M-)A#{@targets.index(s.async_target)}: #{s.callback}"
+                     "  M-)A#{@targets.index(s.async_target)}: #{sanitize_sequence(s.callback)}"
                    else
-                     "  App->>M: #{s.type} #{s.callback}"
+                     "  App->>M: #{sanitize_sequence(s.type)} #{sanitize_sequence(s.callback)}"
                    end
         end
         (lines + @hops.messages).join("\n")
+      end
+
+      def sanitize_sequence(text)
+        text.to_s.gsub(/[\x00-\x1f\x7f;#`]/, ' ').squeeze(' ').strip
       end
 
       # The callbacks whose method the model or an inlined concern defines, and the rest (framework ones).

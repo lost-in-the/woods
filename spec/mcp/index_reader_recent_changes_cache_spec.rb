@@ -291,7 +291,7 @@ RSpec.describe Woods::MCP::IndexReader, 'recent changes generation reads' do
     publish('one')
     path = File.join(root, 'payloads/one/models', filename('Second'))
     File.write(path, '{invalid')
-    expect { reader.recent_changes(types: ['model']) }.to raise_error(JSON::ParserError)
+    expect { reader.recent_changes(types: ['model']) }.to raise_error(IOError, /malformed unit file/)
     File.write(path, JSON.generate(second_unit))
 
     expect(reader.recent_changes(types: ['model']).map { |r| r[:identifier] }).to eq(%w[Second First])

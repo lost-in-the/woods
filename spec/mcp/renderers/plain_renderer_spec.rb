@@ -54,6 +54,22 @@ RSpec.describe Woods::MCP::Renderers::PlainRenderer do
       expect(out).to include('File: app/models/user.rb')
     end
 
+    it 'renders the indexed ref when provided' do
+      out = renderer.render(:lookup, {
+                              'identifier' => 'User',
+                              'type' => 'model',
+                              'file_path' => 'app/models/user.rb'
+                            }, indexed_ref: 'main@12345678')
+      expect(out).to include('Indexed ref: main@12345678')
+    end
+
+    it 'renders the indexed ref on trace_flow when provided' do
+      out = renderer.render(:trace_flow, { entry_point: 'PostsController#create', steps: [] },
+                            indexed_ref: 'main@12345678')
+      expect(out).to start_with("Indexed ref: main@12345678\n")
+      expect(out).to include('entry_point: PostsController#create')
+    end
+
     it 'marks a route no action answers and leaves the others as they are' do
       out = renderer.render(:lookup, {
                               'identifier' => 'ThingsController', 'type' => 'controller',

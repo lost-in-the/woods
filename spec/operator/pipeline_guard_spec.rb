@@ -230,7 +230,9 @@ RSpec.describe Woods::Operator::PipelineGuard do
       File.write(state_path, '{not-json')
       repaired = JSON.generate('custom_operation' => Time.now.iso8601)
       allow(File).to receive(:open).and_call_original
-      allow(File).to receive(:open).with(state_path, File::RDWR).and_wrap_original do |open, *args, &block|
+      allow(File).to receive(:open)
+        .with(state_path, File::RDWR | File::NOFOLLOW | File::NONBLOCK)
+        .and_wrap_original do |open, *args, &block|
         File.write(state_path, repaired)
         open.call(*args, &block)
       end
@@ -242,7 +244,9 @@ RSpec.describe Woods::Operator::PipelineGuard do
     it 'leaves concurrent corruption untouched during a scoped reset' do
       guard.record!(:extraction)
       allow(File).to receive(:open).and_call_original
-      allow(File).to receive(:open).with(state_path, File::RDWR).and_wrap_original do |open, *args, &block|
+      allow(File).to receive(:open)
+        .with(state_path, File::RDWR | File::NOFOLLOW | File::NONBLOCK)
+        .and_wrap_original do |open, *args, &block|
         File.write(state_path, '{not-json')
         open.call(*args, &block)
       end
@@ -255,7 +259,7 @@ RSpec.describe Woods::Operator::PipelineGuard do
     it 'propagates a failed write-open without claiming corrupt state was repaired' do
       File.write(state_path, '{not-json')
       allow(File).to receive(:open).and_call_original
-      allow(File).to receive(:open).with(state_path, File::RDWR).and_raise(Errno::EACCES)
+      allow(File).to receive(:open).with(state_path, File::RDWR | File::NOFOLLOW | File::NONBLOCK).and_raise(Errno::EACCES)
 
       expect { guard.reset!(:all) }.to raise_error(Errno::EACCES)
       expect(File.binread(state_path)).to eq('{not-json')

@@ -383,6 +383,10 @@ publish the same values.
 
 **What it captures:** Every named, non-abstract `ActiveRecord::Base` descendant loaded in the process, except Rails-generated `HABTM_` join classes. A table is not required: a model whose table is missing is still extracted, with `table_exists: false` and empty column metadata. Models a gem or the framework defines are included too (an engine model, and on Rails before 7.1 `ActiveRecord::SchemaMigration` and `ActiveRecord::InternalMetadata`); `origin` says which (below). The source_code is the model's actual Ruby source *plus* all included concerns inlined below it as formatted comment blocks. When the table exists, schema information (columns, types, indexes, foreign keys) is prepended as a header comment.
 The indexes and foreign keys are read from the model's own database.
+Model and table extractors share successful index and foreign key reads within a run.
+They reuse a read only for the same connection pool and table.
+A new run starts with fresh reads.
+If the schema changes during extraction, rerun after the migration finishes.
 A section whose read fails says `unknown (could not be read)` instead of being left out.
 A model whose database cannot be reached at all is not extracted.
 The manifest's [`schema_readability`](PUBLISHED_INDEX.md#manifest-schema-readability) records that database as `unreachable`,
@@ -439,7 +443,35 @@ or as `empty` when it holds no tables.
   So is a dead declaration when a concern defines a live scope of the same name.
 - Chunks every model into semantic sections: `:summary`, `:associations`, `:callbacks`, `:validations`, `:scopes`, `:methods`
 - **Runtime-generated method detection:** Because extraction runs inside a booted Rails process, `instance_methods(false)` captures every method Rails generates dynamically, enum predicates (`status_active?`, `status_pending?`), association builders (`build_profile`, `create_line_item!`), attribute accessors, and dynamically registered scopes. Static analysis tools cannot see these methods because they only exist after Rails processes the DSL declarations at boot time
-- **Database partition (multi-DB apps).** `metadata[:database]` is `klass.connection_db_config.name` (Rails 6.1+; `nil` on 6.0). Because reflection climbs to the abstract class that declared `connects_to`, a concrete model that only inherits its connection still reports the right database. Each association entry carries `from_db`, `to_db`, `through_db` (the has_many :through join model's database, guarded the same way and nil for a plain association), and `disable_joins`; `metadata[:foreign_keys]` lists `{ from_table, to_table, column }`, the target table's owning database is resolved separately by the graph-level `cross_database_edges` report (see [Internals](INTERNALS.md#graphanalyzer-structural-metrics)), not stored per model. That report never picks an owner living in the foreign key's own source database, even when another database also claims the table; only when every owner sits elsewhere, across more than one database, does it come back ambiguous rather than guessing. The graph node carries `database`, `table`, and `foreign_key_tables`, and association edges carry `through`, `through_db`, and `disable_joins`. `consolidate_dependencies` keeps the first edge per `[type, target]`, so a model with two associations to the same target keeps only the first edge's `through`/`through_db`/`disable_joins`.
+- `metadata[:virtual_attributes]` lists sorted Active Record attribute names that are not table columns.
+  It is empty when there is no table or Woods cannot read the attribute names or columns.
+- `metadata[:stored_attributes]` maps store names to sorted, unique accessor names from Rails'
+  `store` and `store_accessor` declarations.
+  Both store and accessor names are strings; the map is empty when there are no reported mappings.
+- `metadata[:active_storage_attachments]` combines Rails' attachment reflections with a source scan for
+  `has_one_attached` and `has_many_attached` declarations.
+  Reflection can capture attachments inherited from a parent class or defined in an included concern.
+  Each entry has `name` and `type`, and a matching name and type appear only once.
+  A source-only match does not prove Rails registered the attachment.
+- `metadata[:foreign_keys]` entries always include `from_table`, `to_table`, and `column`.
+  The optional fields are strings when emitted:
+  - `primary_key` is omitted when the reader is unavailable or returns `nil`, an empty string, or the default `id`.
+  - `on_delete`, `on_update`, and `deferrable` are omitted when their reader is unavailable or returns `nil` or `false`.
+- **Database partition (multi-DB apps).** `metadata[:database]` is `klass.connection_db_config.name`
+  (Rails 6.1+; `nil` on 6.0).
+  Because reflection climbs to the abstract class that declared `connects_to`, a concrete model that only inherits
+  its connection still reports the right database.
+  Each association entry carries `from_db`, `to_db`, `through_db` (the `has_many :through` join model's database,
+  guarded the same way and `nil` for a plain association), and `disable_joins`.
+  The target table's owning database is resolved by the graph-level `cross_database_edges` report
+  (see [Internals](INTERNALS.md#graphanalyzer-structural-metrics)), not stored per model.
+  That report never picks an owner living in the foreign key's own source database, even when another database also
+  claims the table; only when every owner sits elsewhere, across more than one database, does it come back
+  ambiguous rather than guessing.
+  The graph node carries `database`, `table`, and `foreign_key_tables`, and association edges carry `through`,
+  `through_db`, and `disable_joins`.
+  `consolidate_dependencies` keeps the first edge per `[type, target]`, so a model with two associations to the same
+  target keeps only the first edge's `through`/`through_db`/`disable_joins`.
 
 **Multi-database configuration Woods reads.** Woods needs nothing beyond the Rails configuration the app already has. Both shapes below produce `metadata[:database]` values of `primary` and `analytics`.
 
@@ -632,6 +664,13 @@ class PageView < AnalyticsRecord; end   # metadata[:database] => "analytics"
 - Extracts public entry points (`call`, `perform`, `execute`, `run`), custom error classes, and dependency references
 - File-based discovery (not class introspection), so it catches services with non-standard superclasses
 - `initialize_params` describes declared names, default presence and keyword status from Ruby syntax. Nested/comma-bearing defaults are not evaluated or treated as parameters; named rest, keyword-rest and block parameters retain their names. Anonymous forwarding has no name to report; malformed source produces an empty parameter list.
+- `state_access` (present only when non-empty) captures syntactic `initialize_ivars` plus static method-name
+  candidates (`initialize_read_candidates`, `transaction_candidates`, `lock_candidates`, `reload_candidates`,
+  `read_shape_candidates` split into `point_lookup` vs `scan_or_aggregate`, and
+  `callback_bypassing_write_candidates` such as `update_all`, `delete_all`, `insert_all`, `upsert_all`, and
+  `update_column`, excluding `update_attribute` which runs callbacks). Because receivers are not type-resolved,
+  `*_candidates` entries are static sightings rather than proof of a database query or lock (for example,
+  plain-Ruby `items.count` appears under `read_shape_candidates`).
 
 **Example output (abbreviated):**
 
@@ -661,6 +700,8 @@ class PageView < AnalyticsRecord; end   # metadata[:database] => "analytics"
 - `perform_params` uses the same syntax-aware signature parsing as service initializers and preserves its `name`, `splat` (`single`/`double`/null), and `has_default` fields. Keyword defaults do not invent additional argument names.
 - Records what triggers this job (reverse lookup via dependency graph after extraction)
 - Supports both ActiveJob and Sidekiq native workers
+- Records `state_access` (when non-empty) with the same syntactic `initialize_ivars` and static method-name
+  candidates (`*_candidates`) as `ServiceExtractor`.
 - **Generated job classes (included in Woods 2.2).** A class macro can build a job with `Class.new` and bind it with `const_set`, so `Widget::SyncNowWorker` exists at runtime with no declaration in any file. Such a class becomes a job unit when its generator is application code:
 
   | Field | Value |
@@ -982,6 +1023,10 @@ consumers wholesale when a helper source changes; see
 - `metadata.kind` is one of `stimulus_controller`, `alpine_data`, `stencil_component`, `custom_element`, `module`. `language` is `javascript` or `typescript`.
 - `metadata.default_export` (name or `null`), `has_default_export`, `named_exports` (sorted), and `imports`: one entry per specifier with `names`, `kind` (`static`, `dynamic`, `require`, `reexport`) and `resolved`, the module path when the specifier names a local file (relative, `@/` and `~/` aliases, bare paths under a configured root, index files, extension swaps). A package import resolves to `null`.
 - `metadata.registered_names` lists the names other code uses for this module, each `{ kind:, name:, source: }`, with `source` one of `registration`, `filename`, `global`, `stencil`, `define`. `metadata.registers` lists names this file registers for another module. `metadata.stimulus_loaders` records `eagerLoadControllersFrom` / `lazyLoadControllersFrom` calls.
+- Runs indexing JavaScript modules read the module tree on first use and share it across frontend extractors.
+  The source stored for a module comes from the same read as its registration metadata.
+  A later run picks up edits made after discovery.
+  If a captured module disappears before the final check, extraction stops so you can retry the complete batch.
 - **Name resolution** (`Woods::Extractors::JsModuleRegistry`), per run. Stimulus: `application.register("clipboard", ClipboardController)` beats the `controllers/**/*_controller.{js,ts}` filename convention (`controllers/ledgers/line_item_controller.js` registers `ledgers--line-item`; loader directories count as `controllers/` too). Alpine: `Alpine.data("dropdown", ...)` beats `window.dropdown = function`. Custom elements: Stencil `@Component({ tag: "x-card" })` and `customElements.define("x-card", Card)`. `Alpine.store` names are recorded but no template edge targets them. A registration whose value is imported lands on the defining module, following barrel re-exports; an inline value lands on the registering module. Two modules claiming one name at the same precedence resolve to nothing.
 - Edges: `via: :import` to each resolved local import. Package imports produce no edge.
 - **Size cap:** a file over 200 KB (`JsModuleExtractor::MAX_SOURCE_BYTES`) keeps its metadata but stores an empty `source_code`, with `metadata.source_omitted: true`; `source_bytes` is always recorded. A file over 2 MB is listed but not tokenized (`analysis_omitted: true`).
@@ -998,6 +1043,12 @@ consumers wholesale when a helper source changes; see
 | Alpine data | `x-data="dropdown"`, `x-data="picker({ ... })"`, `"x-data": "..."`, `x_data: "..."`, `"x-data" => "..."` | `{ type: :js_module, via: :alpine_data }` |
 | Stimulus controller | `data-controller="a b"` (one edge per name), `data_controller: "..."`, `data: { controller: "..." }` | `{ type: :js_module, via: :stimulus_controller }` |
 | Custom element | `<x-shipment-card>`, HAML `%x-shipment-card`, Phlex `register_element :x_shipment_card` | `{ type: :js_module, via: :custom_element }` |
+
+Woods checks each whitespace-separated Stimulus name independently.
+For `data-controller="admin<%= suffix %> clipboard"`, only `clipboard` is a literal name.
+Woods skips the dynamic name even if a module registers its `admin` prefix.
+The scanner recognizes ERB tags and ordinary Ruby interpolation within quoted attributes.
+It does not evaluate expressions or parse arbitrary Ruby syntax such as percent literals inside interpolation.
 
 A ViewComponent's sidecar template (`metadata.sidecar_template`) is scanned with its Ruby source. Comments never produce a reference: ERB comment tags, HAML `-#` comments and Ruby comments are blanked first. A component's heredoc markup (`erb_template <<~ERB`) is still read. An anonymous scope (`x-data`, `x-data="true"`, Phlex `"x-data": true`, or any other JavaScript literal or keyword), an inline object (`x-data="{ open: false }"`), a `$store` reference, an interpolated value, and a routing `controller:` option outside a `data:` hash produce nothing. A name no module registers produces no edge and is listed in `metadata[:unresolved_frontend_references]` as `{ kind:, name: }`; `turbo-frame` and other framework elements land there unless the app defines them. The earlier dangling `:stimulus_controller` edges (`via: :html_attribute`) are gone: a Stimulus reference is now either a `js_module` edge or an unresolved entry.
 
@@ -1577,8 +1628,16 @@ namespace.
 
 **Key details:**
 - Identifier: `table:<name>`. With more than one connected database it is `table:<database>.<name>`
-- `metadata`: `columns` (name, type, SQL type, null, `has_default`, and `default_digest`: 16 hex characters of SHA-256 over the default and its function, `null` without one, so a moved default shows in a range report's `column_changes` while default values are still not recorded, #824), `indexes`, `foreign_keys`, `primary_key`, `database`, `model`, `models`, `model_less`
-- Each `foreign_keys` entry is `{ from_table, to_table, column, primary_key, name }` plus `on_delete` and `on_update` when the connection reports them: a lowercase string (`cascade`, `nullify`, `restrict`) or `null` when none was declared. An adapter or Rails version whose foreign key definitions lack the readers leaves both keys out; an absent key means unknown, never a default action
+- `metadata`: `columns` (name, type, SQL type, null, `has_default`, `default_digest`, plus optional `auto_increment`
+  and `virtual` flags when reported), `indexes` (with optional `expression`, `where`, `using`, `type`, `include`,
+  `orders`, `opclasses`, and `comment` when reported), `foreign_keys`, `check_constraints`, `primary_key`, `database`,
+  `model`, `models`, `model_less`
+- Each `foreign_keys` entry includes `{ from_table, to_table, column, primary_key, name }`.
+  Unlike model foreign keys, table foreign keys include each of `on_delete` and `on_update` when its reader exists.
+  Each action is a string such as `cascade`, `nullify`, or `restrict`, or `null` when no action was declared.
+  A missing action reader leaves the key out; that means the action is unknown, not that it has a default value.
+  `deferrable` is a string such as `deferred` or `immediate` when reported.
+  It is omitted, never `null`, when its reader is unavailable or returns `false` or `nil`.
 - `model` is the Active Record class that owns the table, or nil. Inheritance roots own a table; subclasses share it. `model_less: true` marks a table no model owns: a legacy table, another application's table, a join or backup table
 - `schema_migrations` and `ar_internal_metadata` are skipped. Views are not tables and get no unit here
 - Edges: table → table for each foreign key (`via: :foreign_key`). Inbound: model → table (`via: :table`), migration → table (`via: :migrates`), view → table (`via: :view_source`), external consumer → table (`via: :reads_table`, `via: :writes_table`)

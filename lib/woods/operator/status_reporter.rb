@@ -4,6 +4,7 @@ require 'json'
 require 'time'
 
 require_relative '../atomic_file'
+require_relative '../index_file'
 require_relative '../generation'
 
 module Woods
@@ -63,10 +64,9 @@ module Woods
       def read_manifest
         generation = Woods::Generation.new(output_dir: @output_dir)
         path = generation.payload_dir(generation.current).join('manifest.json')
-        return nil unless File.exist?(path)
-
-        JSON.parse(AtomicFile.read(path))
-      rescue JSON::ParserError, EncodingError, SystemCallError
+        text = IndexFile.read_file_if_present(path)
+        text && IndexFile.parse_json(text, 'manifest.json', expect: Hash)
+      rescue JSON::ParserError, EncodingError, SystemCallError, IndexFile::Refused
         nil
       end
 

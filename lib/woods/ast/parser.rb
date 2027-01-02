@@ -203,7 +203,8 @@ module Woods
                      else
                        []
                      end
-          Node.new(type: :return, children: children, line: line_for_prism(prism_node))
+          return_source = prism_node.arguments ? extract_prism_source_text(prism_node.arguments, source) : nil
+          Node.new(type: :return, children: children, line: line_for_prism(prism_node), source: return_source)
         when Prism::YieldNode
           Node.new(type: :yield, children: extract_prism_generic_children(prism_node, source),
                    line: line_for_prism(prism_node))
@@ -442,6 +443,7 @@ module Woods
           children: [condition, then_body, else_body],
           line: line_for_prism(prism_node),
           end_line: end_line_for_prism(prism_node),
+          method_name: prism_node.is_a?(Prism::UnlessNode) ? 'unless' : 'if',
           source: condition_source
         )
       end
@@ -725,6 +727,11 @@ module Woods
           end
           then_body = parser_node.children[1] ? convert_parser_node(parser_node.children[1], source) : nil
           else_body = parser_node.children[2] ? convert_parser_node(parser_node.children[2], source) : nil
+          keyword = if parser_node.loc.respond_to?(:keyword) && parser_node.loc.keyword&.source == 'unless'
+                      'unless'
+                    else
+                      'if'
+                    end
           Node.new(
             type: :if,
             # Positional [condition, then, else] with nil holes — see the
@@ -732,7 +739,21 @@ module Woods
             children: [condition, then_body, else_body],
             line: parser_node.loc.line,
             end_line: parser_node.loc.expression&.last_line,
+            method_name: keyword,
             source: condition_source
+          )
+        when :return
+          children = parser_node.children.filter_map do |child|
+            child.is_a?(::Parser::AST::Node) ? convert_parser_node(child, source) : nil
+          end
+          return_source = parser_node.children.filter_map do |child|
+            child.loc&.expression&.source if child.is_a?(::Parser::AST::Node)
+          end.join(', ')
+          Node.new(
+            type: :return,
+            children: children,
+            line: parser_node.loc&.line || 1,
+            source: return_source.empty? ? nil : return_source
           )
         when :const
           scope = parser_node.children[0]

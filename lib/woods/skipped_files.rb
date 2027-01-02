@@ -3,6 +3,7 @@
 require 'json'
 require 'set'
 require_relative 'atomic_file'
+require_relative 'index_file'
 require_relative 'path_dispatcher'
 require_relative 'extractors/poro_extractor'
 require_relative 'extractors/graphql_operation_extractor'
@@ -98,8 +99,10 @@ module Woods
     # @param payload_dir [Pathname] generation payload directory
     # @return [Hash, nil] the published report, or nil when the generation has none
     def self.read(payload_dir)
-      path = Pathname(payload_dir).join(FILENAME)
-      path.file? ? JSON.parse(AtomicFile.read(path)) : nil
+      text = IndexFile.read_if_present(payload_dir, FILENAME)
+      text && IndexFile.parse_json(text, FILENAME, expect: Hash)
+    rescue JSON::ParserError => e
+      raise Woods::ExtractionError, "#{FILENAME} does not parse (#{e.class})", cause: nil
     end
 
     private

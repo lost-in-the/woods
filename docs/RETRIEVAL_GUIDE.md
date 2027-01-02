@@ -275,6 +275,13 @@ Parameters:
 
 The tool returns a formatted context string ready for use in a prompt, along with source attributions. Use `search` for exact name/pattern lookups; use `codebase_retrieve` for conceptual or behavioral questions.
 
+- **Partial success:** If some matches lack metadata, the tool still returns context when usable sources remain.
+  Both `meta.stale_candidates_skipped` and `structured_content.data.stale_candidates_skipped` report the skipped count.
+  The field is absent when no candidates were skipped for missing metadata.
+- **All matches missing:** If candidates match but none have source metadata, the tool returns a `stale_index` error.
+  This is different from a successful query with no matches.
+  Run `woods:embed` or `woods:embed_incremental` to refresh the index, then retry.
+
 ### Ruby API
 
 ```ruby

@@ -88,7 +88,8 @@ RSpec.describe Woods::Resilience::IncrementalReadiness do
   it 'needs a full extraction for a 1.x writer' do
     build_index(writer: '1.6.3')
 
-    expect(readiness.to_s).to match(/needs full extraction \(.*Woods 1\.6\.3/)
+    expect(readiness.to_s).to match(/needs full extraction \(.*Woods major version below 2/)
+    expect(readiness.to_s).not_to include('1.6.3')
   end
 
   it 'is ready when the manifest records no writer version' do

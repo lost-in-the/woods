@@ -1335,4 +1335,30 @@ RSpec.describe Woods::Extractors::JobExtractor do
       expect(extractor.extract_job_file(parent).dependencies.map { |dep| dep[:via] }).not_to include(:inheritance)
     end
   end
+
+  describe 'state_access metadata' do
+    it 'captures locks, reloads, query shapes, and callback-bypassing writes on job units' do
+      path = create_file('app/jobs/reconcile_job.rb', <<~RUBY)
+        class ReconcileJob < ApplicationJob
+          queue_as :default
+
+          def perform(account_id)
+            account = Account.lock.find(account_id)
+            account.reload
+            LedgerEntry.where(account_id: account.id).count
+            LedgerEntry.where(account_id: account.id).delete_all
+          end
+        end
+      RUBY
+
+      state = described_class.new.extract_job_file(path).metadata[:state_access]
+
+      expect(state).to include(
+        lock_candidates: [{ receiver: 'Account', method: 'lock', line: 5 }],
+        reload_candidates: [{ receiver: 'account', method: 'reload', line: 6 }],
+        read_shape_candidates: { point_lookup: ['find'], scan_or_aggregate: %w[count where] },
+        callback_bypassing_write_candidates: ['delete_all']
+      )
+    end
+  end
 end

@@ -8,6 +8,7 @@ require_relative 'atomic_file'
 require_relative 'flow_analysis/operation_extractor'
 require_relative 'flow_document'
 require_relative 'source_line_map'
+require_relative 'unit_file_read'
 
 module Woods
   # Orchestrates execution flow tracing from an entry point through the dependency graph.
@@ -33,6 +34,10 @@ module Woods
     # services a large app's flows keep landing on without pinning the whole
     # index in memory.
     MEMO_LIMIT = 1_000
+
+    # Maximum distinct method ports expanded per unit within one flow, keeping
+    # method-scoped expansion bounded on classes with many helper calls.
+    MAX_METHODS_PER_UNIT = 32
 
     # Node types whose children are statements run in turn.
     STATEMENT_LISTS = %i[program begin class module].freeze
@@ -163,6 +168,8 @@ module Woods
     # @param entry_point [String] Unit identifier, optionally with #method_name
     # @param max_depth [Integer] Maximum recursion depth
     # @return [FlowDocument] The assembled flow document
+    # @raise [IOError] when a unit the flow reaches cannot be read safely: a
+    #   flow that cannot trust a unit is refused, never published shorter
     def assemble(entry_point, max_depth: 5)
       event_entry = self.class.model_event(entry_point)
       return assemble_model_event(entry_point, *event_entry, max_depth: max_depth) if event_entry
@@ -210,16 +217,22 @@ module Woods
       FlowDocument.new(entry_point: entry_point, route: nil, max_depth: max_depth, steps: steps)
     end
 
-    # Each defined callback runs in the same model, so the model is
-    # re-entered once per callback; units they reach are still expanded once.
+    # Each defined callback registration gets its own top-level step in chain
+    # order, even when the same method is registered on multiple hooks or a
+    # model declares more than {MAX_METHODS_PER_UNIT} callbacks. Deduplication
+    # and the per-unit method cap still govern recursive calls reached from
+    # inside those callbacks, and `path` still detects genuine cycles.
     def expand_callbacks(unit_id, operations, steps, max_depth)
       visited = Set.new
       operations.each do |operation|
         next if operation[:unexpanded]
 
-        visited.delete(unit_id)
         owner = operation[:defined_in] || unit_id
-        expand("#{owner}##{operation[:method]}", steps, visited, depth: 1, max_depth: max_depth)
+        expand(
+          "#{owner}##{operation[:method]}",
+          steps, visited,
+          depth: 1, max_depth: max_depth, explicit_entry: true
+        )
       end
     end
 
@@ -294,15 +307,19 @@ module Woods
     #   resolve to a bare unit id and so cannot encode it in +identifier+
     #   itself. `identifier`'s own `#method` suffix (entry points) wins when
     #   both are present.
-    def expand(identifier, steps, visited, depth:, max_depth:, path: Set.new, method_name: nil)
+    # @param explicit_entry [Boolean] true for explicit callback registrations
+    #   in {#expand_callbacks} so deduplication and {MAX_METHODS_PER_UNIT} apply
+    #   to recursive calls without dropping registered callback steps.
+    def expand(identifier, steps, visited, depth:, max_depth:, path: Set.new, method_name: nil, explicit_entry: false)
       return if depth > max_depth
 
       # Parse identifier into unit name and optional method
       unit_id, parsed_method = parse_identifier(identifier)
       method_name = parsed_method || method_name
+      visit_key = [unit_id, method_name]
 
-      if path.include?(unit_id)
-        # Genuine cycle — the unit is an ancestor of itself on this path.
+      if on_path?(path, unit_id, method_name)
+        # Genuine cycle — the unit/method is an ancestor of itself on this path.
         steps << {
           unit: unit_id,
           type: 'cycle',
@@ -312,10 +329,10 @@ module Woods
       end
 
       # Already expanded through another branch — dedup, not a cycle.
-      return if visited.include?(unit_id)
+      return if !explicit_entry && already_visited?(visited, unit_id, method_name)
 
-      visited.add(unit_id)
-      path.add(unit_id)
+      visited.add(visit_key) unless explicit_entry
+      path.add(visit_key)
 
       begin
         # Load the unit data from disk
@@ -348,8 +365,20 @@ module Woods
       ensure
         # Pop on every exit (including the early returns above) — a unit
         # left on the path would make sibling branches report false cycles.
-        path.delete(unit_id)
+        path.delete(visit_key)
       end
+    end
+
+    def on_path?(path, unit_id, method_name)
+      return path.any? { |(id, _)| id == unit_id } if method_name.nil?
+
+      path.include?([unit_id, method_name]) || path.include?([unit_id, nil])
+    end
+
+    def already_visited?(visited, unit_id, method_name)
+      return true if visited.include?([unit_id, method_name]) || visited.include?([unit_id, nil])
+
+      !method_name.nil? && visited.count { |(id, _)| id == unit_id } >= MAX_METHODS_PER_UNIT
     end
 
     # Extract operations from source code for a specific method — or, when no
@@ -825,13 +854,15 @@ module Woods
     # The verdicts a booted precompute published with the index's flows.
     #
     # @return [Set<String>] empty when the index published none
-    # @raise [JSON::ParserError] when the artifact is present but unreadable,
-    #   so a reader reports a corrupt artifact instead of quietly resolving
-    #   targets the precompute marked ambiguous
+    # @raise [JSON::ParserError, IOError] when the artifact is present but
+    #   unreadable, or the index read refuses it ({IndexFile}), so a reader
+    #   reports a corrupt artifact instead of quietly resolving targets the
+    #   precompute marked ambiguous
     def published_top_level_constants
-      path = File.join(@extracted_dir, TOP_LEVEL_CONSTANTS_PATH)
-      raw = AtomicFile.read_contained(path, root: @extracted_dir)
-      names = self.class.published_names(JSON.parse(raw))
+      text = IndexFile.read_if_present(@extracted_dir, TOP_LEVEL_CONSTANTS_PATH)
+      return Set.new unless text
+
+      names = self.class.published_names(Woods::IndexFile.parse_json(text, TOP_LEVEL_CONSTANTS_PATH, expect: Hash))
       raise JSON::ParserError, "#{TOP_LEVEL_CONSTANTS_PATH} does not list constant names" unless names
 
       names.to_set
@@ -867,6 +898,8 @@ module Woods
     #
     # @param unit_id [String] Unit identifier
     # @return [Hash, nil] symbolized unit data, or nil when no file matched
+    #   and the graph does not list the unit
+    # @raise [IOError] see {#read_unit}
     def load_unit(unit_id)
       memoize(@unit_cache, unit_id) { read_unit(unit_id) }
     end
@@ -877,6 +910,15 @@ module Woods
     # Falls back to legacy {Extractor#safe_filename} for older indexes.
     # Searches across type subdirectories since the extractor writes to
     # `<output_dir>/<type>/<filename>.json`.
+    #
+    # The first entry found at a unit's file name is read through
+    # {UnitFileRead.read}, whatever it is, so a symlink, a directory or a
+    # body naming another unit there refuses the flow instead of being passed
+    # over. A unit the graph lists is indexed, so no file for it refuses the
+    # flow too; anything else without a file is not a unit.
+    #
+    # @raise [IOError] when the unit's file cannot be trusted, or the graph
+    #   lists the unit and no file holds it
     def read_unit(unit_id)
       base = unit_id.gsub('::', '__').gsub(/[^a-zA-Z0-9_-]/, '_')
       digest = Digest::SHA256.hexdigest(unit_id)[0, 8]
@@ -886,24 +928,27 @@ module Woods
       ]
 
       filenames.each do |filename|
-        Dir.children(@extracted_dir).sort.each do |directory|
-          dir_path = File.join(@extracted_dir, directory)
-          next unless File.lstat(dir_path).directory?
+        directory = unit_directory(filename)
+        next unless directory
 
-          path = File.join(dir_path, filename)
-          begin
-            File.lstat(path)
-          rescue Errno::ENOENT
-            next
-          end
-
-          return JSON.parse(AtomicFile.read_contained(path, root: @extracted_dir), symbolize_names: true)
-        rescue Errno::ENOENT, JSON::ParserError
-          next
-        end
+        return UnitFileRead.read(@extracted_dir, directory, filename, identifier: unit_id, symbolize_names: true)
       end
+      raise IOError, 'missing unit file for a unit the dependency graph lists' if @graph.node_exists?(unit_id)
 
       nil
+    end
+
+    # @param filename [String] a unit file name
+    # @return [String, nil] the first directory, in name order, holding any
+    #   entry at +filename+, or one that cannot be searched for it
+    def unit_directory(filename)
+      Dir.children(@extracted_dir).sort.find do |directory|
+        File.lstat(File.join(@extracted_dir, directory, filename))
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        false
+      rescue SystemCallError
+        true
+      end
     end
 
     # Extract route information from controller metadata.

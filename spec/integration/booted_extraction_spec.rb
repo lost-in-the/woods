@@ -855,7 +855,7 @@ RSpec.describe 'Booted-app extraction', :booted_app do
         'target_member' => { 'kind' => 'action', 'name' => 'index' }
       )
 
-      graph = JSON.parse(File.read(File.join(payload_dir, 'dependency_graph.json')))
+      graph = JSON.parse(Woods::AtomicFile.read(File.join(payload_dir, 'dependency_graph.json')))
       index_line = PostsController.instance_method(:index).source_location.last
       create_line = PostsController.instance_method(:create).source_location.last
 
@@ -973,7 +973,7 @@ RSpec.describe 'Booted-app extraction', :booted_app do
 
       Woods::Extractor.new(output_dir: inc_dir).extract_all
       inc_payload = Woods::Generation.new(output_dir: inc_dir).payload_dir
-      graph = JSON.parse(File.read(File.join(inc_payload, 'dependency_graph.json')))
+      graph = JSON.parse(Woods::AtomicFile.read(File.join(inc_payload, 'dependency_graph.json')))
 
       expect(graph['edges']['GET /wds271/own'].first['target_member']).to include(
         'kind' => 'action', 'name' => 'own_action', 'resolution' => 'resolved',
@@ -1017,10 +1017,10 @@ RSpec.describe 'Booted-app extraction', :booted_app do
       Woods::Extractor.new(output_dir: inc_dir).extract_changed([child_rel])
       Woods::Extractor.new(output_dir: full_dir).extract_all
 
-      inc_after = JSON.parse(File.read(File.join(Woods::Generation.new(output_dir: inc_dir).payload_dir,
-                                                 'dependency_graph.json')))
-      full_after = JSON.parse(File.read(File.join(Woods::Generation.new(output_dir: full_dir).payload_dir,
-                                                  'dependency_graph.json')))
+      inc_after = JSON.parse(Woods::AtomicFile.read(File.join(Woods::Generation.new(output_dir: inc_dir).payload_dir,
+                                                              'dependency_graph.json')))
+      full_after = JSON.parse(Woods::AtomicFile.read(File.join(Woods::Generation.new(output_dir: full_dir).payload_dir,
+                                                               'dependency_graph.json')))
 
       expect(inc_after['edges']['GET /wds271/own'].first['target_member']).to eq(
         'kind' => 'action', 'name' => 'own_action', 'resolution' => 'missing_action'

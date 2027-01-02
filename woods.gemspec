@@ -71,10 +71,12 @@ Gem::Specification.new do |spec|
   spec.require_paths = ['lib']
 
   # Runtime dependencies
-  # The documented public contract (CHANGELOG, CLAUDE.md, docs/) — an exact
-  # pin blocks patch releases and user dependency resolution; the SDK-internal
-  # touchpoints already guard shape drift defensively.
-  spec.add_dependency 'mcp', '>= 1.2', '< 2.0'
+  # Retain the >= 1.2 floor while temporarily capping < 1.14: mcp 1.14 adds
+  # native tasks/get, tasks/update, and tasks/cancel dispatch before
+  # define_custom_method, bypassing Woods's durable Tasks extension and
+  # dereferencing a nil native task_manager. Lift once native dispatch
+  # integration is independently validated.
+  spec.add_dependency 'mcp', '>= 1.2', '< 1.14'
   # Railties reaches Crass through Action View's HTML sanitizer. Keep the
   # resolver above the CSS-tokenization security fix even when a host lockfile
   # already contains an older otherwise-compatible 1.0.x release.
@@ -84,8 +86,8 @@ Gem::Specification.new do |spec|
   # The floor is json_schemer's own. Remove this line once either gem fixes it.
   spec.add_dependency 'regexp_parser', '>= 2.0', '!= 2.13.2'
   # Older supported Active Support encoders pass quirks_mode, removed in JSON 3.
-  spec.add_dependency 'json', '>= 2.19.9', '< 3'
-  spec.add_dependency 'msgpack', '>= 1.8.2', '< 2'
+  spec.add_dependency 'json', '>= 2.21.2', '< 3'
+  spec.add_dependency 'msgpack', '>= 1.8.7', '< 2'
   # `prism` ships in stdlib on Ruby 3.3+; the gem fills the gap for 3.0–3.2.
   # Woods::Ast::Parser auto-detects Prism vs the parser gem — this dep
   # guarantees the Prism path on the lower Ruby range so parsing stays

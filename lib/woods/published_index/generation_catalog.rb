@@ -40,7 +40,7 @@ module Woods
         return [] if marker.number.zero?
 
         payloads = Woods::PayloadStore.new(root)
-        return [] unless payloads.root.directory?
+        return [] unless payloads.root.directory? && !payloads.root.symlink?
 
         payloads.root.children.filter_map { |child| published_number(child, marker.number) }.sort
       end
@@ -49,20 +49,26 @@ module Woods
       # named `gen-<N>` for N at or below +pointer+, holding a
       # `manifest.json`.
       #
+      # A directory that is a link or leaves the index root, or a manifest that
+      # is a link or special file, does not qualify ({IndexFile}).
+      #
       # @param child [Pathname]
       # @param pointer [Integer] the currently published generation number
       # @return [Integer, nil]
       def self.published_number(child, pointer)
-        return nil unless child.directory?
+        return nil if child.symlink?
 
         match = child.basename.to_s.match(/\Agen-(\d+)\z/)
         return nil unless match
 
         number = match[1].to_i
         return nil if number > pointer
-        return nil unless child.join('manifest.json').file?
 
-        number
+        root = child.dirname.dirname
+        payload = Woods::IndexFile.contained_directory(root, Woods::PayloadStore.name_for(number))
+        payload && Woods::IndexFile.regular_file?(payload, 'manifest.json') ? number : nil
+      rescue Woods::IndexFile::Refused
+        nil
       end
 
       private_class_method :published_number

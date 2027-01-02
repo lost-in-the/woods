@@ -122,8 +122,8 @@ module Woods
           end
         end
 
-        # The value with ERB tags and Ruby interpolations blanked, so a word
-        # inside `<%= name %>` is not read as a controller name.
+        # Replace each expression with a character that invalidates its
+        # entire token without adding a whitespace boundary.
         def literal_text(value)
           return value unless value.include?('<%') || value.include?('#{')
 
@@ -133,14 +133,35 @@ module Woods
             if dynamic.skip(/<%/)
               dynamic.skip_until(/%>/) || dynamic.terminate
             elsif dynamic.skip(/#\{/)
-              dynamic.skip_until(/\}/) || dynamic.terminate
+              skip_ruby_interpolation(dynamic)
             else
               text << dynamic.scan(/[^<#]++|[<#]/)
               next
             end
-            text << ' '
+            text << '!'
           end
           text
+        end
+
+        def skip_ruby_interpolation(scanner)
+          depth = 1
+          quote = nil
+          while scanner.skip_until(/\\.|[{}'"`]/m)
+            token = scanner.matched
+            if quote
+              quote = nil if token == quote
+              next
+            end
+
+            case token
+            when '{' then depth += 1
+            when '}'
+              depth -= 1
+              return if depth.zero?
+            when "'", '"', '`' then quote = token
+            end
+          end
+          scanner.terminate
         end
 
         # `controller: "name"` directly inside a `data: { ... }` hash.
@@ -166,6 +187,15 @@ module Woods
         end
       end
 
+      # Shared run snapshot supplying the {JsModuleRegistry} used to resolve
+      # frontend references. Assign before the first consumer use
+      # ({#apply_frontend_references}); leaving it unset or `nil` falls back to
+      # standalone {JsModuleRegistry.current}.
+      #
+      # @param value [JsModuleRegistry::Snapshot, nil]
+      # @return [JsModuleRegistry::Snapshot, nil]
+      attr_writer :js_registry_snapshot
+
       # Add a `js_module` edge for each frontend name +source+ references and
       # record the names no module registers. A component's sidecar template
       # (`metadata[:sidecar_template]`, root-relative) is scanned too.
@@ -187,10 +217,9 @@ module Woods
 
       private
 
-      # One registry per extractor instance: built from the files on disk
-      # when first needed, so every unit of a run resolves against one map.
+      # Standalone extractors load their own registry on first use.
       def frontend_registry
-        @frontend_registry ||= JsModuleRegistry.current
+        @frontend_registry ||= @js_registry_snapshot&.registry || JsModuleRegistry.current
       end
 
       # @return [String, nil] the sidecar template's contents, comments blanked,

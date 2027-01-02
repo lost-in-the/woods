@@ -123,7 +123,8 @@ RSpec.describe 'Watcher reconciliation obligations' do
     result = daemon.process([path.to_s])
 
     expect(result).to include(state: :degraded, generation: 1)
-    expect(result[:reason]).to include('temporary marker refusal')
+    expect(result[:reason]).to include('Errno::EACCES')
+    expect(result[:reason]).not_to include('temporary marker refusal')
     expect(status['state']).to eq('degraded')
     expect(generation.payload_dir).to eq(previous)
     expect(previous.join('flows/old.json')).to exist

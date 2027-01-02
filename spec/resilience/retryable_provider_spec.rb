@@ -443,4 +443,31 @@ RSpec.describe Woods::Resilience::RetryableProvider do
       expect(retryable.max_input_tokens).to be_nil
     end
   end
+
+  # A busy connection means another call is still stuck on the same exchange.
+  # Asking again would only queue behind it, so the error surfaces at once and
+  # the breaker counts it, refusing new callers once enough have piled up.
+  describe 'a busy provider connection' do
+    def busy = Woods::Embedding::Provider::ConnectionBusy.new('embedding provider busy', held_for: 130.0)
+
+    it 'is raised at once, without a retry or a backoff sleep' do
+      provider = recording_provider_class.new(embed_results: [busy, [0.1]])
+      retryable = described_class.new(provider: provider, max_retries: 3)
+      sleeps = record_sleep_on(retryable)
+
+      expect { retryable.embed('x') }.to raise_error(Woods::Embedding::Provider::ConnectionBusy)
+      expect(provider.embed_calls).to eq(1)
+      expect(sleeps).to be_empty
+    end
+
+    it 'counts as a breaker failure, so new callers are refused once the threshold is reached' do
+      provider = recording_provider_class.new(embed_results: Array.new(2) { busy })
+      breaker = Woods::Resilience::CircuitBreaker.new(threshold: 2, reset_timeout: 60)
+      retryable = described_class.new(provider: provider, max_retries: 3, circuit_breaker: breaker)
+
+      2.times { expect { retryable.embed('x') }.to raise_error(Woods::Embedding::Provider::ConnectionBusy) }
+      expect { retryable.embed('x') }.to raise_error(Woods::Resilience::CircuitOpenError)
+      expect(provider.embed_calls).to eq(2)
+    end
+  end
 end

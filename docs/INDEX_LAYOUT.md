@@ -59,7 +59,17 @@ relative payload against the root visible to the reader, not the writer's path.
 | `payload` | Relative directory name for this generation. Current writers use `payloads/gen-N`; follow the field instead of constructing it. Omitted/null means a flat layout. |
 
 Reject an absolute payload path or one whose resolved real path escapes the index
-root, including through a symlink. Unknown fields can be ignored. A missing
+root, including through a symlink.
+The payload directory, once resolved, is the root for everything inside it: Woods refuses a symbolic link anywhere
+below it, and a file there that is not a regular file, even when the link would stay inside the index root.
+`dumps/` and the dump directory named by `dumps/latest` follow the same rule as the payload pointer.
+Woods writes and removes below the index only through real directories; the payload and dump directories may also
+be a link that stays inside the index root, as their reads allow.
+These refusals cover symbolic links, files that are not regular files, and in-place writes (an append, a lock or
+state file rewritten in place) to a hard-linked file; reading a hard-linked file is allowed, as seeded payloads share
+their files with the previous generation, and a write that renames a new file into place never changes another name.
+Replacing a path between the check and the use is out of scope.
+Unknown fields can be ignored. A missing
 pointer can mean an older flat index or no index at all; it is not evidence that a
 payload directory is published. An existing malformed pointer or a missing named
 payload is an error to investigate, not permission to silently serve root files.

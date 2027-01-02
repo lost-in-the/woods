@@ -961,7 +961,8 @@ module Woods
       container = metadata[:container]
       attrs[:container] = container[:kind] if container.is_a?(Hash) && !container[:kind].nil?
       attrs.merge!(source_size_attributes(metadata[:source_size] || metadata['source_size']))
-      attrs[:actions] = metadata[:actions] if unit.type == :controller && metadata[:actions].is_a?(Array)
+      actions = metadata.fetch(:actions) { metadata['actions'] }
+      attrs[:actions] = actions if unit.type == :controller && actions.is_a?(Array)
       action_sources = metadata[:action_sources] || metadata['action_sources']
       if unit.type == :controller && action_sources.is_a?(Hash) && action_sources.any?
         normalized_sources = RouteDispatchTarget.normalize_action_sources(action_sources)
@@ -973,7 +974,8 @@ module Woods
         gem_owners = RouteDispatchTarget.normalize_owner_map(gem_actions)
         attrs[:inherited_gem_action_owners] = gem_owners if gem_owners.any?
       end
-      attrs[:action_missing] = true if unit.type == :controller && metadata[:action_missing] == true
+      action_missing = metadata.fetch(:action_missing) { metadata['action_missing'] }
+      attrs[:action_missing] = true if unit.type == :controller && action_missing == true
       attrs[:route_action] = metadata[:action] if unit.type == :route && metadata[:controller] && metadata[:action]
       if unit.type == :package && !metadata[:enforce_dependencies].nil?
         attrs[:enforce_dependencies] = metadata[:enforce_dependencies]
@@ -1547,10 +1549,11 @@ module Woods
       root = graph_root
 
       raw_nodes = data[:nodes] || data['nodes'] || {}
+      raw_edges = data[:edges] || data['edges'] || {}
+      refuse_nested_shape!(raw_nodes, raw_edges)
       flat_nodes = absolutize_nodes(raw_nodes.transform_values { |v| symbolize_node(v) }, root)
       nodes = flat_nodes.transform_values { |node| { node[:type] => node } }
 
-      raw_edges = data[:edges] || data['edges'] || {}
       edges = raw_edges.each_with_object({}) do |(identifier, list), by_identifier|
         # A hash carrying edges for an identifier it has no node for keys them
         # under nil — the same type `symbolize_node` would have produced.
@@ -1652,6 +1655,18 @@ module Woods
     #
     # @param node [Hash] Node data with string or symbol keys
     # @return [Hash] Node data with symbol keys
+    # The nodes and edges of a persisted graph must be objects before any
+    # method is called on them: an error about the wrong receiver can quote it.
+    #
+    # @raise [JSON::ParserError] naming the field, never its value
+    def self.refuse_nested_shape!(raw_nodes, raw_edges)
+      field = { 'nodes' => raw_nodes, 'edges' => raw_edges }.find { |_name, value| !value.is_a?(Hash) }&.first
+      return unless field
+
+      raise JSON::ParserError, "dependency_graph.json #{field} is not a JSON object (JSON::ParserError)", cause: nil
+    end
+    private_class_method :refuse_nested_shape!
+
     def self.symbolize_node(node)
       return node unless node.is_a?(Hash)
 

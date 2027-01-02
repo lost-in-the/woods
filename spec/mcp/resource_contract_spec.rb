@@ -203,7 +203,7 @@ RSpec.describe 'Index MCP resource contract' do
     expect(raced).to be(true)
     expect(response).to be_a(Hash), response.inspect
     expect(response.fetch('source_code')).to include('descriptor-race-marker')
-    expect { reader.find_unit('Post') }.to raise_error(JSON::ParserError)
+    expect { reader.find_unit('Post') }.to raise_error(IOError, %r{malformed unit file: models/(?: |\z)})
   end
 
   it 'rejects malformed resource URIs instead of returning text success' do

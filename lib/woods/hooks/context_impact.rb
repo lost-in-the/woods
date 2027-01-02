@@ -50,18 +50,25 @@ module Woods
 
       def unresolved(header, roots)
         reason = roots.empty? ? 'unresolved changed path' : 'ambiguous changed identity'
-        rows = roots.first(10).map { |root| "#{root['identifier']} (#{root['type']})" }
+        rows = roots.first(10).map { |root| "#{sanitize_field(root['identifier'])} (#{sanitize_field(root['type'])})" }
         @renderer.context("#{header} #{reason}; verify with search and typed lookup.", rows, partial: true)
       end
 
       def evidence_row(edge, witness)
         source = edge.fetch(:source)
         target = edge.fetch(:target)
-        target_type = target[:type] || "ambiguous/unknown #{Array(target[:candidate_types]).join(',')}"
+        candidates = Array(target[:candidate_types]).map { |candidate| sanitize_field(candidate) }.join(',')
+        target_type = target[:type] ? sanitize_field(target[:type]) : "ambiguous/unknown #{candidates}"
         test_hint = source[:type] == 'test_mapping' ? '; test suggestion' : ''
         uncertain = witness[:typed_path_complete] ? '' : '; typed path incomplete'
-        "#{witness[:impact]} candidate: #{source[:identifier]} (#{source[:type]}) " \
-          "--via=#{edge[:via] || 'unknown'}--> #{target[:identifier]} (#{target_type})#{test_hint}#{uncertain}"
+        "#{sanitize_field(witness[:impact])} candidate: #{sanitize_field(source[:identifier])} " \
+          "(#{sanitize_field(source[:type])}) " \
+          "--via=#{sanitize_field(edge[:via] || 'unknown')}--> #{sanitize_field(target[:identifier])} " \
+          "(#{target_type})#{test_hint}#{uncertain}"
+      end
+
+      def sanitize_field(value)
+        value.to_s.gsub(/[\x00-\x1f\x7f]+/, ' ').strip
       end
 
       def records_for(graph)

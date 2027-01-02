@@ -40,17 +40,35 @@ module Woods
                      'rerun with --entry-form relative once it is in one']
       end
 
+      MAX_RECEIPT_BYTES = 1_048_576
+      private_constant :MAX_RECEIPT_BYTES
+
       # @return [String, nil] the form an existing installation was written in
       def recorded_form(layout)
-        return unless File.file?(layout.receipt_path)
+        raw = read_receipt_bytes(layout.receipt_path.to_s)
+        return nil unless raw
 
-        receipt = JSON.parse(File.read(layout.receipt_path))
+        receipt = JSON.parse(raw)
         intent = receipt.is_a?(Hash) ? receipt['intent'] : nil
         form = intent.is_a?(Hash) ? intent['entry_form'] : nil
         Launcher::FORMS.include?(form) ? form : 'absolute'
-      rescue JSON::ParserError, SystemCallError
+      rescue JSON::ParserError, SystemCallError, IOError, EncodingError
         nil
       end
+
+      def read_receipt_bytes(path)
+        flags = File::RDONLY | File::NONBLOCK
+        flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
+        File.open(path, flags) do |file|
+          return nil unless file.stat.file?
+
+          bytes = file.binmode.read(MAX_RECEIPT_BYTES + 1)
+          return nil if bytes.nil? || bytes.bytesize > MAX_RECEIPT_BYTES
+
+          bytes.force_encoding(Encoding::UTF_8)
+        end
+      end
+      private :read_receipt_bytes
     end
   end
 end

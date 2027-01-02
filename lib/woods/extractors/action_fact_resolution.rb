@@ -34,14 +34,15 @@ module Woods
       # @param actions [Array<String, Symbol>] the actions to read
       # @param view_prefix [String] the class's view path, e.g. +users+ or +user_mailer+
       # @param permitted [Hash{String => String}] permitted-params method => model key
+      # @yield [action] optional precomputed filter names in chain order
       # @param mailer [Boolean]
       # @return [Hash{String => Hash}] action => +file+, +line+, +assigns+,
       #   +params+, +renders+, +redirects+, +formats+; an action whose body
       #   is not application source is absent
-      def resolve_action_facts(klass, actions, view_prefix:, permitted: {}, mailer: false)
+      def resolve_action_facts(klass, actions, view_prefix:, permitted: {}, mailer: false, &filters)
         options = { view_prefix: view_prefix, permitted: permitted, mailer: mailer }
         actions.each_with_object({}) do |action, all|
-          facts = facts_for_action(klass, action.to_s, options)
+          facts = facts_for_action(klass, action.to_s, options, &filters)
           all[action.to_s] = facts if facts
         end
       end
@@ -55,7 +56,8 @@ module Woods
 
         entry = { file: fact_path(file), line: line, assigns: [], params: [], renders: [], redirects: [],
                   formats: own[:formats] }
-        fact_filters(klass, action).each { |name| add_filter_facts(entry, klass, name, options) }
+        names = block_given? ? yield(action) : fact_filters(klass, action)
+        names.each { |name| add_filter_facts(entry, klass, name, options) }
         attribute(entry, own, action, file)
         entry
       end

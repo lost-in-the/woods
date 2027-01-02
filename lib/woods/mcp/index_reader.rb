@@ -12,6 +12,7 @@ require_relative '../build_identity'
 require_relative '../generation'
 require_relative '../graph_analyzer'
 require_relative '../source_inputs/status'
+require_relative '../unit_file_read'
 require_relative '../resilience/incremental_readiness'
 require_relative 'identifier_suggestions'
 require_relative 'search_query'
@@ -101,7 +102,11 @@ module Woods
         @unit_cache = {}
         @domain_clusters_cache = {}
         @unit_cache_signatures = {}
-        @identifier_map = nil
+        @index_cache = {}
+        @index_identifier_sets = {}
+        @unit_filenames = {}
+        @memo_cache = {}
+        @cache_epoch = 0
         @auto_refresh = auto_refresh
         @pin_depth = 0
         @pin_owners = Hash.new(0)
@@ -151,7 +156,7 @@ module Woods
       # legitimately publish the same number with a different immutable payload.
       def generation_identity
         ensure_fresh!
-        [@loaded_generation, @loaded_token, current_payload_dir.to_s].freeze
+        @cache_mutex.synchronize { current_generation_identity }
       end
 
       # Drop caches if the index has been rewritten since they were populated.
@@ -381,28 +386,8 @@ module Woods
       #
       # @return [void]
       def reload!
-        @cache_mutex.synchronize do
-          @unit_cache = {}
-          @unit_cache_signatures = {}
-        end
-        @identifier_map = nil
-        @index_cache = {}
-        @domain_clusters_cache = {}
-        @index_identifier_sets = {}
+        @cache_mutex.synchronize { reset_caches_locked! }
         @recent_changes_mutex.synchronize { @recent_changes_cache = {} }
-        @scope_corpus = nil
-        @manifest = nil
-        @incremental_readiness = nil
-        @summary = nil
-        @dependency_graph = nil
-        @graph_analysis = nil
-        @flow_failures = nil
-        @raw_graph_data = nil
-        @normalized_graph_edges = nil
-        @graph_node_types = nil
-        @traversal_evidence_index = nil
-        remove_instance_variable(:@multi_database_graph) if defined?(@multi_database_graph)
-        remove_instance_variable(:@search_in_degree_map) if defined?(@search_in_degree_map)
       end
 
       # The directory the current read resolves payload artifacts against —
@@ -452,13 +437,13 @@ module Woods
       # @return [Woods::Resilience::IncrementalReadiness::Result]
       def incremental_readiness
         ensure_fresh!
-        @incremental_readiness ||= Resilience::IncrementalReadiness.new(index_dir: @index_dir).call
+        fetch_cached(:incremental_readiness) { Resilience::IncrementalReadiness.new(index_dir: @index_dir).call }
       end
 
       # @return [Hash] Parsed manifest.json
       def manifest
         ensure_fresh!
-        @manifest ||= parse_json('manifest.json')
+        fetch_cached(:manifest) { parse_json('manifest.json') }
       end
 
       # Template engines the extraction pipeline currently understands.
@@ -475,16 +460,13 @@ module Woods
       # @return [String, nil] SUMMARY.md content, or nil if not present
       def summary
         ensure_fresh!
-        @summary ||= begin
-          path = current_payload_dir.join('SUMMARY.md')
-          path.exist? || path.symlink? ? read_utf8(path) : nil
-        end
+        fetch_cached(:summary) { IndexFile.read_if_present(current_payload_dir, 'SUMMARY.md') }
       end
 
       # @return [Woods::DependencyGraph] Graph loaded from disk
       def dependency_graph
         ensure_fresh!
-        @dependency_graph ||= Woods::DependencyGraph.from_h(raw_graph_data)
+        fetch_cached(:dependency_graph) { Woods::DependencyGraph.from_h(raw_graph_data) }
       end
 
       # Domain clusters for the pinned generation, computed once per exact
@@ -494,12 +476,22 @@ module Woods
       # @param types [Array<String>, nil]
       # @return [Array<Hash>] clusters, largest first
       def domain_clusters(min_size:, types: nil)
-        key = [generation_identity, min_size, types&.map(&:to_s)]
-        cached = @cache_mutex.synchronize { @domain_clusters_cache[key] }
+        ensure_fresh!
+        key = nil
+        epoch = nil
+        cached = @cache_mutex.synchronize do
+          key = [current_generation_identity, min_size, types&.map(&:to_s)]
+          epoch = @cache_epoch
+          @domain_clusters_cache[key]
+        end
         return cached if cached
 
-        clusters = Woods::GraphAnalyzer.new(dependency_graph).domain_clusters(min_size: min_size, types: types)
+        clusters = Woods::GraphAnalyzer.new(dependency_graph)
+                                       .domain_clusters(min_size: min_size, types: types, boundary_edge_limit: nil)
         @cache_mutex.synchronize do
+          return clusters unless @cache_epoch == epoch
+          return @domain_clusters_cache[key] if @domain_clusters_cache.key?(key)
+
           @domain_clusters_cache.shift while @domain_clusters_cache.size >= DOMAIN_CLUSTERS_CACHE_SIZE
           @domain_clusters_cache[key] = clusters
         end
@@ -508,7 +500,7 @@ module Woods
       # @return [Hash] Parsed graph_analysis.json
       def graph_analysis
         ensure_fresh!
-        @graph_analysis ||= parse_json('graph_analysis.json')
+        fetch_cached(:graph_analysis) { parse_json('graph_analysis.json') }
       end
 
       # The request flows a best-effort extraction could not assemble (W-14,
@@ -520,9 +512,27 @@ module Woods
       # @return [Array<Hash>]
       def flow_failures
         ensure_fresh!
-        @flow_failures ||= begin
-          path = current_payload_dir.join('skipped_files.json')
-          path.file? ? Array(JSON.parse(read_utf8(path))['flow_failures']).grep(Hash) : []
+        fetch_cached(:flow_failures) do
+          text = IndexFile.read_if_present(current_payload_dir, 'skipped_files.json')
+          report = text ? Woods::IndexFile.parse_json(text, 'skipped_files.json', expect: Hash) : {}
+          Array(report['flow_failures']).grep(Hash)
+        end
+      end
+
+      # Total count of files skipped during extraction from `skipped_files.json`.
+      #
+      # Returns `0` when no files were skipped, the report is absent, or the
+      # report cannot be parsed.
+      #
+      # @return [Integer]
+      def skipped_files_count
+        ensure_fresh!
+        fetch_cached(:skipped_files_count) do
+          text = IndexFile.read_if_present(current_payload_dir, 'skipped_files.json')
+          report = text ? Woods::IndexFile.parse_json(text, 'skipped_files.json', expect: Hash) : {}
+          report['total'].to_i
+        rescue StandardError
+          0
         end
       end
 
@@ -542,7 +552,8 @@ module Woods
       # @param identifier [String] Unit identifier (e.g. "Post", "Api::V1::HealthController")
       # @param type [String, nil] actual unit type or directory-family alias
       # @return [Hash, nil] Full unit data or nil if not found
-      # @raise [IOError] on a typed read of a payload that fails a guard
+      # @raise [IOError] on a typed read of a payload that fails a guard, or of a
+      #   listed unit file that is missing, cannot be opened or will not parse
       def find_unit(identifier, type: nil)
         if type
           return with_pinned_generation do
@@ -557,7 +568,12 @@ module Woods
         location = identifier_map[identifier]
         return nil unless location
 
-        load_unit(location[:type_dir], location[:filename])
+        unit = load_unit(location[:type_dir], location[:filename])
+        unless unit.is_a?(Hash) && unit['identifier'] == identifier
+          raise IOError, build_gap_message || "unit identity mismatch: #{location[:type_dir]}/"
+        end
+
+        unit
       end
 
       # The unit +identifier+ names in a directory family, whatever its member
@@ -723,6 +739,8 @@ module Woods
       #   a hard link of the earlier one, so a consumer reading generation
       #   after generation decodes only what changed.
       # @yieldparam unit [Hash]
+      # @raise [IOError] when a listed unit file is missing, cannot be opened,
+      #   will not parse or fails a guard
       def each_unit(decode: nil, reuse: nil)
         return enum_for(__method__, decode: decode, reuse: reuse) unless block_given?
 
@@ -763,7 +781,12 @@ module Woods
       # dispatch thread indefinitely. Ruby 3.2+ can enforce a per-match limit
       # at the engine level (Regexp.new(timeout:)); on older Rubies the
       # pattern compiles without one and this constant is unused.
-      SEARCH_PATTERN_TIMEOUT = 1.0
+      SEARCH_PATTERN_TIMEOUT = 0.1
+      # Maximum pattern length compiled as a raw regex on Ruby < 3.2 (which
+      # lacks Regexp.new(timeout:)). Longer or backtracking-prone patterns fall
+      # back to an escaped literal match.
+      LEGACY_REGEX_MAX_LENGTH = 256
+      LEGACY_UNSAFE_REGEX = /[+*?{]|\\[1-9]|\\k</
 
       # Search units by case-insensitive pattern.
       #
@@ -841,7 +864,9 @@ module Woods
 
         # When only prefix/suffix are provided, the regex acts as a match-all
         # wildcard so the existing phase-1/phase-2 pipeline still works.
-        pattern = compile_search_pattern(query.to_s.empty? ? '.*' : query)
+        raw_query = query.to_s.empty? ? '.*' : query
+        legacy_literal_fallback = raw_query != '.*' && unsafe_legacy_regex?(raw_query)
+        pattern = compile_search_pattern(raw_query)
         budget = search_scan_budget(max_scan)
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         parsed_query = SearchQuery.new(query, prefix: prefix)
@@ -850,12 +875,17 @@ module Woods
 
         results = SearchResults.new(limit: limit, offset: offset)
         notes = []
+        if legacy_literal_fallback
+          notes << 'pattern fell back to literal match on Ruby < 3.2 ' \
+                   '(quantifiers/backreferences disabled without Regexp timeout)'
+        end
         phase2_scanned = 0
         phase2_bytes = 0
         phase2_candidates = 0
         total_units = 0
         limit_hit = nil
         identifier_matches = []
+        phase1_checked = 0
 
         begin
           dirs = types ? types.map { |type| UNIT_TYPE_TO_DIR.fetch(type) }.uniq : TYPE_DIRS
@@ -873,31 +903,42 @@ module Woods
                           entries
                         end
               total_units += entries.size
-              if entries.size > 1
-                matching_count = entries.count do |entry|
-                  identifier_passes_filters?(entry['identifier'], pattern, prefix, suffix)
-                end
-                if matching_count > entries.size / 2.0
-                  notes << "broad pattern matched #{matching_count}/#{entries.size} entries in #{dir}"
-                end
-              end
+              matching_count = 0
+              search_identifier = fields.include?('identifier')
+              phase1_limit = budget[:seconds] || DEFAULT_SEARCH_MAX_SCAN_SECONDS
 
               entries.each do |entry|
+                phase1_checked += 1
+                if phase1_checked.nobits?(0xff) &&
+                   Process.clock_gettime(Process::CLOCK_MONOTONIC) - started >= phase1_limit
+                  limit_hit = 'seconds'
+                  add_ranked_identifier_matches(identifier_matches, results, exact_total: false)
+                  results.stop('scan_budget')
+                  throw :search_done
+                end
+
                 id = entry['identifier']
                 next unless identifier_passes_prefix_suffix?(id, prefix, suffix)
 
-                if fields.include?('identifier')
+                if search_identifier
                   matched = parsed_query.match_entry(id, entry['file_path'], pattern: pattern,
                                                                              in_degree: in_degrees.fetch(id, 0))
                   if matched
+                    matching_count += 1 if matched[1] == 'identifier'
                     identifier_matches << [matched[0], dir, entry, matched[1]]
                     next
                   end
+                elsif entries.size > 1 && pattern.match?(id)
+                  matching_count += 1
                 end
                 next unless deep_fields
 
                 (phase2_queues[dir] ||= []) << [entry, dir]
                 phase2_candidates += 1
+              end
+
+              if entries.size > 1 && matching_count > entries.size / 2.0
+                notes << "broad pattern matched #{matching_count}/#{entries.size} entries in #{dir}"
               end
             end
 
@@ -1015,17 +1056,17 @@ module Woods
       # for search tie-breaking. Missing or unreadable graph degrades cleanly to
       # empty counts so search never fails when only _index.json is present.
       def search_in_degree_map
-        return @search_in_degree_map if defined?(@search_in_degree_map)
-
-        graph = raw_graph_data
-        reverse = graph.is_a?(Hash) ? graph['reverse'] : nil
-        @search_in_degree_map = if reverse.is_a?(Hash)
-                                  reverse.transform_values { |deps| deps.is_a?(Array) ? deps.size : 0 }
-                                else
-                                  {}
-                                end
-      rescue JSON::ParserError, IOError, SystemCallError
-        @search_in_degree_map = {}
+        fetch_cached(:search_in_degree_map) do
+          graph = raw_graph_data
+          reverse = graph.is_a?(Hash) ? graph['reverse'] : nil
+          if reverse.is_a?(Hash)
+            reverse.transform_values { |deps| deps.is_a?(Array) ? deps.size : 0 }.freeze
+          else
+            {}.freeze
+          end
+        rescue JSON::ParserError, IOError, SystemCallError
+          {}.freeze
+        end
       end
       private :search_in_degree_map
 
@@ -1076,7 +1117,7 @@ module Woods
       # record through the scope. Populated inside the caller's generation pin
       # and dropped with the other caches in {#reload!}.
       def scope_corpus
-        @scope_corpus ||= begin
+        fetch_cached(:scope_corpus) do
           pairs = []
           each_unit { |unit| pairs << [StorageIdentity.key(unit.fetch('identifier'), unit.fetch('type')), unit] }
           Retrieval::ScopeCorpus.new(pairs, records: :none)
@@ -1372,7 +1413,7 @@ module Woods
       # value is immutable.
       def raw_graph_data
         ensure_fresh!
-        @raw_graph_data ||= deep_freeze_json(parse_json('dependency_graph.json'))
+        fetch_cached(:raw_graph_data) { deep_freeze_json(parse_json('dependency_graph.json')) }
       end
 
       # Active namespace holder files (`{ namespace => relative_path }`) published
@@ -1486,14 +1527,7 @@ module Woods
 
           # Intentionally outlives this method; the last overlapping pin
           # closes it in #release_payload_retention_pin.
-          manifest_path = expected_dir.join('manifest.json').to_s
-          flags = File::RDONLY | File::NONBLOCK
-          flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
-          file = File.open(manifest_path, flags) # rubocop:disable Style/FileOpen
-          unless file.stat.file?
-            file.close
-            raise IOError, "non-regular index artifact: #{manifest_path}"
-          end
+          file = IndexFile.open_file(expected_dir.join('manifest.json'), File::RDONLY)
           file.flock(File::LOCK_SH)
           marker = published_marker
           resolved = resolve_payload_dir(marker)
@@ -1594,11 +1628,28 @@ module Woods
       # @return [void]
       def load_generation(marker)
         directory = resolve_payload_dir(marker)
-        reload!
-        @payload_dir = directory
-        @loaded_token = marker.token
-        @loaded_generation = marker.number
-        @loaded_marker = marker
+        @cache_mutex.synchronize do
+          @payload_dir = directory
+          @loaded_token = marker.token
+          @loaded_generation = marker.number
+          @loaded_marker = marker
+          reset_caches_locked!
+        end
+        @recent_changes_mutex.synchronize { @recent_changes_cache = {} }
+      end
+
+      def current_generation_identity
+        [@loaded_generation, @loaded_token, current_payload_dir.to_s].freeze
+      end
+
+      def reset_caches_locked!
+        @cache_epoch += 1
+        @unit_cache = {}
+        @unit_cache_signatures = {}
+        @domain_clusters_cache = {}
+        @index_cache = {}
+        @index_identifier_sets = {}
+        @memo_cache = {}
       end
 
       # Is there an index here at all?
@@ -1712,9 +1763,19 @@ module Woods
       # @param query [String] Raw regex pattern
       # @return [Regexp] Compiled case-insensitive pattern
       def compile_search_pattern(query)
-        compile_case_insensitive_pattern(query)
+        source = unsafe_legacy_regex?(query) ? Regexp.escape(query) : query
+        compile_case_insensitive_pattern(source)
       rescue RegexpError
         compile_case_insensitive_pattern(Regexp.escape(query))
+      end
+
+      def unsafe_legacy_regex?(query)
+        return false if Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.2')
+
+        str = query.to_s
+        return false if str == '.*'
+
+        str.bytesize > LEGACY_REGEX_MAX_LENGTH || str.match?(LEGACY_UNSAFE_REGEX)
       end
 
       # @param pattern [String] Regex source (already escaped when falling back)
@@ -1798,7 +1859,7 @@ module Woods
       # dependencies at all. They are unioned here so traversal follows the
       # identifier's whole out-edge set.
       def normalized_graph_edges
-        @normalized_graph_edges ||= begin
+        fetch_cached(:normalized_graph_edges) do
           edges = normalize_all_edges(raw_graph_data['edges'] || {})
           variant_records.each do |record|
             identifier = record['identifier']
@@ -1807,7 +1868,7 @@ module Woods
             extra = normalize_all_edges(identifier => Array(record['edges']))
             edges[identifier] = ((edges[identifier] || []) + extra[identifier]).uniq
           end
-          edges
+          edges.transform_values(&:freeze).freeze
         end
       end
 
@@ -1818,7 +1879,7 @@ module Woods
       #
       # @return [Hash{String => Array<String>}]
       def graph_node_types
-        @graph_node_types ||= begin
+        fetch_cached(:graph_node_types) do
           types = (raw_graph_data['nodes'] || {}).transform_values { |node| [node['type']].compact }
           variant_records.each do |record|
             identifier = record['identifier']
@@ -1826,7 +1887,7 @@ module Woods
 
             (types[identifier] ||= []) << record['type']
           end
-          types.transform_values { |list| list.uniq.sort }
+          types.transform_values { |list| list.uniq.sort.freeze }.freeze
         end
       end
 
@@ -1838,10 +1899,10 @@ module Woods
       #
       # @return [Boolean]
       def multi_database_graph?
-        return @multi_database_graph if defined?(@multi_database_graph)
-
-        databases = (raw_graph_data['nodes'] || {}).each_value.filter_map { |node| node['database'] }
-        @multi_database_graph = databases.uniq.size > 1
+        fetch_cached(:multi_database_graph) do
+          databases = (raw_graph_data['nodes'] || {}).each_value.filter_map { |node| node['database'] }
+          databases.uniq.size > 1
+        end
       end
 
       # @return [Array<Hash>] the graph's `variants` section, empty when the
@@ -1854,7 +1915,7 @@ module Woods
 
       # Build identifier → { type_dir, filename } map from all _index.json files.
       def identifier_map
-        @identifier_map ||= build_identifier_map
+        fetch_cached(:identifier_map) { build_identifier_map }
       end
 
       def build_identifier_map
@@ -1885,11 +1946,12 @@ module Woods
       # identifier, memoized for the reader's life, since a corpus scan
       # derives one per unit and a resident reader scans every generation.
       def unit_filename(identifier)
-        @unit_filenames ||= {}
-        @unit_filenames[identifier] ||= begin
-          base = identifier.gsub('::', '__').gsub(/[^a-zA-Z0-9_-]/, '_')
-          "#{base}_#{Digest::SHA256.hexdigest(identifier)[0, 8]}.json".freeze
-        end
+        cached = @cache_mutex.synchronize { @unit_filenames[identifier] }
+        return cached if cached
+
+        base = identifier.gsub('::', '__').gsub(/[^a-zA-Z0-9_-]/, '_')
+        name = "#{base}_#{Digest::SHA256.hexdigest(identifier)[0, 8]}.json".freeze
+        @cache_mutex.synchronize { @unit_filenames[identifier] ||= name }
       end
 
       # The duplicate scan is linear in the directory, and typed reads need it
@@ -1904,20 +1966,43 @@ module Woods
         entries
       end
 
-      # The validated identifier set of one directory, built once per cached
-      # index. Returned rather than re-read from the ivar so a caller holds the
-      # set it validated even if {#reload!} replaces the memo meanwhile.
+      # The validated identifier set of one directory, bound to the exact
+      # entries snapshot it validates so a retained pre-reload snapshot can
+      # never satisfy lookups against newer entries. Only the currently cached
+      # +@index_cache[dir]+ snapshot is memoized (one entry per directory,
+      # cleared by {#reload!}), holding a strong reference to +entries+ so
+      # pointer-identity reuse is O(1) and safe from object_id reuse after GC.
       def index_identifier_set(dir, entries = published_unit_entries(dir))
-        (@index_identifier_sets ||= {})[dir] ||= begin
-          seen = Set.new
-          entries.each do |entry|
-            id = entry.is_a?(Hash) && entry['identifier']
-            unless id.is_a?(String) && !id.empty? && seen.add?(id)
-              raise IOError, "invalid or duplicate unit identifier in #{dir}/_index.json"
-            end
-          end
+        epoch = nil
+        @cache_mutex.synchronize do
+          cached = @index_identifier_sets[dir]
+          return cached[1] if cached && cached[0].equal?(entries)
+
+          epoch = @cache_epoch
+        end
+
+        seen = validate_index_identifiers(dir, entries)
+
+        @cache_mutex.synchronize do
+          return seen unless @cache_epoch == epoch
+
+          cached = @index_identifier_sets[dir]
+          return cached[1] if cached && cached[0].equal?(entries)
+
+          @index_identifier_sets[dir] = [entries, seen].freeze if @index_cache[dir].equal?(entries)
           seen
         end
+      end
+
+      def validate_index_identifiers(dir, entries)
+        seen = Set.new
+        entries.each do |entry|
+          id = entry.is_a?(Hash) && entry['identifier']
+          unless id.is_a?(String) && !id.empty? && seen.add?(id)
+            raise IOError, "invalid or duplicate unit identifier in #{dir}/_index.json"
+          end
+        end
+        seen.freeze
       end
 
       # One guarded typed read: the directory must not be a symlink, the
@@ -1965,10 +2050,10 @@ module Woods
         # scan, where Pathname#join was a third of the scan's allocations and
         # the separate symlink? and lstat calls two of its four syscalls.
         path = File.join(current_payload_dir.to_s, dir, filename)
-        stat = File.lstat(path)
-        raise IOError, "symlink unit file: #{dir}/#{filename}" if stat.symlink?
+        stat = UnitFileRead.guard(dir, filename) { File.lstat(path) }
+        raise IOError, "symlink unit file: #{dir}/" if stat.symlink?
 
-        raise IOError, "non-regular unit file: #{dir}/#{filename}" unless stat.file?
+        raise IOError, "non-regular unit file: #{dir}/" unless stat.file?
 
         if reuse
           identity = unit_file_identity(stat)
@@ -1976,25 +2061,16 @@ module Woods
           return reused if reused
         end
 
-        flags = File::RDONLY | File::NONBLOCK
-        flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
-        data = begin
-          File.open(path, flags) do |file|
-            raise IOError, "non-regular unit file: #{dir}/#{filename}" unless file.stat.file?
+        data = UnitFileRead.guard(dir, filename) do
+          File.open(path, UnitFileRead::OPEN_FLAGS) do |file|
+            raise IOError, "non-regular unit file: #{dir}/" unless file.stat.file?
 
-            # Decode the checked descriptor's bytes as UTF-8, independent of the
-            # process locale. JSON parsers may accept invalid UTF-8 verbatim, so
-            # validate before parsing instead of replacing malformed source bytes.
-            content = file.binmode.read.force_encoding(Encoding::UTF_8)
-            raise JSON::ParserError, "invalid UTF-8 in unit file: #{dir}/#{filename}" unless content.valid_encoding?
-
-            decode ? decode.call(content) : JSON.parse(content)
+            content = UnitFileRead.content(file, dir, filename)
+            decode ? decode.call(content) : Woods::IndexFile.parse_json(content, "#{dir}/#{filename}", expect: Hash)
           end
-        rescue Errno::ELOOP
-          raise IOError, "symlink unit file: #{dir}/#{filename}"
         end
         unless valid_published_unit?(data, dir, identifier)
-          raise IOError, build_gap_message || "typed unit identity mismatch: #{dir}/#{filename}"
+          raise IOError, build_gap_message || "typed unit identity mismatch: #{dir}/"
         end
 
         reuse&.store([dir, filename], identity, data)
@@ -2024,17 +2100,49 @@ module Woods
         types.size == 1 ? types.first : dir
       end
 
-      # Read and cache an _index.json file for a type directory.
+      # Read and cache an _index.json file for a type directory. Read through
+      # {IndexFile}, so a symlinked type directory or index file, or one that
+      # is not a regular file, raises instead of being listed.
       def read_index(dir)
-        @index_cache ||= {}
-        @index_cache[dir] ||= begin
-          dir_path = current_payload_dir.join(dir)
-          raise IOError, "symlink unit directory: #{dir}" if dir_path.symlink?
+        fetch_keyed_cache(:@index_cache, dir) do
+          text = IndexFile.read_if_present(current_payload_dir, File.join(dir, '_index.json'))
+          text ? Woods::IndexFile.parse_json(text, File.join(dir, '_index.json'), expect: Array) : []
+        rescue IndexFile::Refused => e
+          raise IOError, "symlink unit directory: #{dir}", cause: nil if e.reason == :symlink && e.relative == dir
 
-          path = dir_path.join('_index.json')
-          raise IOError, "symlink unit index: #{dir}" if path.symlink?
+          raise
+        end
+      end
 
-          path.file? ? JSON.parse(read_utf8(path)) : []
+      # Memoize one generation-scoped value under {@cache_mutex}. Computation
+      # runs outside the lock so nested cached lookups never deadlock and
+      # concurrent readers do not serialize disk I/O; {@cache_epoch} ensures
+      # an in-flight computation from before {#reload!} never repopulates the
+      # post-reload cache.
+      def fetch_cached(key, &block)
+        fetch_keyed_cache(:@memo_cache, key, &block)
+      end
+
+      # Memoize one generation-scoped bucket inside a keyed Hash cache under
+      # {@cache_mutex}, with the same lock-free compute and epoch guard as
+      # {#fetch_cached}.
+      def fetch_keyed_cache(store_ivar, key)
+        epoch = nil
+        @cache_mutex.synchronize do
+          store = instance_variable_get(store_ivar)
+          return store[key] if store.key?(key)
+
+          epoch = @cache_epoch
+        end
+
+        value = yield
+
+        @cache_mutex.synchronize do
+          return value unless @cache_epoch == epoch
+
+          store = instance_variable_get(store_ivar)
+          store[key] = value unless store.key?(key)
+          store[key]
         end
       end
 
@@ -2052,18 +2160,33 @@ module Woods
       # wrong answer, but a leak.
       #
       # Values are unaffected either way: both threads parse the same file.
-      def load_unit(type_dir, filename)
+      #
+      # The file is opened once without following a symlink and judged by
+      # its own descriptor, so the cache never answers for a path that is now
+      # a symlink, and the guards match {#read_published_unit}'s.
+      #
+      # @raise [IOError] when the type directory or unit file is a symlink, the
+      #   file is not a regular file, or it is missing, unreadable, not UTF-8
+      #   or will not parse
+      def load_unit(type_dir, filename, &block)
         raise IOError, "symlink unit directory: #{type_dir}" if current_payload_dir.join(type_dir).symlink?
 
-        cache_key = "#{type_dir}/#{filename}"
-        path = File.join(current_payload_dir.to_s, type_dir, filename)
-        raise IOError, "symlink unit file: #{type_dir}/#{filename}" if File.lstat(path).symlink?
+        UnitFileRead.guard(type_dir, filename) { load_unit_file(type_dir, filename, &block) }
+      end
 
-        open_unit(path) do |file|
+      def load_unit_file(type_dir, filename)
+        cache_key = "#{type_dir}/#{filename}"
+        epoch, payload_dir = @cache_mutex.synchronize { [@cache_epoch, current_payload_dir] }
+        path = payload_dir.join(type_dir, filename)
+        open_unit(path.to_s) do |file|
           stat = file.stat
+          raise IOError, "non-regular unit file: #{type_dir}/" unless stat.file?
+
           yield stat.size if block_given?
           signature = unit_file_signature(stat)
           cached = @cache_mutex.synchronize do
+            next nil unless @cache_epoch == epoch
+
             if @unit_cache.key?(cache_key) && @unit_cache_signatures[cache_key] == signature
               # Move to end (most recently used) in O(1) using Ruby Hash insertion order
               value = @unit_cache.delete(cache_key)
@@ -2076,9 +2199,12 @@ module Woods
           end
           return cached if cached
 
-          data = JSON.parse(file.read)
+          data = Woods::IndexFile.parse_json(UnitFileRead.content(file, type_dir, filename), "#{type_dir}/#{filename}",
+                                             expect: Hash)
 
           @cache_mutex.synchronize do
+            return data unless @cache_epoch == epoch
+
             @unit_cache.delete(cache_key)
             if @unit_cache.size >= MAX_UNIT_CACHE
               oldest, = @unit_cache.shift
@@ -2097,32 +2223,14 @@ module Woods
       end
 
       def open_unit(path, &block)
-        flags = File::RDONLY | File::NONBLOCK
-        flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
-        File.open(path, flags) do |file|
-          raise IOError, "non-regular unit file: #{path}" unless file.stat.file?
-
-          file.binmode
-          yield file
-        end
-      rescue Errno::ELOOP
-        raise IOError, "symlink unit file: #{path}"
-      end
-
-      # Read an index artifact as UTF-8, whatever the host locale, refusing
-      # symlinks and non-regular files at the opened file descriptor.
-      #
-      # @param path [Pathname] Artifact path inside the loaded generation
-      # @return [String] Contents, tagged UTF-8
-      def read_utf8(path)
-        Woods::AtomicFile.read_contained(path, root: current_payload_dir)
+        File.open(path, UnitFileRead::OPEN_FLAGS, &block)
       end
 
       # Parse a JSON payload file (manifest, graph, analysis) resolved through
-      # the loaded generation's {#payload_dir}.
+      # the loaded generation's {#payload_dir}, read through {IndexFile} (as
+      # UTF-8 whatever the host locale, never through a symlink).
       def parse_json(filename)
-        path = current_payload_dir.join(filename)
-        JSON.parse(read_utf8(path))
+        Woods::IndexFile.parse_json(IndexFile.read(current_payload_dir, filename), filename, expect: Hash)
       end
 
       # Deep-freeze a parsed JSON structure (hashes, arrays, and the strings
@@ -2152,8 +2260,8 @@ module Woods
       # every candidate edge, including legacy reverse evidence recovery.
       def traverse_with_evidence(identifier, **options)
         with_pinned_generation do
-          @traversal_evidence_index ||= TraversalEvidenceIndex.new(raw_graph_data)
-          TraversalEvidence.new(@traversal_evidence_index).call(identifier, **options)
+          index = fetch_cached(:traversal_evidence_index) { TraversalEvidenceIndex.new(raw_graph_data) }
+          TraversalEvidence.new(index).call(identifier, **options)
         end
       end
 

@@ -1,0 +1,104 @@
+name: Bug Report
+description: Report a reproducible bug in Woods
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug.
+        Search existing issues first, remove secrets and production data, and report security issues privately through
+        [GitHub Security Advisories](https://github.com/lost-in-the/woods/security/advisories/new).
+
+  - type: input
+    id: woods_version
+    attributes:
+      label: Installed Woods version/commit and install method
+      description: >-
+        Provide the installed gem version (or exact Git SHA) and how Woods is installed
+        (for example RubyGems, Git, local path, or container image).
+      placeholder: "e.g., woods 2.2.0 via RubyGems (Gemfile), or commit abc1234 via git"
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: OS, version, and architecture
+      description: >-
+        Include the OS, version, and CPU architecture where Woods runs (note container and host if using Docker).
+      placeholder: "e.g., macOS 15.3 (arm64), or Ubuntu 24.04 (x86_64) in Docker"
+    validations:
+      required: true
+
+  - type: textarea
+    id: runtime_environment
+    attributes:
+      label: Ruby/Rails versions and database adapter/version
+      description: List the exact Ruby version, Rails version, and database adapter/version.
+      placeholder: |
+        Ruby: 3.3.6
+        Rails: 8.0.1
+        Database: PostgreSQL 16.4 (pg 1.5.9)
+    validations:
+      required: true
+
+  - type: textarea
+    id: configuration
+    attributes:
+      label: Sanitized configuration and transport (if applicable)
+      description: >-
+        Include relevant Woods configuration, environment variables, and MCP transport (stdio or HTTP)
+        with secrets removed. Write "None / default" if using defaults.
+      placeholder: |
+        Woods config: default
+        MCP transport: stdio (or N/A)
+        Relevant env vars: WOODS_RETRIEVAL_MODE=lexical
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproducer
+    attributes:
+      label: Minimal reproducer
+      description: >-
+        Exact commands, code snippet, or smallest Rails setup needed to reproduce the bug.
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs. actual results
+      description: Describe what you expected to happen and what actually happened.
+      placeholder: |
+        Expected: ...
+        Actual: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs or stack trace
+      description: >-
+        Paste the smallest relevant error output or stack trace with secrets and production data removed.
+        Write "None" if no logs or stack trace were produced.
+      placeholder: 'Paste sanitized logs or stack trace here, or write "None".'
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Before submitting
+      options:
+        - label: I removed secrets, tokens, and production data from this report.
+          required: true
+        - label: This is not a security vulnerability (security reports go to Private Vulnerability Reporting).
+          required: true

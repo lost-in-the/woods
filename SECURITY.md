@@ -4,9 +4,9 @@
 
 | Version | Supported | Until |
 |---------|-----------|-------|
-| 2.1.x   | Yes, all fixes | Current release line |
+| 2.2.x   | Yes, all fixes | Current release line |
 | 1.6.x   | Vulnerability fixes only | 2027-02-20 |
-| < 2.1 (other than 1.6.x) | No | n/a |
+| < 2.2 (other than 1.6.x) | No | n/a |
 
 Only the newest patch release of a supported line receives fixes. A report
 against 1.6.x is assessed against `main` first; if the current release line is

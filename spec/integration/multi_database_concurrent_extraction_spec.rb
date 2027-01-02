@@ -181,6 +181,70 @@ RSpec.describe 'Concurrent extraction across database pools', :booted_app do
     expect(schema_facts(dir)[:tables]).to include('table:billing.invoices', 'table:billing.accounts')
   end
 
+  [false, true].each do |concurrent|
+    it "shares invoice schema reads during #{concurrent ? 'concurrent' : 'sequential'} full extraction" do
+      Woods.configuration.concurrent_extraction = concurrent
+      connection = BillingRecord.connection_pool.with_connection { |held| held }
+      allow(connection).to receive(:indexes).and_call_original
+      allow(connection).to receive(:foreign_keys).and_call_original
+
+      dir = output_dir('shared-invoice-schema')
+      Woods::Extractor.new(output_dir: dir).extract_all
+
+      aggregate_failures do
+        expect(connection).to have_received(:indexes).with('invoices').once
+        expect(connection).to have_received(:foreign_keys).with('invoices').once
+      end
+      expect(schema_facts(dir)).to eq(schema_facts(@control_dir))
+    end
+  end
+
+  it 'reads changed indexes in incremental extraction and named refresh on the same extractor' do
+    dir = output_dir('changed-invoice-schema')
+    extractor = Woods::Extractor.new(output_dir: dir)
+    model_path = 'app/models/multi_invoice.rb'
+    model_file = File.join(@app_root, model_path)
+    source = File.read(model_file)
+    schema_path = 'db/migrate/20261216000000_add_invoice_id_index.rb'
+    schema_file = File.join(@app_root, schema_path)
+    pool = BillingRecord.connection_pool
+    index_name = 'index_invoices_on_id_for_woods'
+
+    extractor.extract_all
+    pool.with_connection { |connection| connection.add_index(:invoices, :id, name: index_name) }
+    File.write(model_file, "#{source}\n# Refresh the invoice model with the changed schema.\n")
+    FileUtils.mkdir_p(File.dirname(schema_file))
+    File.write(schema_file, <<~RUBY)
+      class AddInvoiceIdIndex < ActiveRecord::Migration[6.0]
+        def change
+          add_index :invoices, :id, name: 'index_invoices_on_id_for_woods'
+        end
+      end
+    RUBY
+    extractor.extract_changed([model_path, schema_path])
+    expect(invoice_index_presence(dir, index_name)).to eq(table: true, model: true)
+
+    pool.with_connection { |connection| connection.remove_index(:invoices, name: index_name) }
+    extractor.refresh(:database_tables, :models)
+    expect(invoice_index_presence(dir, index_name)).to eq(table: false, model: false)
+  ensure
+    File.write(model_file, source) if source
+    FileUtils.rm_f(schema_file) if schema_file
+    pool&.with_connection do |connection|
+      connection.remove_index(:invoices, name: index_name) if connection.index_exists?(:invoices, :id, name: index_name)
+    end
+  end
+
+  def invoice_index_presence(dir, index_name)
+    units = unit_snapshot(dir).values
+    table = units.find { |unit| unit['identifier'] == 'table:billing.invoices' }
+    model = units.find { |unit| unit['identifier'] == 'MultiInvoice' }
+    {
+      table: table.fetch('metadata').fetch('indexes').any? { |index| index['name'] == index_name },
+      model: model.fetch('source_code').include?(index_name)
+    }
+  end
+
   # The second database answers its first table listing in the run, and
   # every later checkout for one times out, as when other threads take the
   # pool between reads.

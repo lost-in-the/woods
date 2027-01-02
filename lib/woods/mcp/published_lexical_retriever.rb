@@ -19,7 +19,7 @@ module Woods
       # the store's stamp, which the lexical index, the metadata store and the
       # next generation's build then share without a copy.
       FROZEN_UNIT = lambda do |content|
-        unit = JSON.parse(content, freeze: true)
+        unit = Woods::IndexFile.parse_json(content, 'a unit file', freeze: true, expect: Hash)
         unit.key?(STORE_STAMP) ? unit.except(STORE_STAMP).freeze : unit
       end
       private_constant :FROZEN_UNIT, :STORE_STAMP
@@ -102,7 +102,8 @@ module Woods
       rescue StandardError => e
         raise if e.is_a?(Woods::InvalidQueryError) || e.is_a?(ArgumentError)
 
-        raise Retriever::StoreError, "lexical index read failed: #{e.class}: #{e.message}", cause: nil
+        raise Retriever::StoreError, "lexical index read failed: #{Woods::IndexFile.failure_summary(e)}",
+              cause: Woods::IndexFile.failure_cause(e)
       end
 
       # Serve +candidate+'s built generation, taking its whole build state
@@ -139,7 +140,7 @@ module Woods
 
           return
         end
-        data = JSON.parse(AtomicFile.read_contained(path, root: @index_dir))
+        data = Woods::IndexFile.parse_json(IndexFile.read_file(path), File.basename(path.to_s), expect: Hash)
         unless data.is_a?(Hash) && data['number'].is_a?(Integer) && data['number'].positive?
           raise IOError, 'invalid published generation marker'
         end

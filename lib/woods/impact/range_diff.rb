@@ -15,8 +15,9 @@ module Woods
         'ruby_method' => 'behaviour'
       }.freeze
       CATEGORY_KEYS = {
-        'schema' => %w[columns indexes foreign_keys primary_key associations table_name database],
-        'behaviour' => %w[callbacks filters actions methods instance_methods class_methods],
+        'schema' => %w[columns indexes foreign_keys check_constraints primary_key associations table_name database
+                       virtual_attributes stored_attributes],
+        'behaviour' => %w[callbacks filters actions methods instance_methods class_methods state_access],
         'routing' => %w[routes verb path controller action],
         'template' => %w[renders partials_rendered instance_variables helpers_called],
         'tests' => %w[tested_units test_files]

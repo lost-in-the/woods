@@ -4,6 +4,7 @@ require 'json'
 require 'digest'
 
 require_relative '../atomic_file'
+require_relative '../index_file'
 
 module Woods
   module Notion
@@ -186,18 +187,19 @@ module Woods
       #
       # @return [Hash{String=>Hash}] scope => { key => { 'hash' =>, 'page_id' => } }
       def load
-        return {} unless File.exist?(@path)
+        text = IndexFile.read_file_if_present(@path)
+        return {} unless text
 
-        parsed = JSON.parse(AtomicFile.read(@path))
+        parsed = JSON.parse(text)
         return discard('not a JSON object') unless parsed.is_a?(Hash)
-        return discard("schema version #{parsed['version'].inspect}, expected #{VERSION}") unless
+        return discard("schema version not one Woods reads, expected #{VERSION}") unless
           parsed['version'] == VERSION
 
         select_current_scopes(parsed)
       rescue JSON::ParserError
         discard('unparseable JSON')
-      rescue EncodingError, SystemCallError => e
-        discard("unreadable file: #{e.class}: #{e.message}")
+      rescue EncodingError, SystemCallError, IndexFile::Refused => e
+        discard("unreadable file: #{IndexFile.failure_summary(e)}")
       end
 
       # Keep only scopes whose recorded database id matches the configured
@@ -228,7 +230,7 @@ module Woods
         return nil unless entries.is_a?(Hash)
         return entries.select { |_key, entry| entry.is_a?(Hash) } if current_scope?(scope, stored_dbs)
 
-        warn_scope_discard(scope, stored_dbs[scope]) unless entries.empty?
+        warn_scope_discard unless entries.empty?
         nil
       end
 
@@ -238,12 +240,12 @@ module Woods
         !@database_ids[scope].nil? && stored_dbs[scope] == @database_ids[scope]
       end
 
-      # @param scope [String] Scope being discarded
-      # @param stored_id [String, nil] Database id the scope was recorded against
+      # A scope recorded against another database id. Neither the scope nor
+      # the id is named: both are read from the persisted manifest.
+      #
       # @return [void]
-      def warn_scope_discard(scope, stored_id)
-        warn "WARNING: discarding notion sync manifest scope #{scope.inspect} at #{@path} (written for " \
-             "database #{stored_id.inspect}, expected #{@database_ids[scope].inspect}) — " \
+      def warn_scope_discard
+        warn "WARNING: discarding a notion sync manifest scope at #{@path} (written for another database) — " \
              'next sync re-checks those pages by title'
       end
 

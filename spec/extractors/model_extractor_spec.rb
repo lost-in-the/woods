@@ -1882,6 +1882,95 @@ RSpec.describe Woods::Extractors::ModelExtractor do
     end
   end
 
+  describe '#extract_model association reflection' do
+    let(:extractor) { described_class.new(table_catalog: double('TableCatalog', for_model: nil)) }
+    let(:model) { stub_bare_model('Comment') }
+    let(:presence_validator_class) { Struct.new(:attributes, :options) }
+
+    before do
+      stub_const('Rails', double('Rails', root: Pathname.new('/app'), logger: double(error: nil)))
+      stub_const('ActiveRecord::Validations::PresenceValidator', presence_validator_class)
+      allow(extractor).to receive(:source_file_for).and_return(nil)
+      allow(model).to receive_messages(included_modules: [], connection_pool: nil)
+    end
+
+    def association(name, macro:, target:, options: {})
+      double("Reflection(#{name})", name: name, macro: macro, class_name: target, options: options,
+                                    foreign_key: "#{name}_id", inverse_of: nil, polymorphic?: false, klass: nil)
+    end
+
+    it 'indexes association names once per validation pass and refreshes them on the next pass' do
+      author = association(:author, macro: :belongs_to, target: 'User')
+      allow(model).to receive(:_validators).and_return(
+        author: [presence_validator_class.new([:author], {})],
+        tags: [presence_validator_class.new(%i[author tags], {})]
+      )
+      expect(author).to receive(:macro).once.and_return(:belongs_to)
+      first = extractor.send(:extract_validations, model, reflections: [author])
+      second = extractor.send(:extract_validations, model, reflections: [])
+
+      expect(first.map { |entry| entry[:implicit_belongs_to] }).to eq([true, nil])
+      expect(second.map { |entry| entry[:implicit_belongs_to] }).to eq([nil, nil])
+    end
+
+    it 'reads once for association metadata, interfaces, validators and edges' do
+      author = association(:author, macro: :belongs_to, target: 'User')
+      tags = association(:tags, macro: :has_many, target: 'Tag', options: { through: :taggings, as: :subject })
+      link = double('Reflection', active_record: double(name: 'Tagging'), klass: double(name: 'Tag'))
+      allow(tags).to receive_messages(chain: [link], through_reflection: link)
+      allow(model).to receive(:reflect_on_all_associations).with(no_args).and_return([author, tags].freeze)
+      allow(model).to receive(:reflect_on_all_associations).with(:belongs_to).and_return([author])
+      allow(model).to receive(:_validators).and_return(
+        author: [presence_validator_class.new([:author], {})], tags: [presence_validator_class.new([:tags], {})]
+      )
+
+      unit = extractor.extract_model(model)
+
+      expect(unit.metadata).to include(association_count: 2, polymorphic_interfaces: ['subject'])
+      expect(unit.metadata[:associations].map { |entry| entry[:name] }).to eq(%i[author tags])
+      expect(unit.metadata[:validations].map { |entry| entry[:implicit_belongs_to] }).to eq([true, nil])
+      expect(unit.dependencies).to include(
+        { type: :model, target: 'User', via: :belongs_to },
+        { type: :model, target: 'Tag', via: :has_many, through: 'taggings' },
+        { type: :model, target: 'Tagging', via: :through_chain }
+      )
+      expect(model).to have_received(:reflect_on_all_associations).once
+    end
+
+    it 'keeps reflection reads separate for overlapping and subsequent calls on the same model' do
+      author = association(:author, macro: :belongs_to, target: 'User')
+      allow(model).to receive(:reflect_on_all_associations).and_return([author], [])
+      nested_unit = nil
+      allow(author).to receive(:foreign_key) do
+        nested_unit = extractor.extract_model(model)
+        'author_id'
+      end
+
+      outer_unit = extractor.extract_model(model)
+      later_unit = extractor.extract_model(model)
+
+      expect(outer_unit.metadata[:association_count]).to eq(1)
+      expect(outer_unit.dependencies).to include(type: :model, target: 'User', via: :belongs_to)
+      expect(nested_unit.metadata[:association_count]).to eq(0)
+      expect(later_unit.metadata[:association_count]).to eq(0)
+      expect(model).to have_received(:reflect_on_all_associations).exactly(3).times
+    end
+
+    it 'warns and retries on the next extraction when reading the association list raises' do
+      calls = 0
+      allow(model).to receive(:reflect_on_all_associations) do
+        calls += 1
+        raise 'invalid association registry' if calls == 1
+
+        []
+      end
+
+      expect(extractor.extract_model(model)).to be_nil
+      expect(extractor.warnings).to eq(['Failed to extract model Comment: invalid association registry'])
+      expect(extractor.extract_model(model).metadata[:association_count]).to eq(0)
+    end
+  end
+
   # ── warnings ─────────────────────────────────────────────────────
 
   describe '#warnings' do
@@ -2070,9 +2159,19 @@ RSpec.describe Woods::Extractors::ModelExtractor do
         expression = double('Index', name: 'index_invoices_on_lower_number', columns: 'lower(number)', unique: false)
         stub_pool_connection(model, double('Connection', indexes: [expression], foreign_keys: [foreign_key]))
 
-        comment_lines(model)
+        lines = comment_lines(model)
 
+        expect(lines).to include('#   index_invoices_on_lower_number: [lower(number)]')
         expect(Woods::SourceInputs::ConsumerErrors.failed?(extractor)).to be_falsey
+      end
+
+      it 'includes partial index WHERE and USING clauses in the schema header' do
+        partial = double('Index', name: 'index_invoices_on_number', columns: ['number'], unique: true,
+                                  using: :btree, where: 'archived_at IS NULL')
+        stub_pool_connection(model, double('Connection', indexes: [partial], foreign_keys: []))
+
+        expect(comment_lines(model))
+          .to include('#   index_invoices_on_number: [number] (unique) USING btree WHERE archived_at IS NULL')
       end
 
       it 'records nothing when both reads answer' do
@@ -2266,6 +2365,54 @@ RSpec.describe Woods::Extractors::ModelExtractor do
 
       expect(metadata[:database]).to eq('billing')
       expect(metadata[:foreign_keys]).to eq([{ from_table: 'invoices', to_table: 'accounts', column: 'account_id' }])
+    end
+
+    it 'captures virtual_attributes, stored_attributes, runtime attachment reflections, and FK actions' do
+      model = stub_bare_model('Invoice')
+      allow(model).to receive_messages(
+        table_name: 'invoices',
+        table_exists?: true,
+        columns: [],
+        column_names: %w[id settings],
+        attribute_names: %w[id settings transient_flag display_label],
+        attribute_aliases: {},
+        stored_attributes: { settings: %i[locale theme] },
+        attachment_reflections: {
+          'receipt' => double('Reflection', macro: :has_one_attached),
+          'documents' => double('Reflection', macro: :has_many_attached)
+        }
+      )
+      connection = double('Connection')
+      stub_pool_connection(model, connection)
+      allow(connection).to receive(:foreign_keys).with('invoices').and_return(
+        [
+          double('FK', from_table: 'invoices', column: 'account_id', to_table: 'accounts',
+                       primary_key: 'uuid', on_delete: :cascade, on_update: nil, deferrable: :deferred),
+          double('FK', from_table: 'invoices', column: 'region_id', to_table: 'regions',
+                       primary_key: 'id', on_delete: nil, on_update: nil, deferrable: false)
+        ]
+      )
+      allow(extractor).to receive_messages(extract_included_modules: [], extract_extended_modules: [])
+
+      source = "class Invoice < ApplicationRecord\n  has_one_attached :receipt\n  has_one_attached :cover\nend\n"
+      metadata = extractor.send(:extract_metadata, model, source)
+
+      expect(metadata[:virtual_attributes]).to eq(%w[display_label transient_flag])
+      expect(metadata[:stored_attributes]).to eq('settings' => %w[locale theme])
+      expect(metadata[:active_storage_attachments]).to eq(
+        [
+          { name: 'documents', type: :has_many_attached },
+          { name: 'receipt', type: :has_one_attached },
+          { name: 'cover', type: :has_one_attached }
+        ]
+      )
+      expect(metadata[:foreign_keys]).to eq(
+        [
+          { from_table: 'invoices', to_table: 'accounts', column: 'account_id',
+            primary_key: 'uuid', on_delete: 'cascade', deferrable: 'deferred' },
+          { from_table: 'invoices', to_table: 'regions', column: 'region_id' }
+        ]
+      )
     end
 
     # A framework model whose table the application never installed (an

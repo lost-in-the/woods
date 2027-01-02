@@ -106,24 +106,23 @@ module Woods
 
       private
 
-      # Full-resolution mtime *and* size, because whole-second mtimes lose real
-      # modifications. Truncating to `to_i` means a write at T+0.1s recorded by
-      # a poll at T+0.5s and a second write at T+0.9s produce the same stamp:
-      # the next poll sees no change and no later event ever mentions the file
-      # again. Save-then-formatter inside one second is entirely ordinary at the
-      # default 1s interval, and ext4/APFS/XFS all carry sub-second mtimes.
+      # Exact inode, size, and nanosecond mtime + ctime fingerprint per watched
+      # file. Integer `(tv_sec, tv_nsec)` avoids IEEE-754 float truncation of
+      # sub-microsecond timestamps, while `dev`, `ino`, and `ctime` catch
+      # same-size atomic replacements and tools (`git checkout`, `cp -p`,
+      # `tar`) that preserve or backdate `mtime`.
       #
-      # Size is the tiebreaker for the residual case — a filesystem that really
-      # only offers 1s granularity (some network and container mounts), where a
-      # same-second rewrite that changes length is still caught.
-      #
-      # @return [Hash{String => Array}] path => [mtime, size], per watched file
+      # @return [Hash{String => Array}] path => stat fingerprint, per watched file
       def scan
         snapshot = {}
 
         each_watched_path do |path|
           stat = File.stat(path)
-          snapshot[path] = [stat.mtime.to_f, stat.size]
+          snapshot[path] = [
+            stat.dev, stat.ino, stat.size,
+            stat.mtime.tv_sec, stat.mtime.tv_nsec,
+            stat.ctime.tv_sec, stat.ctime.tv_nsec
+          ]
         rescue SystemCallError
           # Vanished between the glob and the stat — the next scan sees it as
           # removed, which is the same answer one interval later.

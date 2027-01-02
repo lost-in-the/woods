@@ -169,6 +169,47 @@ RSpec.describe Woods::Resilience::GraphInvariantValidator do
                               'dependency_graph.json edges["A"][0]: disable_joins must be a boolean or null')
   end
 
+  context 'with target member evidence' do
+    let(:member) { { 'kind' => 'action', 'name' => 'index', 'resolution' => 'resolved' } }
+
+    it 'accepts null and complete records' do
+      graph['edges']['A'].first['target_member'] = nil
+      expect(errors).to eq([])
+
+      graph['edges']['A'].first['target_member'] = member.merge(
+        'owner' => 'PostsController', 'file' => 'app.rb', 'defined_in' => 'PostsController', 'line' => 3, 'column' => 0
+      )
+      expect(errors).to eq([])
+    end
+
+    it 'reports malformed records before readers normalize them' do
+      [false, [], {}, member.except('kind'), member.merge('name' => ''), member.merge('kind' => 1),
+       member.merge('resolution' => 'unknown'), member.merge('owner' => []), member.merge('file' => false),
+       member.merge('defined_in' => ''), member.merge('line' => '2'), member.merge('column' => 1.5)].each do |bad|
+        graph['edges']['A'].first['target_member'] = bad
+        expect(errors).to include(a_string_including('edges["A"][0]: target_member')), bad.inspect
+      end
+    end
+
+    it 'compares target members across variant and reverse records' do
+      graph['variants'] = [{ 'identifier' => 'A', 'type' => 'route', 'file_path' => nil,
+                             'edges' => [{ 'target' => 'B', 'via' => 'route_dispatch', 'target_member' => member }] }]
+      graph['type_index']['route'] = ['A']
+      entries << { 'identifier' => 'A', 'type' => 'route', 'file_path' => nil }
+      graph['reverse_via'] = {
+        'B' => [{ 'source' => 'A', 'source_type' => 'model', 'via' => 'code_reference' },
+                { 'source' => 'A', 'source_type' => 'route', 'via' => 'route_dispatch',
+                  'target_member' => member.dup }],
+        'http_api' => [{ 'source' => 'A', 'source_type' => 'model', 'via' => nil }]
+      }
+      expect(errors).to eq([])
+
+      graph['reverse_via']['B'].last['target_member']['name'] = 'show'
+      expect(errors).to include('dependency_graph.json reverse_via["B"]: ' \
+                                'relationship records differ from typed forward edges')
+    end
+  end
+
   it 'reports malformed variant records without losing valid primary records' do
     graph['variants'] = [nil, { 'identifier' => 'A', 'type' => [] }]
 

@@ -1734,7 +1734,8 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       seed_git(@app_root, 'commit', '-qm', 'Seed commit')
       source_checkout = scratch_dir('checkout')
       FileUtils.rm_rf(source_checkout)
-      seed_git(@app_root, 'clone', '--quiet', '--no-hardlinks', @app_root, source_checkout)
+      seed_git(@app_root, '-c', 'protocol.file.allow=always', 'clone', '--quiet', '--no-hardlinks', @app_root,
+               source_checkout)
       seed = full_extraction
       change_seed_json(seed, 'source_inputs.json', 'root' => File.realpath(source_checkout))
       seed
@@ -1854,7 +1855,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
 
       expect(result.mode).to eq(:seeded), result.reason.to_s
       expect(seed_key?(seed, target)).to be(true)
-      expect(Dir.glob("#{target}.seed-*")).to be_empty
+      expect(Dir.glob(File.join(target, '.seed-*'))).to be_empty
       expect(differences(target, full_extraction)).to be_empty
     end
 
@@ -1864,7 +1865,9 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       target = File.join(scratch_dir('target'), 'woods')
       child = fork do
         Woods::PublicationSeam.hook = lambda do |point, dir|
-          Process.kill('KILL', Process.pid) if point == :marker_published && dir.to_s.start_with?("#{target}.seed-")
+          if point == :marker_published && dir.to_s.start_with?(File.join(target, '.seed-'))
+            Process.kill('KILL', Process.pid)
+          end
         end
         seed_under_task_lock(seed, target)
       ensure
@@ -1872,7 +1875,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       end
       _, status = Process.wait2(child)
       expect(status.termsig).to eq(Signal.list.fetch('KILL'))
-      expect(Dir.glob("#{target}.seed-*")).not_to be_empty
+      expect(Dir.glob(File.join(target, '.seed-*'))).not_to be_empty
       expect(File.exist?(File.join(target, Woods::Generation::FILENAME))).to be(false)
 
       result = seed_under_task_lock(seed, target)
@@ -1921,7 +1924,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       expect { seed_under_task_lock(seed, target, extractor: losing) }
         .to raise_error(Woods::Coordination::LockLostError)
       expect(File.exist?(File.join(target, Woods::Generation::FILENAME))).to be(false)
-      expect(Dir.glob("#{target}.seed-*")).to be_empty
+      expect(Dir.glob(File.join(target, '.seed-*'))).to be_empty
     end
 
     it 'publishes nothing in the output directory until the incremental run has finished' do
@@ -1941,7 +1944,7 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       expect(result.mode).to eq(:seeded), result.reason.to_s
       expect(observed.size).to eq(1)
       expect(observed.first.first).to be(false)
-      expect(Dir.glob("#{target}.seed-*")).to be_empty
+      expect(Dir.glob(File.join(target, '.seed-*')) + Dir.glob("#{target}.seed-*")).to be_empty
       expect(Woods::Generation.new(output_dir: target).current.number).to be_positive
       expect(differences(target, full_extraction)).to be_empty
     end
@@ -1957,12 +1960,12 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
 
       expect(result.mode).to eq(:full)
       expect(result.reason).to include('induced failure')
-      expect(Dir.glob("#{target}.seed-*")).to be_empty
+      expect(Dir.glob(File.join(target, '.seed-*')) + Dir.glob("#{target}.seed-*")).to be_empty
       expect(differences(target, full_extraction)).to be_empty
     end
 
     {
-      'a seed written by another Woods version' => [/written by Woods 1\.0\.0/, { 'woods_version' => '1.0.0' }],
+      'a seed written by another Woods version' => [/major version below 2/, { 'woods_version' => '1.0.0' }],
       'a seed that records no commit' => [/records no commit/, { 'git_sha' => 'unknown' }]
     }.each do |label, (reason, manifest_change)|
       it "falls back to a full extraction for #{label}" do
@@ -2252,6 +2255,66 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
 
     stimulus = "import { Controller } from \"@hotwired/stimulus\"\nexport default class extends Controller {}\n"
 
+    it 'reads each JavaScript module once per run and sees edits on reuse' do
+      write_consumers
+      path = write_file('app/javascript/application.js', 'application.register("clipboard", class {})')
+      source_file = Woods::SourceFile
+      allow(source_file).to receive(:read_contained).and_call_original
+      module_reads = lambda do
+        have_received(:read_contained).with(app_path(path), root: @app_root, max_bytes: anything)
+      end
+
+      Dir.mktmpdir('woods_js_snapshot') do |index|
+        extractor = Woods::Extractor.new(output_dir: index)
+        panel_edges = -> { js_edges(index, 'view_templates', 'posts/panel.html.erb') }
+
+        extractor.extract_all
+        expect(source_file).to module_reads.call.once
+        expect(panel_edges.call).to eq([[path, 'stimulus_controller']])
+
+        write_file(path, 'application.register("copier", class {})')
+        extractor.extract_changed([path])
+        expect(source_file).to module_reads.call.twice
+        expect(panel_edges.call).to be_empty
+
+        write_file(path, 'application.register("clipboard", class {})')
+        extractor.refresh(:js_modules)
+        expect(source_file).to module_reads.call.exactly(3).times
+        expect(panel_edges.call).to eq([[path, 'stimulus_controller']])
+      end
+    end
+
+    it 'refuses to publish when a module disappears after the registration scan' do
+      write_consumers
+      controller = write_file('app/javascript/controllers/clipboard_controller.js', stimulus)
+      path = write_file('app/javascript/other.js', 'export default 1')
+      index = full_extraction
+      generation = Woods::Generation.new(output_dir: index)
+      before = generation.current.number
+
+      write_file(path, 'application.register("other", Other)')
+      allow(Woods::Extractors::JsModuleRegistry).to receive(:current).and_wrap_original do |load, *args, &block|
+        load.call(*args, &block).tap { FileUtils.rm_f(app_path(controller)) }
+      end
+      writer = Woods::Extractor.new(output_dir: index)
+      expect do
+        writer.extract_changed([path])
+        writer.raise_on_publication_failure!
+      end.to raise_error(Woods::ExtractionError, /JavaScript module disappeared/)
+      expect(generation.current.number).to eq(before)
+    end
+
+    it 'does not retain module bodies for a template-only refresh' do
+      write_consumers
+      write_file('app/javascript/controllers/clipboard_controller.js', stimulus)
+      index = full_extraction
+
+      expect(Woods::Extractors::JsModuleRegistry::Snapshot).not_to receive(:new)
+      Woods::Extractor.new(output_dir: index).refresh(:view_templates)
+      expect(js_edges(index, 'view_templates', 'posts/panel.html.erb'))
+        .to eq([['app/javascript/controllers/clipboard_controller.js', 'stimulus_controller']])
+    end
+
     it 'links unchanged templates and components as modules appear, move, and disappear' do
       write_consumers
 
@@ -2292,6 +2355,21 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       expect(js_edges(index, 'components', 'BadgeComponent')).to eq([['app/javascript/application.js', 'alpine_data']])
       dependents = unit_json(index, 'js_modules', 'app/javascript/application.js').fetch('dependents')
       expect(dependents.map { |d| d['identifier'] }).to include('BadgeComponent', 'posts/panel.html.erb')
+    end
+
+    it 'withdraws a literal Stimulus edge when the template makes its name dynamic' do
+      write_file('app/javascript/controllers/admin_controller.ts', stimulus)
+      write_file('app/javascript/controllers/clipboard_controller.js', stimulus)
+      path = write_file('app/views/posts/panel.html.erb', '<div data-controller="admin clipboard"></div>')
+
+      index = run_sequence([
+                             -> { write_file(path, '<div data-controller="admin<%= suffix %> clipboard"></div>') }
+                           ])
+
+      expect(js_edges(index, 'view_templates', 'posts/panel.html.erb'))
+        .to eq([['app/javascript/controllers/clipboard_controller.js', 'stimulus_controller']])
+      panel = unit_json(index, 'view_templates', 'posts/panel.html.erb')
+      expect(panel.fetch('metadata')).not_to have_key('unresolved_frontend_references')
     end
 
     it 'drops every edge and unit when the last module is deleted' do
@@ -2395,6 +2473,33 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       Woods::Extractor.new(output_dir: index).extract_changed(['app/javascript/util.js'])
       expect(reruns).to eq([:view_templates])
       allow_any_instance_of(templates).to receive(:extract_all).and_call_original
+      expect(differences(index, full_extraction)).to be_empty
+    end
+
+    it 'publishes the new registration on retry after a failed JavaScript parse' do
+      write_file('app/views/posts/panel.html.erb', '<div data-controller="clipboard"></div>')
+      path = write_file('app/javascript/application.js', 'application.register("clipboard", class {})')
+      index = full_extraction
+      panel_edges = -> { js_edges(index, 'view_templates', 'posts/panel.html.erb') }
+      expect(panel_edges.call).to eq([[path, 'stimulus_controller']])
+
+      write_file(path, 'application.register("copier", class {})')
+      fail_once = true
+      allow(Woods::Extractors::JsModuleFacts).to receive(:parse).and_wrap_original do |parse, source|
+        if fail_once
+          fail_once = false
+          raise IOError, 'interrupted JavaScript parse'
+        end
+        parse.call(source)
+      end
+      expect { Woods::Extractor.new(output_dir: index).extract_changed([path]) }.to raise_error(Woods::ExtractionError)
+      expect(panel_edges.call).to eq([[path, 'stimulus_controller']])
+
+      Woods::Extractor.new(output_dir: index).extract_changed([path])
+      expect(panel_edges.call).to be_empty
+
+      # Force the full rebuild to start without the registry used by the retry.
+      Dir.mktmpdir { |root| Woods::Extractors::JsModuleRegistry.current(root) }
       expect(differences(index, full_extraction)).to be_empty
     end
 
@@ -6635,6 +6740,32 @@ RSpec.describe 'Incremental extraction equivalence', :booted_app do
       example.run
     ensure
       Woods.configuration.precompute_flows = false
+    end
+
+    it 'preserves an unchanged controller guard and early return in precomputed flows' do
+      controller = write_file('app/controllers/return_guards_controller.rb', <<~RUBY)
+        class ReturnGuardsController < ApplicationController
+          def show
+            return head(:bad_request) unless params[:id]
+
+            head(:ok)
+          end
+        end
+      RUBY
+      load app_path(controller)
+      index = run_sequence([lambda {
+        write_file('app/services/unrelated_flow_guard_service.rb', <<~RUBY)
+          class UnrelatedFlowGuardService
+            def call = :ok
+          end
+        RUBY
+      }])
+      flows = flow_snapshot(index)
+      flow_file = File.basename(flows.fetch('flow_index.json').fetch('ReturnGuardsController#show'))
+      operations = flows.fetch(flow_file).fetch('steps').flat_map { |step| step.fetch('operations') }
+      guard = operations.find { |operation| operation['kind'] == 'unless' }
+      expect(guard).to include('then_ops' => [])
+      expect(guard.fetch('else_ops')).to include(hash_including('type' => 'return', 'value' => 'head(:bad_request)'))
     end
 
     it 'keeps alternate-parser call trees equivalent as nested enqueues change' do

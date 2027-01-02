@@ -92,7 +92,7 @@ module Woods
         near = table_name(model)
         far = target_table(assoc)
         cardinality = assoc['type'].to_s.start_with?('belongs_to') ? '}o--||' : '||--o{'
-        ["  #{entity(near)} #{cardinality} #{entity(far)} : \"#{assoc['name']}\"", [near, far]]
+        ["  #{entity(near)} #{cardinality} #{entity(far)} : #{entity(assoc['name'])}", [near, far]]
       end
 
       def next_model(assoc, visited)
@@ -103,7 +103,9 @@ module Woods
       end
 
       def associations(model)
-        Array(model.dig('metadata', 'associations')).reject { |assoc| assoc['through'] }
+        Array(model.dig('metadata', 'associations')).reject do |assoc|
+          assoc['through'] || (assoc['type'].to_s == 'belongs_to' && assoc['polymorphic'])
+        end
       end
 
       def table_name(unit)
@@ -124,7 +126,8 @@ module Woods
 
       # A double quote cannot be escaped inside an entity name, so it reads as a single one.
       def entity(name)
-        "\"#{name.to_s.tr('"', "'")}\""
+        cleaned = name.to_s.gsub(/[\x00-\x1f\x7f`]/, ' ').tr('"', "'").squeeze(' ').strip
+        "\"#{cleaned}\""
       end
     end
   end

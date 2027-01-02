@@ -8,6 +8,7 @@ require 'time'
 require 'prism'
 
 require_relative 'atomic_file'
+require_relative 'index_file'
 require_relative 'version'
 require_relative 'coordination/pipeline_lock'
 require_relative 'coordination/lock_heartbeat'
@@ -39,7 +40,7 @@ module Woods
 
     # @yieldparam publication [GemMapPublication] holding the lock
     def with_lock
-      @lock = Coordination::PipelineLock.new(lock_dir: @output_dir.to_s, name: LOCK_NAME)
+      @lock = Coordination::PipelineLock.new(lock_dir: @output_dir.to_s, name: LOCK_NAME, index_root: true)
       unless @lock.acquire
         raise Coordination::LockError,
               "Cannot acquire lock '#{LOCK_NAME}' — another process is running"
@@ -188,11 +189,9 @@ module Woods
 
     def current_checksum
       payload = Generation.new(output_dir: @output_dir).payload_dir(current_generation)
-      manifest = payload.join('manifest.json')
-      return nil unless manifest.file?
-
-      JSON.parse(AtomicFile.read(manifest)).dig('provenance', 'source_checksum')
-    rescue JSON::ParserError, SystemCallError
+      text = IndexFile.read_file_if_present(payload.join('manifest.json'))
+      text && IndexFile.parse_json(text, 'manifest.json', expect: Hash).dig('provenance', 'source_checksum')
+    rescue JSON::ParserError, SystemCallError, IndexFile::Refused
       nil
     end
 

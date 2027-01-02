@@ -5,6 +5,7 @@ require 'fileutils'
 require 'forwardable'
 require_relative 'generation_pins'
 require_relative 'atomic_file'
+require_relative 'index_file'
 
 module Woods
   # Writer-side owner of the per-generation payload directories.
@@ -86,7 +87,8 @@ module Woods
     # Correct a staged payload's number without replacing persistent pins.
     # @return [Pathname] the destination
     def rename(source, number)
-      replace_unpinned(number, source: source) { |dir| FileUtils.mv(source.to_s, dir.to_s) }
+      # rename, not mv: mv moves into a destination that is a directory.
+      replace_unpinned(number, source: source) { |dir| File.rename(source.to_s, dir.to_s) }
     end
 
     # Prefix of a writer's private staging directory. Never matches the
@@ -121,7 +123,7 @@ module Woods
     # @return [Pathname]
     def create_stage(number, owner)
       stage = stage_path_for(number, owner)
-      FileUtils.mkdir_p(root.to_s)
+      IndexFile.writable_directory(@root, DIRNAME, contained: true)
       FileUtils.rm_rf(stage.to_s)
       FileUtils.mkdir_p(stage.to_s)
       stage
@@ -178,8 +180,9 @@ module Woods
     # @param except [Pathname, nil] the caller's own stage
     # @param older_than [Numeric]
     # @return [Array<String>] the names removed
+    # @raise [IndexFile::Refused] when +payloads/+ is a link out of the output directory
     def sweep_abandoned_stages(except: nil, older_than: ABANDONED_STAGE_AGE)
-      return [] unless root.directory?
+      return [] unless removable_root?
 
       own = except && Pathname.new(except.to_s).expand_path
       root.children.filter_map do |child|
@@ -205,15 +208,21 @@ module Woods
     #
     # A missing source is a no-op — the first payload has nothing to clone.
     #
+    # +source+ must be a directory inside the output directory: a real one,
+    # or a link that resolves inside it ({IndexFile.contained_directory}).
+    # Anything else is refused, never cloned; every entry below it is then
+    # judged ({#replicate}).
+    #
     # @param source [Pathname, String] the previous generation's payload
     # @param target [Pathname, String] a directory returned by {#create}
     # @param without_json [Array<String>] names of top-level directories of
     #   +source+ whose +*.json+ files are left out, for a caller that will
     #   write every one of them again; their other entries are still cloned
     # @return [void]
+    # @raise [IndexFile::Refused] when +source+ resolves outside the output directory or is not a directory
     def clone(source, target, without_json: [])
       from = File.expand_path(source.to_s)
-      return unless File.directory?(from)
+      return unless IndexFile.contained_directory(@root, seed_relative(from, strict: true))
 
       to = target.to_s
       FileUtils.mkdir_p(to)
@@ -269,8 +278,9 @@ module Woods
     # Persistent pins survive process exits and are retained in addition to
     # the recent-generation budget. Yields skipped number and :persistent_pin.
     # @return [Array<Integer>] the generation numbers removed
+    # @raise [IndexFile::Refused] when +payloads/+ is a link out of the output directory
     def prune(keep:, protect:, &on_skip)
-      return [] unless root.directory?
+      return [] unless removable_root?
 
       generation_pins.synchronize do |pins|
         remove_generation_dirs(retention_candidates(keep, protect), pins: pins, &on_skip)
@@ -289,16 +299,34 @@ module Woods
     # overlay/bind-mount setups), degrading every run to a flat publish and
     # never once giving the fallback a chance to run.
     #
+    # The source must be a regular file: a symbolic link or a special file is
+    # refused before anything is linked or copied.
+    #
     # @param source [Pathname, String] file to link or copy
     # @param destination [Pathname, String] where it should land
+    # @param stat [File::Stat, nil] the source's +lstat+, when the caller has it
     # @return [void]
-    def link_or_copy(source, destination)
+    # @raise [IndexFile::Refused] when the source is not a regular file,
+    #   naming its path relative to the output directory
+    def link_or_copy(source, destination, stat: nil)
+      stat ||= File.lstat(source.to_s)
+      raise IndexFile::Refused.new(:symlink, seed_relative(source)) if stat.symlink?
+      raise IndexFile::Refused.new(:non_regular, seed_relative(source)) unless stat.file?
+
       File.link(source.to_s, destination.to_s)
     rescue Errno::EXDEV, Errno::EPERM, Errno::EMLINK, NotImplementedError
       FileUtils.cp(source.to_s, destination.to_s)
     end
 
     private
+
+    # @param strict [Boolean] keep a path that leaves the output directory as
+    #   it is (`../...`), for {IndexFile} to refuse, rather than shorten it
+    # @return [String] +path+ relative to the output directory
+    def seed_relative(path, strict: false)
+      relative = Pathname.new(File.expand_path(path.to_s)).relative_path_from(@root.expand_path).to_s
+      !strict && relative.start_with?('..') ? File.basename(path.to_s) : relative
+    end
 
     def abandoned_stage?(child, own, older_than)
       return false unless child.basename.to_s.start_with?(STAGE_PREFIX) && child.directory?
@@ -312,6 +340,7 @@ module Woods
     def replace_unpinned(number, source: nil)
       dir = path_for(number)
       FileUtils.mkdir_p(@root)
+      IndexFile.writable_directory(@root, DIRNAME, contained: true)
       generation_pins.synchronize do |pins|
         protected_paths = pins.map { |pin| path_for(pin).expand_path }
         if pins.include?(number) || (source && protected_paths.include?(Pathname.new(source).expand_path))
@@ -352,15 +381,27 @@ module Woods
       manifest = dir.join('manifest.json')
       return remove_unlocked_generation(number, dir) unless manifest.file?
 
-      File.open(manifest.to_s, File::RDONLY) do |file|
+      IndexFile.open_file(manifest, File::RDONLY) do |file|
         return nil unless file.flock(File::LOCK_EX | File::LOCK_NB)
 
         remove_unlocked_generation(number, dir)
       end
-    rescue Errno::ENOENT
+    rescue IndexFile::Refused, Errno::ENOENT
       # An incomplete/orphaned payload has no readable contract a reader can
-      # pin. Retention still owns and may remove that directory.
+      # pin, and a linked or special manifest is no reader's lock. Retention
+      # still owns that directory; removing it unlinks a link, never its target.
       remove_unlocked_generation(number, dir)
+    end
+
+    # Whether +payloads/+ is there to remove entries from: a real directory,
+    # or a link resolving inside the output directory. A link out of it is
+    # refused before any child is listed or removed.
+    #
+    # @return [Boolean]
+    # @raise [IndexFile::Refused]
+    def removable_root?
+      IndexFile.writable_directory(@root, DIRNAME, contained: true, create: false)
+      root.directory?
     end
 
     # @return [Integer]
@@ -380,8 +421,10 @@ module Woods
     # Classify once: Find.find followed by File.directory? queried metadata
     # twice per file, costly on FUSE/virtiofs mounts. Parents are created before
     # their children, so regular files need no extra parent-directory checks.
-    # Preserve the old walk's symlink behavior: a directory symlink becomes an
-    # empty directory, never a traversal into another tree or generation.
+    # A symbolic link (to a file or a directory) or any entry that is neither
+    # a directory nor a regular file is refused, never copied, linked or
+    # descended into: the copy fallback, and a link(2) that follows links,
+    # would turn it into a regular file holding what it points at.
     #
     # @param entry [String] source entry
     # @param destination [String] where it belongs in the target
@@ -391,11 +434,11 @@ module Woods
     # it applies to that directory only, not to directories below it.
     def replicate(entry, destination, pending, json_free: false)
       stat = File.lstat(entry)
-      if stat.directory? || (stat.symlink? && File.directory?(entry))
+      if stat.directory?
         FileUtils.mkdir_p(destination)
-        pending << [entry, destination, json_free] if stat.directory?
+        pending << [entry, destination, json_free]
       else
-        link_or_copy(entry, destination)
+        link_or_copy(entry, destination, stat: stat)
       end
     end
   end

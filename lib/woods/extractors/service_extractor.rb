@@ -7,6 +7,7 @@ require_relative 'shared_utility_methods'
 require_relative 'shared_dependency_scanner'
 require_relative 'method_effects'
 require_relative 'source_nesting'
+require_relative 'state_access_scanner'
 
 module Woods
   module Extractors
@@ -119,7 +120,7 @@ module Woods
       # ──────────────────────────────────────────────────────────────────────
 
       def extract_metadata(source, _class_name, file_path)
-        {
+        metadata = {
           # Entry points
           public_methods: extract_public_methods(source),
           entry_points: detect_entry_points(source),
@@ -149,6 +150,9 @@ module Woods
           # Directory context (what kind of service pattern)
           service_type: infer_service_type(file_path)
         }
+        state_access = StateAccessScanner.scan(source)
+        metadata[:state_access] = state_access if state_access
+        metadata
       end
 
       def extract_injected_deps(source)

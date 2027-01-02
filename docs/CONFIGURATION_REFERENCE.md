@@ -198,6 +198,27 @@ the selected model. See the model guide for limitations.
 
 See [EMBEDDING_MODELS.md](EMBEDDING_MODELS.md) for the full model comparison and the procedure for adding a new model to the registry.
 
+### A slow or hung embedding service
+
+Each Ollama, OpenAI and Qdrant adapter keeps one persistent connection and gives it to one request at a time.
+A connection is reused only after an exchange that completed normally; any other exit closes it.
+A server that runs tool calls on several threads or fibers (`woods-mcp-http`) queues concurrent semantic calls on it.
+A caller waits at most `connection_wait_timeout` seconds (default 30) for the request ahead of it, then fails with
+`Woods::Embedding::Provider::ConnectionBusy` ("embedding provider busy"), or a retryable Qdrant `RequestError`.
+The setting must be a positive number; anything else raises `Woods::ConfigurationError`.
+The busy error is not retried, and the circuit breaker around the provider counts it as a failure.
+After five consecutive failures the breaker refuses new semantic calls at once for 60 s, so callers stop queueing
+behind a hung service while structural tools keep answering.
+The call that holds the connection is bounded by `read_timeout`, plus one reconnect and retry.
+
+```ruby
+config.embedding_options = { model: 'nomic-embed-text', read_timeout: 30, connection_wait_timeout: 20 }
+```
+
+Ollama records both settings in `woods.json`, so a standalone server restores them.
+OpenAI reads `connection_wait_timeout` from `embedding_options`, and Qdrant from `vector_store_options`, in the host
+configuration only.
+
 ### Fake embeddings (CI / sandboxes / offline hosts)
 
 ```ruby
@@ -214,6 +235,11 @@ Anything responding to `#embed` and `#embed_batch` can be assigned directly, it 
 ```ruby
 config.embedding_provider = MyCompany::CustomEmbedder.new(endpoint: internal_url)
 ```
+
+An injected provider, like an injected store, must be thread-safe.
+`woods-mcp-http` runs tool calls on its Rack server's request threads, and they share one provider instance.
+A provider that keeps one connection must give each request and its response exclusive use of it.
+The built-in Ollama, OpenAI and Qdrant adapters hold a per-instance lock across each exchange.
 
 Included in Woods 2.1: snapshots capture the effective settings of injected
 Ollama, OpenAI, and Fake instances, including through Woods' retry and embedding
@@ -271,6 +297,9 @@ config.vector_store_options = {
   dimensions: 1536
 }
 ```
+
+Woods never reconnects a connection you pass in: after a failed call it re-raises and leaves the connection, and any
+transaction open on it, as it was.
 
 Woods uses an HNSW index over pgvector's `vector` representation, which supports
 **1–2,000 dimensions** ([pgvector's HNSW limits](https://github.com/pgvector/pgvector#hnsw)).
@@ -630,6 +659,8 @@ Woods.configure do |config|
   config.session_exclude_paths = ['/health', '/metrics', '/assets']
 end
 ```
+
+A relative `base_dir` is resolved once, when the store is built.
 
 The Rails middleware records traces. Reading them with `session_trace` additionally
 requires a custom Index Server process configured with the same store; the
@@ -1483,6 +1514,7 @@ configuration mismatch before publication. See [launcher output selection](SOURC
 | `GITHUB_BASE_REF` | unset (GitHub Actions) | Build the diff range `origin/<ref>...HEAD` for `woods:incremental`; an unfetched ref makes the range unresolvable, same exit behavior. |
 | `RAILS_ENV` | `development` | Rails environment the rake tasks boot in. |
 | `WOODS_PROFILE` | unset | Set to `"1"` to log disjoint `[Woods] [profile] <phase> in N.NNs` durations, including git enrichment, reconciliation, payload sync, pointer publication (`publish`) and retention (`payload prune`). Separate `[profile total]` lines report whole extraction wall time, including unprofiled setup and failed runs; never add these totals to phase durations. Excludes process/Rails boot before extraction. Off by default. |
+| `WOODS_PROFILE_OUT` | unset | Path to write a structured JSON profile report (wall time, CPU time, object allocations, GC counts, heap live slots, phase breakdown, and `extractor_timings`) atomically at the end of `extract_all`, `extract_changed`, or `refresh`. Enables profiling even when `WOODS_PROFILE` is unset and populates `Woods::Extractor#last_profile`. Off by default. |
 | `WOODS_GIT_DIR` | unset | Absolute path passed directly to Git's `--git-dir`, selecting that directory's `HEAD`. For a linked worktree use its `worktrees/<id>` directory inside the complete shared Git layout. Wins over the repository Woods would otherwise find, at all three of its git call sites: per-unit `commit_count`/`change_frequency` (enrichment), `manifest.json`'s `git_branch`/`git_sha` (provenance), and the `woods:incremental` diff range. All three build their command line with `Woods::GitCommand.argv`. |
 | `GIT_BRANCH`, `GIT_SHA` | unset | Provenance for a checkout with no `.git` at all (a source tarball, a Docker `COPY` that excludes it). Ignored when a `.git` is present but unresolvable, so a stale build arg cannot mask a worktree. |
 

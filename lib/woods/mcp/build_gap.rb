@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../build_identity'
+require_relative '../index_file'
 
 module Woods
   module MCP
@@ -71,7 +72,8 @@ module Woods
         rescue ::MCP::Server::RequestHandlerError => e
           raise unless e.error_type == :internal_error
 
-          explain(request, read_error: e.original_error&.message) || raise
+          original = e.original_error
+          explain(request, read_error: original && Woods::IndexFile.failure_detail(original)) || raise
         end
 
         def explainable?(result)

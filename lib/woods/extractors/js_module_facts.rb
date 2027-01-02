@@ -102,8 +102,11 @@ module Woods
 
       # @return [Array<Hash>] +{ name:, target: }+ for calls that look like Stimulus
       def stimulus_registrations
+        return [] if @registrations.empty?
+
+        imports_stimulus = stimulus_import?
         @registrations.filter_map do |entry|
-          next unless stimulus_import? || entry[:receiver].to_s.match?(STIMULUS_RECEIVER)
+          next unless imports_stimulus || entry[:receiver].to_s.match?(STIMULUS_RECEIVER)
 
           { name: entry[:name], target: entry[:target] }
         end

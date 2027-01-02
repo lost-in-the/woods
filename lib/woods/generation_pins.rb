@@ -3,6 +3,7 @@
 require 'json'
 require_relative 'atomic_file'
 require_relative 'generation'
+require_relative 'index_file'
 
 module Woods
   # Durable operational state, separate from immutable generation payloads.
@@ -19,14 +20,17 @@ module Woods
     # @return [Array<Integer>] sorted generation numbers, empty on older indexes
     # @raise [IOError] malformed state must never silently release retention pins
     def pins
-      data = JSON.parse(AtomicFile.read(@root.join(FILENAME)))
+      text = IndexFile.read_file_if_present(@root.join(FILENAME))
+      return [] unless text
+
+      data = JSON.parse(text)
       raise IOError, 'Generation pin state is malformed' unless valid_state?(data)
 
       data['generations'].uniq.sort
     rescue Errno::ENOENT
       []
     rescue JSON::ParserError, EncodingError
-      raise IOError, 'Generation pin state is unreadable or malformed'
+      raise IOError, 'Generation pin state is unreadable or malformed', cause: nil
     end
 
     # @return [Boolean] true when a pin was added, false when already pinned
@@ -62,7 +66,7 @@ module Woods
     def synchronize
       raise ArgumentError, 'Generation index directory does not exist' unless @root.directory?
 
-      File.open(@root.join(LOCK_FILENAME), File::RDWR | File::CREAT, 0o600) do |lock|
+      IndexFile.open_file(@root.join(LOCK_FILENAME), File::RDWR | File::CREAT, 0o600) do |lock|
         lock.flock(File::LOCK_EX)
         yield pins
       end
@@ -96,8 +100,8 @@ module Woods
       %w[manifest.json dependency_graph.json].each do |name|
         raise ArgumentError, 'Generation payload is incomplete' unless valid_artifact?(directory.join(name))
       end
-    rescue Generation::InvalidMarker, SystemCallError, JSON::ParserError, EncodingError
-      raise ArgumentError, 'Generation payload is missing, unreadable or malformed'
+    rescue Generation::InvalidMarker, SystemCallError, JSON::ParserError, EncodingError, IndexFile::Refused => e
+      raise ArgumentError, 'Generation payload is missing, unreadable or malformed', cause: IndexFile.failure_cause(e)
     end
 
     def published_number?(marker, number)
@@ -111,7 +115,8 @@ module Woods
     end
 
     def valid_artifact?(path)
-      path.file? && !path.symlink? && JSON.parse(AtomicFile.read(path)).is_a?(Hash)
+      path.file? && !path.symlink? && Woods::IndexFile.parse_json(IndexFile.read_file(path),
+                                                                  path.basename.to_s).is_a?(Hash)
     end
 
     def write(numbers)

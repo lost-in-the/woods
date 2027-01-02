@@ -59,7 +59,11 @@ RSpec.describe 'Incremental runs over a baseline the published generation cannot
     expect(artifacts).to eq(previous)
   end
 
-  let(:missing_payload) { /#{Regexp.escape(output.join(payload_name).to_s)}.*missing.*woods:extract/ }
+  let(:missing_payload) { /its `payload` field\) under #{Regexp.escape(output.to_s)} is missing.*woods:extract/ }
+  let(:payload_without_graph_file) do
+    /its `payload` field\) under #{Regexp.escape(output.to_s)} holds no dependency_graph\.json.*woods:extract/
+  end
+  let(:seed_source_gone) { /Generation 1 names a payload directory \(generation\.json `payload`\)/ }
 
   %w[incremental refresh].each do |operation|
     context "when the marker names a payload directory that is gone (#{operation})" do
@@ -88,7 +92,7 @@ RSpec.describe 'Incremental runs over a baseline the published generation cannot
       it 'refuses before anything is written' do
         publish_generation(graph: false)
 
-        expect_refusal(/#{Regexp.escape(output.join(payload_name).to_s)}.*dependency_graph\.json.*woods:extract/) do
+        expect_refusal(payload_without_graph_file) do
           extractor.send(:prepare_incremental_run, operation: operation)
         end
       end
@@ -228,7 +232,7 @@ RSpec.describe 'Incremental runs over a baseline the published generation cannot
       marker = Woods::Generation::Marker.new(number: 1, payload: '')
 
       expect { extractor.send(:seed_payload, marker, strict: true) }
-        .to raise_error(Woods::ExtractionError, /Generation 1 names payload .*woods:extract/)
+        .to raise_error(Woods::ExtractionError, /#{seed_source_gone}.*woods:extract/)
     end
   end
 
@@ -242,7 +246,7 @@ RSpec.describe 'Incremental runs over a baseline the published generation cannot
     end
 
     let(:payload_without_graph) do
-      /#{Regexp.escape(output.join(payload_name).to_s)}.*dependency_graph\.json.*woods:extract/
+      /its `payload` field\) under #{Regexp.escape(output.to_s)} holds no dependency_graph\.json.*woods:extract/
     end
     let(:flat_without_graph) do
       /Generation 1 under #{Regexp.escape(output.to_s)}.*dependency_graph\.json.*woods:extract/
@@ -301,7 +305,7 @@ RSpec.describe 'Incremental runs over a baseline the published generation cannot
       paths = changed_rake_file
 
       expect(extractor.dependency_graph.node('Lantern', type: :model)).not_to be_nil
-      expect_refusal(/#{Regexp.escape(output.join(published.payload).to_s)}.*dependency_graph\.json/) do
+      expect_refusal(/its `payload` field\) under #{Regexp.escape(output.to_s)} holds no dependency_graph\.json/) do
         extractor.extract_changed(paths)
       end
       expect(Woods::Generation.new(output_dir: output).current.number).to eq(published.number)
@@ -352,7 +356,7 @@ RSpec.describe 'Incremental runs over a baseline the published generation cannot
       'its graph file' => ->(output, name) { output.join(name, 'dependency_graph.json') },
       'its whole payload directory' => ->(output, name) { output.join(name) }
     }.each do |what, target|
-      pattern = what.include?('directory') ? /Generation 1.*gen-1.*missing.*woods:extract/ : nil
+      pattern = what.include?('directory') ? /`payload`.*missing.*woods:extract/ : nil
       it "refuses extract_changed when the payload loses #{what}, and a full extraction recovers" do
         publish_generation
         hold_graph_in_memory
@@ -379,7 +383,7 @@ RSpec.describe 'Incremental runs over a baseline the published generation cannot
         paths = changed_rake_file
         remove_after_preflight(output.join(payload_name))
 
-        expect_unpublished_refusal(/Generation 1.*#{Regexp.escape(payload_name)}.*missing.*woods:extract/) do
+        expect_unpublished_refusal(/#{seed_source_gone} that went missing.*woods:extract/) do
           entry == 'refresh' ? extractor.refresh(:rake_tasks) : extractor.extract_changed(paths)
         end
         expect_full_extraction_recovers

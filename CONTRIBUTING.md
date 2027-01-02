@@ -6,12 +6,31 @@ Woods welcomes bug fixes, extractor coverage, storage and retrieval improvements
 
 ## Choose the right channel
 
-- **Bug:** open an issue with reproduction steps, expected and actual behavior, Woods/Ruby/Rails versions, database adapter, and the smallest useful log or stack trace.
-- **Feature:** describe the user problem, intended outcome, alternatives considered, and affected extraction/MCP/storage surfaces.
-- **Security issue:** do not open a public issue. Follow [SECURITY.md](SECURITY.md).
-- **Question or documentation gap:** open an issue and point to the page or workflow that was unclear.
+- **Bug:** use the Bug Report form with your installed Woods version/commit and install method,
+  OS/version/architecture, Ruby/Rails versions and database adapter/version, sanitized relevant configuration and
+  transport, minimal reproducer, expected vs. actual results, and sanitized logs (`None` is fine when there are none).
+- **Feature:** use the Feature Request form to describe the problem and use case, or start in
+  [Ideas & Feature Discussion](https://github.com/lost-in-the/woods/discussions/categories/ideas).
+- **Security issue:** do not open a public issue.
+  Report privately through
+  [GitHub Private Vulnerability Reporting](https://github.com/lost-in-the/woods/security/advisories/new)
+  and follow [SECURITY.md](SECURITY.md).
+- **Question:** ask in
+  [Questions & Help](https://github.com/lost-in-the/woods/discussions/categories/q-a) instead of opening an issue.
+- **Documentation gap:** open an issue pointing to the unclear page or workflow, or send a small docs fix PR.
 
-Search existing issues and pull requests first. A minimal reproduction in a small Rails app is more useful than a large application dump; never attach secrets or production data.
+Search existing issues, discussions, and pull requests first.
+A minimal reproducer in a small Rails app is more useful than a large application dump.
+Never attach secrets or production data.
+
+### Scope agreement before opening a pull request
+
+- **Get maintainer scope agreement first for nontrivial work:** before implementing a nontrivial feature or
+  architecture change, agree on scope with a maintainer in a public GitHub issue or discussion.
+  Small typo and documentation fixes do not need prior approval.
+- **One problem per pull request:** keep each PR focused on a single problem.
+  Do not bundle unrelated cleanup, reformatting, or opportunistic refactors.
+- **Public GitHub links only:** link only public GitHub issues or discussions for scope context.
 
 ### Work tracking
 
@@ -373,17 +392,20 @@ Update `CHANGELOG.md` for user-visible changes. Internal refactors and typo-only
 
 ## Pull request evidence
 
+Keep each pull request to one problem with no unrelated cleanup.
 Include:
 
-- the problem and user-visible outcome;
+- the single problem, user-visible outcome, and public GitHub issue or discussion link (with maintainer scope agreement
+  for nontrivial feature or architecture work; small typo and documentation fixes are exempt);
 - implementation scope and important tradeoffs;
-- exact validation commands and results;
-- Rails/storage lanes run or intentionally not run;
+- actual verification commands you ran, their results, and your environment (Ruby/Rails versions, OS/container);
+- limits and lanes not run locally (such as the full suite, booted Rails rows, or live backends left to CI);
 - public docs and plugin impact;
 - migration, compatibility, security, and rollback notes when applicable;
 - screenshots or transcript excerpts only when they materially verify behavior.
 
-Do not use empty assertions or output-only tests. A regression test must fail before the fix and exercise the same runtime path as production behavior.
+Do not use empty assertions or output-only tests.
+A regression test must fail before the fix and exercise the same runtime path as production behavior.
 
 ## Code conventions
 

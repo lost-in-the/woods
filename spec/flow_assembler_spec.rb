@@ -1403,9 +1403,9 @@ RSpec.describe Woods::FlowAssembler do
       allow(graph).to receive(:node_exists?).with('SharedService').and_return(true)
 
       reads = Hash.new(0)
-      allow(Woods::AtomicFile).to receive(:read_contained).and_wrap_original do |original, path, **kwargs|
-        reads[File.basename(path.to_s)] += 1
-        original.call(path, **kwargs)
+      allow(File).to receive(:open).and_wrap_original do |original, path, *args, **kwargs, &block|
+        reads[File.basename(path.to_s)] += 1 if path.to_s.start_with?(extracted_dir)
+        original.call(path, *args, **kwargs, &block)
       end
 
       %w[AController#index AController#show BController#index BController#show].each do |entry|
@@ -1451,9 +1451,9 @@ RSpec.describe Woods::FlowAssembler do
       stub_graph_defaults
 
       reads = Hash.new(0)
-      allow(Woods::AtomicFile).to receive(:read_contained).and_wrap_original do |original, path, **kwargs|
-        reads[File.basename(path.to_s)] += 1
-        original.call(path, **kwargs)
+      allow(File).to receive(:open).and_wrap_original do |original, path, *args, **kwargs, &block|
+        reads[File.basename(path.to_s)] += 1 if path.to_s.start_with?(extracted_dir)
+        original.call(path, *args, **kwargs, &block)
       end
 
       flow = assembler.assemble('PostsController#create')
@@ -1509,6 +1509,160 @@ RSpec.describe Woods::FlowAssembler do
       )
 
       expect(flow.steps.map { |s| s[:unit] }).to eq(['JobsController#create'])
+    end
+  end
+
+  describe 'method-port visited and cycle tracking' do
+    it 'expands distinct methods invoked on the same unit without dropping the second call' do
+      write_unit('OrdersController', source_code: <<~RUBY)
+        class OrdersController < ApplicationController
+          def create
+            OrderService.validate(params)
+            OrderService.charge(params)
+          end
+        end
+      RUBY
+
+      write_unit('OrderService', type: 'service', source_code: <<~RUBY)
+        class OrderService
+          def self.validate(params)
+            Validator.check(params)
+          end
+
+          def self.charge(params)
+            Gateway.capture(params)
+          end
+        end
+      RUBY
+
+      stub_graph_defaults
+      allow(graph).to receive(:node_exists?).with('OrderService').and_return(true)
+
+      flow = described_class.new(graph: graph, extracted_dir: extracted_dir).assemble('OrdersController#create')
+      service_steps = flow.steps.select { |step| step[:unit] == 'OrderService' }
+
+      expect(service_steps.size).to eq(2)
+      expect(service_steps.flat_map { |step| step[:operations].map { |op| op[:target] } }).to eq(%w[Validator Gateway])
+    end
+
+    it 'does not emit a false cycle when re-entering a unit through a different method' do
+      write_unit('Order', type: 'model', source_code: <<~RUBY)
+        class Order
+          def publish
+            AuditService.record(self)
+          end
+
+          def self.touch_audit
+            Metrics.increment
+          end
+        end
+      RUBY
+
+      write_unit('AuditService', type: 'service', source_code: <<~RUBY)
+        class AuditService
+          def self.record(order)
+            Order.touch_audit
+          end
+        end
+      RUBY
+
+      stub_graph_defaults
+      allow(graph).to receive(:node_exists?).with('Order').and_return(true)
+      allow(graph).to receive(:node_exists?).with('AuditService').and_return(true)
+
+      flow = described_class.new(graph: graph, extracted_dir: extracted_dir).assemble('Order#publish')
+
+      expect(flow.steps.map { |step| step[:type] }).not_to include('cycle')
+      expect(flow.steps.last[:operations].map { |op| op[:target] }).to eq(['Metrics'])
+    end
+
+    it 'still detects a genuine cycle when re-entering the same unit and method' do
+      write_unit('Order', type: 'model', source_code: <<~RUBY)
+        class Order
+          def publish
+            AuditService.record(self)
+          end
+        end
+      RUBY
+
+      write_unit('AuditService', type: 'service', source_code: <<~RUBY)
+        class AuditService
+          def self.record(order)
+            Order.publish
+          end
+        end
+      RUBY
+
+      stub_graph_defaults
+      allow(graph).to receive(:node_exists?).with('Order').and_return(true)
+      allow(graph).to receive(:node_exists?).with('AuditService').and_return(true)
+
+      flow = described_class.new(graph: graph, extracted_dir: extracted_dir).assemble('Order#publish')
+
+      expect(flow.steps.map { |step| step[:type] }).to include('cycle')
+      expect(flow.steps.find { |step| step[:type] == 'cycle' }[:unit]).to eq('Order')
+    end
+
+    it 'keeps one step per callback registration when the same method runs on multiple hooks' do
+      write_unit(
+        'Post',
+        type: 'model',
+        metadata: {
+          callbacks: [
+            { type: 'before_create', filter: 'audit', conditions: {} },
+            { type: 'after_create', filter: 'audit', conditions: {} }
+          ]
+        },
+        source_code: <<~RUBY
+          class Post < ApplicationRecord
+            def audit
+              AuditService.record(self)
+            end
+          end
+        RUBY
+      )
+
+      write_unit('AuditService', type: 'service', source_code: <<~RUBY)
+        class AuditService
+          def self.record(post)
+            Metrics.track(post)
+          end
+        end
+      RUBY
+
+      stub_graph_defaults
+      allow(graph).to receive(:node_exists?).with('AuditService').and_return(true)
+
+      flow = described_class.new(graph: graph, extracted_dir: extracted_dir).assemble('Post@create')
+
+      expect(flow.steps.map { |step| step[:unit] }).to eq([
+                                                            'Post@create',
+                                                            'Post#audit',
+                                                            'AuditService',
+                                                            'Post#audit'
+                                                          ])
+    end
+
+    it 'expands all registered callbacks on a model event even beyond MAX_METHODS_PER_UNIT' do
+      callback_names = (1..35).map { |idx| "cb_#{idx}" }
+      methods_source = callback_names.map { |name| "  def #{name}\n    Metrics.track(:#{name})\n  end" }.join("\n")
+
+      write_unit(
+        'Post',
+        type: 'model',
+        metadata: {
+          callbacks: callback_names.map { |name| { type: 'before_create', filter: name, conditions: {} } }
+        },
+        source_code: "class Post < ApplicationRecord\n#{methods_source}\nend\n"
+      )
+
+      stub_graph_defaults
+
+      flow = described_class.new(graph: graph, extracted_dir: extracted_dir).assemble('Post@create')
+
+      expect(flow.steps.map { |step| step[:unit] }).to eq(
+        ['Post@create'] + callback_names.map { |name| "Post##{name}" }
+      )
     end
   end
 end

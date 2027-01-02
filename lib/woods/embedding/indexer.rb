@@ -8,6 +8,7 @@ require 'set'
 require_relative 'input_budget'
 require_relative '../atomic_file'
 require_relative '../diagnostic_redaction'
+require_relative '../index_file'
 require_relative '../storage_identity'
 require_relative '../generation'
 require_relative '../extracted_unit'
@@ -567,7 +568,7 @@ module Woods
         # with it. Reconciliation and the presence check both degrade to their
         # pre-#211 behaviour (skip, and trust the checkpoint).
         warn "[woods] could not read existing ids from #{@vector_store.class} " \
-             "(#{DiagnosticRedaction.describe(e)}) — skipping durable-store reconciliation this run."
+             "(#{Woods::IndexFile.failure_summary(e)}) — skipping durable-store reconciliation this run."
         @durable_ids = nil
       end
 
@@ -604,7 +605,7 @@ module Woods
       def embed_batches(units, checkpoint, stats, incremental:)
         batch_count = 0
         units.each_slice(@batch_size) do |batch|
-          metadata_transaction { process_batch(batch, checkpoint, stats, incremental: incremental) }
+          process_batch(batch, checkpoint, stats, incremental: incremental)
           batch_count += 1
           save_checkpoint(checkpoint) if interval_checkpoints? && (batch_count % @checkpoint_interval).zero?
         end
@@ -612,8 +613,11 @@ module Woods
 
       # One metadata-store transaction per batch (N-ip-3): SQLite then pays
       # one journal commit per batch rather than one autocommit per record,
-      # and a batch whose embedding fails after its records were stored rolls
-      # them back instead of leaving partial rows. `respond_to?` is safe here,
+      # and a mid-batch metadata failure rolls the batch back atomically.
+      # Provider embedding runs before opening SQLite so network I/O never
+      # holds a write lock; metadata is then written before durable vector
+      # replacement/pruning inside the batch transaction so a metadata failure
+      # cannot leave mutated vectors behind. `respond_to?` is safe here,
       # unlike for the Interface's raising stubs (B-108): the Interface's
       # +transaction+ is a real, yielding default.
       def metadata_transaction(&block)
@@ -646,7 +650,6 @@ module Woods
           # Every unit passes through here, embedded or skipped, so this is the
           # authoritative "what the index holds this run" set.
           @current_identifiers << storage_id(unit_data)
-          persist_unit_metadata(unit_data)
           if incremental && checkpoint_satisfied?(unit_data, checkpoint)
             stats[:skipped] += 1
             next
@@ -654,7 +657,19 @@ module Woods
           collect_embed_items(unit_data, items)
         end
 
-        embed_and_store(to_embed, checkpoint, stats)
+        vectors = embed_batch_items(to_embed, stats)
+        persist_batch(batch, to_embed, vectors, checkpoint, stats)
+      end
+
+      def persist_batch(batch, to_embed, vectors, checkpoint, stats)
+        if @metadata_store
+          metadata_transaction do
+            batch.each { |unit_data| persist_unit_metadata(unit_data) }
+            store_embedded_vectors(to_embed, vectors, checkpoint, stats)
+          end
+        else
+          store_embedded_vectors(to_embed, vectors, checkpoint, stats)
+        end
       end
 
       # May this unit's embedding be skipped?
@@ -924,16 +939,32 @@ module Woods
       private_constant :PREFIX_CHAR_ALLOWANCE
 
       def embed_and_store(items, checkpoint, stats)
-        return if items.empty?
+        vectors = embed_batch_items(items, stats)
+        store_embedded_vectors(items, vectors, checkpoint, stats)
+      end
+
+      def embed_batch_items(items, stats)
+        return [] if items.empty?
 
         warn_unreconciled_adapter
-        vectors = @provider.embed_batch(items.map { |item| item[:text] })
+        @provider.embed_batch(items.map { |item| item[:text] })
+      rescue StandardError => e
+        handle_embedding_error(e, items, stats)
+      end
+
+      def store_embedded_vectors(items, vectors, checkpoint, stats)
+        return if items.empty?
+
         store_vectors(items, vectors, checkpoint, stats)
       rescue StandardError => e
-        stats[:errors] += items.size
-        raise if e.is_a?(InputLimitError)
+        handle_embedding_error(e, items, stats)
+      end
 
-        raise Woods::Error, embedding_failure(e, items), cause: nil
+      def handle_embedding_error(error, items, stats)
+        stats[:errors] += items.size
+        raise if error.is_a?(InputLimitError)
+
+        raise Woods::Error, embedding_failure(error, items), cause: nil
       end
 
       def warn_unreconciled_adapter
@@ -1018,7 +1049,7 @@ module Woods
         @vector_store.bulk_load(entries)
         @persisted_ids = index_ids_by_identifier(entries)
       rescue StandardError => e
-        warn "[woods] could not hydrate vectors from the latest dump (#{e.class}: #{e.message}); " \
+        warn "[woods] could not hydrate vectors from the latest dump (#{Woods::IndexFile.failure_summary(e)}); " \
              're-embedding every unit so the dump this run writes is complete.'
         @vector_store.clear! if @vector_store.respond_to?(:clear!)
         @persisted_ids = {}
@@ -1083,11 +1114,11 @@ module Woods
       # self-healing outcome as a corrupt checkpoint. AtomicFile.read keeps a
       # non-ASCII identifier from raising EncodingError here in the first place.
       def load_checkpoint
-        path = File.join(@output_dir, 'checkpoint.json')
-        return {} unless File.exist?(path)
+        text = IndexFile.read_file_if_present(File.join(@output_dir, 'checkpoint.json'))
+        return {} unless text
 
-        checkpoint_hashes(JSON.parse(AtomicFile.read(path)))
-      rescue JSON::ParserError, EncodingError
+        checkpoint_hashes(JSON.parse(text))
+      rescue JSON::ParserError, EncodingError, IndexFile::Refused
         {}
       end
 
@@ -1298,7 +1329,7 @@ module Woods
 
         AtomicFile.write(marker, '')
       rescue StandardError => e
-        warn "[woods] could not mark dump #{dump_dir} as promoted (#{e.class}: #{e.message})"
+        warn "[woods] could not mark dump #{dump_dir} as promoted (#{Woods::IndexFile.failure_summary(e)})"
       end
 
       # Seconds of timestamp to walk forward looking for a free dump directory
@@ -1363,9 +1394,12 @@ module Woods
 
       # @param artifact [IndexArtifact]
       # @return [Boolean] whether a retention window is set and dumps exist
+      # @raise [IndexFile::Refused] when dumps/ is a link out of the index
       def pruning_dumps?(artifact)
         return false if @dump_retention_count.nil? || @dump_retention_count <= 0
 
+        # A dumps/ link out of the index is refused before anything below it is listed or removed.
+        IndexFile.writable_directory(artifact.output_dir, 'dumps', contained: true, create: false)
         artifact.dumps_root.exist?
       end
 
@@ -1435,7 +1469,7 @@ module Woods
         FileUtils.rm_f(dumps_root.join(MARKERS_MIGRATING).to_s)
         true
       rescue StandardError => e
-        warn "[woods] could not mark dumps written before promotion markers (#{e.class}: #{e.message})"
+        warn "[woods] could not mark dumps written before promotion markers (#{Woods::IndexFile.failure_summary(e)})"
         false
       end
 
@@ -1472,7 +1506,7 @@ module Woods
       # @return [Array<String>] the dump paths it names
       # @raise [TypeError] when it is not a list of names
       def recorded_worklist(dumps_root, worklist)
-        names = JSON.parse(AtomicFile.read(worklist))
+        names = Woods::IndexFile.parse_json(IndexFile.read_file(worklist), File.basename(worklist.to_s))
         raise TypeError, "#{worklist} is not a list of dump names" unless names.is_a?(Array) && names.all?(String)
 
         names.map { |name| dumps_root.join(File.basename(name)).to_s }

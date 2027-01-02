@@ -265,6 +265,7 @@ jobs:
           spec/generators/install_generator_spec.rb
           spec/integration/watch_startup_spec.rb
           spec/integration/managed_watch_spec.rb
+          spec/integration/pgvector_host_connection_spec.rb
           spec/integration/multi_worktree_spec.rb
           spec/integration/inflected_naming_spec.rb
           spec/integration/assigned_value_classes_spec.rb

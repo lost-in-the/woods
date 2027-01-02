@@ -84,6 +84,34 @@ RSpec.describe Woods::Extractors::FrontendReferences do
       expect(scan(source)['stimulus_controller']).to eq(%w[clipboard legacy picker quoted rocket toggle])
     end
 
+    it 'discards each ERB-interpolated token and keeps its literal siblings' do
+      source = <<~ERB
+        <div data-controller="clipboard admin<%= suffix %> <%= prefix %>panel compact<%= key %>mode
+          <%= name %> picker"></div>
+      ERB
+
+      expect(scan(source)['stimulus_controller']).to eq(%w[clipboard picker])
+    end
+
+    it 'skips nested braces and quoted braces in Ruby controller interpolations' do
+      source = <<~'RUBY'
+        div(data_controller: "clipboard prefix#{names.map { |name| name }}")
+        div(data: { controller: "#{ { key: '} false-name fragment' }.fetch(:key) }suffix picker" })
+      RUBY
+
+      expect(scan(source)['stimulus_controller']).to eq(%w[clipboard picker])
+    end
+
+    it 'keeps preceding literal names when a controller interpolation is left open' do
+      source = <<~'TEXT'
+        <div data-controller="clipboard prefix<%= unfinished ignored"></div>
+        %div{ data: { controller: "picker prefix#{names.map { |name| name } ignored" } }
+        %div{ data: { controller: "toggle prefix#{'unclosed } discarded" } }
+      TEXT
+
+      expect(scan(source)['stimulus_controller']).to eq(%w[clipboard picker toggle])
+    end
+
     it 'does not read a routing controller option as a Stimulus controller' do
       source = <<~RUBY
         link_to "Widgets", controller: "widgets", action: "index"

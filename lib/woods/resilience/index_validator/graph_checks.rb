@@ -35,7 +35,7 @@ module Woods
         end
 
         def validation_index_entries(path, errors)
-          entries = JSON.parse(Woods::AtomicFile.read(path))
+          entries = Woods::IndexFile.parse_json(read_index_artifact(path), File.basename(path.to_s), expect: Array)
           unless entries.is_a?(Array)
             errors << "#{path}: expected an array"
             return []

@@ -3,7 +3,7 @@
 # Loaded from the trusted default-branch checkout, never from the candidate.
 # Adding a maintenance release requires a reviewed main change. The final SHA
 # pin binds the complete candidate tree, including its CI and package tests.
-module ReleaseProfile
+module ReleaseProfile # rubocop:disable Metrics/ModuleLength
   class Error < StandardError; end
 
   MAINTENANCE_TAG = 'v1.6.3'
@@ -57,6 +57,20 @@ module ReleaseProfile
   # Protected-branch CI run 47970707222 passed all 25 required jobs.
   V21_SECURITY_APPROVED_SHA = '8b576a70f463da18d441b8c09db3728cb06a535f'
 
+  # Reviewed Wave 2 security maintenance candidates; exact SHA pins retain fresh
+  # tag-push CI, artifact-identity, and protected-environment publication gates.
+  V1_WAVE2_TAG = 'v1.6.6'
+  V1_WAVE2_BRANCH = 'release/1.6.6'
+  V1_WAVE2_BASE = '72df35f87ec41f1706d564acacebbf1b8ed65118'
+  # Protected-branch CI run 48874410792 passed all 19 required jobs.
+  V1_WAVE2_APPROVED_SHA = 'f6e4cdd9f242f1fefa8d5c353b2e9275d2239e17'
+
+  V21_WAVE2_TAG = 'v2.1.2'
+  V21_WAVE2_BRANCH = 'release/2.1.2'
+  V21_WAVE2_BASE = '8b576a70f463da18d441b8c09db3728cb06a535f'
+  # Reviewed PR #1197 passed all 25 required jobs (merged to release/2.1.2).
+  V21_WAVE2_APPROVED_SHA = '98caed3b929672655db0962ecbca8acbe9813999'
+
   module_function
 
   def maintenance?(tag)
@@ -90,6 +104,13 @@ module ReleaseProfile
     when V21_SECURITY_TAG
       { branch: V21_SECURITY_BRANCH, base: V21_SECURITY_BASE, base_tag: 'v2.1.0',
         approved_sha: V21_SECURITY_APPROVED_SHA }
+    when V1_WAVE2_TAG
+      { branch: V1_WAVE2_BRANCH, base: V1_WAVE2_BASE, base_tag: 'v1.6.5',
+        approved_sha: V1_WAVE2_APPROVED_SHA, exact_ci_jobs: V1_PATCH_JOBS,
+        package_spec: 'spec/integration/maintenance_packaged_gem_spec.rb', package_mcp_floor: '1.2.0' }
+    when V21_WAVE2_TAG
+      { branch: V21_WAVE2_BRANCH, base: V21_WAVE2_BASE, base_tag: 'v2.1.1',
+        approved_sha: V21_WAVE2_APPROVED_SHA }
     end
   end
 

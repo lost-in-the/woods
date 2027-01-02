@@ -186,6 +186,28 @@ RSpec.describe Woods::FlowDocument do
       expect(md).to include('Post.create!')
     end
 
+    it 'renders with_lock transaction operations without relabeling them as transaction' do
+      lock_doc = described_class.new(
+        entry_point: 'FulfillmentService#call',
+        steps: [{
+          unit: 'FulfillmentService#call',
+          type: 'service',
+          file_path: 'app/services/fulfillment_service.rb',
+          operations: [{
+            type: :transaction,
+            receiver: '@request',
+            method: 'with_lock',
+            line: 5,
+            nested: [{ type: :call, target: 'Distribution', method: 'create!', line: 6 }]
+          }]
+        }]
+      )
+
+      md = lock_doc.to_markdown
+      expect(md).to include('| 1 | transaction | @request.with_lock | 5 |')
+      expect(md).not_to include('@request.transaction')
+    end
+
     it 'renders without route when route is nil' do
       doc = described_class.new(entry_point: 'SomeService#call', steps: [])
       md = doc.to_markdown
@@ -211,6 +233,61 @@ RSpec.describe Woods::FlowDocument do
       expect(md).to include('if user.active?')
       expect(md).to include('User.activate')
       expect(md).to include('User.deactivate')
+    end
+
+    it 'keeps a multiline return expression with a pipe in one table cell' do
+      steps = [{ unit: 'Builder#build', type: 'service', operations: [
+        { type: :return, value: "flags |\r\n  MASK", line: 4 }
+      ] }]
+      doc = described_class.new(entry_point: 'Builder#build', steps: steps)
+
+      expect(doc.to_markdown.lines.grep(/\| return \|/)).to eq(["| 1 | return | flags \\| MASK | 4 |\n"])
+    end
+
+    it 'retains backslashes before a pipe and leaves a bare return cell empty' do
+      steps = [{ unit: 'Builder#build', type: 'service', operations: [
+        { type: :return, value: 'flags \| MASK', line: 4 },
+        { type: :return, line: 5 }
+      ] }]
+      rows = described_class.new(entry_point: 'Builder#build', steps: steps).to_markdown.lines.grep(/\| return \|/)
+
+      expect(rows).to eq(["| 1 | return | flags #{'\\' * 3}| MASK | 4 |\n", "| 2 | return |  | 5 |\n"])
+    end
+
+    it 'renders unless conditionals with primary false-branch and explicit return rows' do
+      steps_with_unless = [{
+        unit: 'Cart::Builder#build',
+        type: 'service',
+        operations: [
+          {
+            type: :conditional,
+            kind: 'if',
+            condition: '@shipping.create_shipments',
+            line: 3,
+            then_ops: [{ type: :return, value: 'true', line: 3 }],
+            else_ops: []
+          },
+          {
+            type: :conditional,
+            kind: 'unless',
+            condition: 'cart.using_shipping_methods?',
+            line: 4,
+            then_ops: [{ type: :call, target: 'Pricer', method: 'call', line: 6 }],
+            else_ops: [
+              { type: :call, target: 'cart.shipments', method: 'destroy_all', line: 4 },
+              { type: :return, value: 'cart.shipments.destroy_all', line: 4 }
+            ]
+          }
+        ]
+      }]
+      doc = described_class.new(entry_point: 'Cart::Builder#build', steps: steps_with_unless)
+      md = doc.to_markdown
+      expect(md).to include('| 1 | if @shipping.create_shipments | | 3 |')
+      expect(md).to include('| 1a.1 | return | true | 3 |')
+      expect(md).to include('| 2 | unless cart.using_shipping_methods? | | 4 |')
+      expect(md).to include('| 2a.1 | call | cart.shipments.destroy_all | 4 |')
+      expect(md).to include('| 2a.2 | return | cart.shipments.destroy_all | 4 |')
+      expect(md).to include('| 2b.1 | call | Pricer.call | 6 |')
     end
   end
 end

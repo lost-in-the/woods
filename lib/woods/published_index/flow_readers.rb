@@ -3,6 +3,7 @@
 require 'json'
 require_relative '../filename_utils'
 require_relative '../impact/artifacts'
+require_relative '../index_file'
 require_relative 'optional_artifacts'
 
 module Woods
@@ -119,7 +120,8 @@ module Woods
       def flow_artifact(relative)
         Woods::Impact::Artifacts.new(self).read(relative)
       rescue IOError, JSON::ParserError, SystemCallError, EncodingError => e
-        raise CorruptArtifactError, "Unreadable flow artifact #{relative}: #{e.class}"
+        raise CorruptArtifactError, "Unreadable flow artifact #{relative}: #{e.class}",
+              cause: Woods::IndexFile.failure_cause(e)
       end
     end
 

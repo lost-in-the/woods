@@ -2,6 +2,7 @@
 
 require 'json'
 require 'set'
+require_relative 'index_file'
 
 module Woods
   # Links documentation units to the code they name.
@@ -216,8 +217,9 @@ module Woods
 
       def refresh_doc_references(resolver, identifier, affected_types)
         key = self.class::TYPE_TO_EXTRACTOR_KEY.fetch(TYPE)
-        path = payload_dir.join(key.to_s, collision_safe_filename(identifier))
-        data = JSON.parse(AtomicFile.read(path))
+        relative = File.join(key.to_s, collision_safe_filename(identifier))
+        path = payload_dir.join(relative)
+        data = Woods::IndexFile.parse_json(IndexFile.read(payload_dir, relative), relative, expect: Hash)
         unless data.is_a?(Hash) && data['type'] == TYPE.to_s && data['identifier'] == identifier
           raise Woods::ExtractionError, "Documentation unit identity mismatch for #{identifier}"
         end

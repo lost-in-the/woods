@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative '../index_file'
 require_relative 'local_corpus_stats'
 require_relative 'search_text'
 
@@ -408,7 +409,15 @@ module Woods
         # Mirrors {Woods::Temporal::SnapshotStore::LOCK_ATTEMPTS}.
         LOCK_ATTEMPTS = 3
 
+        # SQLite extended error code SQLITE_BUSY_SNAPSHOT. Raised immediately in
+        # WAL mode when a DEFERRED read transaction tries to upgrade to a write
+        # after another connection committed. Retrying the statement in place
+        # always fails again without honouring busy_timeout until the
+        # transaction rolls back.
+        SQLITE_BUSY_SNAPSHOT = 517
+
         # @param database [String, Pathname] Database file, or ":memory:" for an explicit in-memory store
+        # @raise [Woods::IndexFile::Refused] when the database or a journal is a link or not a regular file
         def initialize(database:)
           begin
             require 'sqlite3'
@@ -419,7 +428,7 @@ module Woods
                   "`config.metadata_store = :in_memory` if you don't need cross-process persistence."
           end
           database = database.to_s
-          FileUtils.mkdir_p(File.dirname(File.expand_path(database))) unless database == ':memory:'
+          refuse_unsafe_database!(database) unless database == ':memory:'
           @db = ::SQLite3::Database.new(database)
           @db.results_as_hash = true
           # SQLite's busy handler only helps when it is set. Two processes
@@ -428,8 +437,34 @@ module Woods
           # immediately on the second writer (O2). Same value as the twin
           # {Woods::Temporal::SnapshotStore}.
           @db.busy_timeout = 5_000
+          @db.extended_result_codes = true if @db.respond_to?(:extended_result_codes=)
           create_table
         end
+
+        # SQLite opens the database and its journals by name and writes to
+        # them, so each must be a regular file or absent
+        # ({Woods::IndexFile.regular_file?}). The directory holding them is
+        # the index root (or one an operator chose), which may be a link.
+        #
+        # @raise [Woods::IndexFile::Refused]
+        def refuse_unsafe_database!(database)
+          path = File.expand_path(database)
+          root, relative = Woods::IndexFile.host_index_path(Woods::IndexFile.configured_index_dir, path)
+          if root
+            parent_rel = File.dirname(relative)
+            Woods::IndexFile.writable_directory(root, parent_rel, create: true) unless parent_rel == '.'
+            ['', '-wal', '-shm', '-journal'].each do |suffix|
+              Woods::IndexFile.regular_file?(root, "#{relative}#{suffix}", writable: true)
+            end
+          else
+            directory = File.dirname(path)
+            FileUtils.mkdir_p(directory)
+            ['', '-wal', '-shm', '-journal'].each do |suffix|
+              Woods::IndexFile.regular_file?(directory, "#{File.basename(path)}#{suffix}", writable: true)
+            end
+          end
+        end
+        private :refuse_unsafe_database!
 
         # @see Interface#store
         # @raise [ArgumentError] if +metadata+ carries no type key
@@ -469,7 +504,7 @@ module Woods
           row = @db.get_first_row('SELECT data FROM units WHERE id = ?', [id])
           return nil unless row
 
-          JSON.parse(row['data'])
+          Woods::IndexFile.parse_json(row['data'], 'a metadata store row', expect: Hash)
         end
 
         # @see Interface#find_batch
@@ -479,7 +514,7 @@ module Woods
           placeholders = Array.new(ids.size, '?').join(', ')
           rows = @db.execute("SELECT id, data FROM units WHERE id IN (#{placeholders})", ids)
           rows.to_h do |row|
-            [row['id'], JSON.parse(row['data'])]
+            [row['id'], Woods::IndexFile.parse_json(row['data'], 'a metadata store row', expect: Hash)]
           end
         end
 
@@ -534,15 +569,17 @@ module Woods
 
         # @see Interface#transaction
         #
-        # One BEGIN/COMMIT around the block; a block that raises is rolled
-        # back and its error re-raised. An already-open transaction is joined
-        # rather than nested (SQLite has no nested BEGIN). Busy waits are the
-        # connection's busy_timeout: nothing in here is retried, since the
-        # block's side effects (embedding calls) must not run twice.
+        # One BEGIN IMMEDIATE / COMMIT around the block; a block that raises is
+        # rolled back and its error re-raised. Acquiring RESERVED up front lets
+        # busy_timeout serialize concurrent writers instead of triggering a
+        # mid-transaction DEFERRED upgrade deadlock or SQLITE_BUSY_SNAPSHOT
+        # (517). An already-open transaction is joined rather than nested
+        # (SQLite has no nested BEGIN). Nothing in here is retried, since
+        # caller-supplied blocks may carry non-idempotent side effects.
         def transaction(&block)
           return yield if @db.transaction_active?
 
-          @db.transaction(&block)
+          run_owned_immediate_transaction(&block)
         end
 
         # Reads only grouped type counts from the local SQLite database.
@@ -557,27 +594,57 @@ module Woods
 
         private
 
-        # Bounded retry around a contended write, mirroring
+        def run_owned_immediate_transaction(&block)
+          @db.transaction(:immediate, &block)
+        rescue StandardError
+          rollback_owned_transaction!
+          raise
+        end
+
+        # Bounded retry around a contended standalone write, mirroring
         # {Woods::Temporal::SnapshotStore#with_lock_retry}: SQLite skips the
         # busy handler when it detects a lock-order deadlock, so a write can
         # raise "database is locked" at once despite the busy timeout. A
-        # short bounded retry lets the other writer finish; anything else,
-        # or a non-SQLite connection, raises straight through.
+        # short bounded retry lets the other writer finish.
+        #
+        # Retrying in place is never safe inside an active transaction or on
+        # SQLITE_BUSY_SNAPSHOT (517): SQLite will keep failing immediately until
+        # the enclosing transaction rolls back, so propagate immediately.
         def with_lock_retry
           attempt = 0
           begin
             attempt += 1
             yield
           rescue StandardError => e
-            raise unless sqlite_busy?(e) && attempt < LOCK_ATTEMPTS
+            raise unless retryable_sqlite_busy?(e) && attempt < LOCK_ATTEMPTS
 
             sleep(0.05 * attempt)
             retry
           end
         end
 
+        def retryable_sqlite_busy?(error)
+          return false unless sqlite_busy?(error)
+          return false if @db.respond_to?(:transaction_active?) && @db.transaction_active?
+          return false if sqlite_busy_snapshot?(error)
+
+          true
+        end
+
         def sqlite_busy?(error)
           defined?(SQLite3::BusyException) && error.is_a?(SQLite3::BusyException)
+        end
+
+        def sqlite_busy_snapshot?(error)
+          error.respond_to?(:code) && error.code == SQLITE_BUSY_SNAPSHOT
+        end
+
+        def rollback_owned_transaction!
+          return unless @db.respond_to?(:transaction_active?) && @db.transaction_active? && @db.respond_to?(:rollback)
+
+          @db.rollback
+        rescue StandardError
+          nil
         end
 
         # JSON1 extracts Boolean scalars as integers; use their JSON type to
@@ -595,7 +662,7 @@ module Woods
         # @param row [Hash] Database row with 'id' and 'data' keys
         # @return [Hash] Parsed metadata with 'id' key set
         def parse_row(row)
-          parsed = JSON.parse(row['data'])
+          parsed = Woods::IndexFile.parse_json(row['data'], 'a metadata store row', expect: Hash)
           parsed['id'] = row['id']
           parsed
         end

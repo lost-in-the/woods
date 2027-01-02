@@ -7,6 +7,7 @@ require 'pathname'
 require_relative 'atomic_file'
 require_relative 'coordination/pipeline_lock'
 require_relative 'generation'
+require_relative 'index_file'
 require_relative 'git_command'
 require_relative 'git_provenance'
 require_relative 'payload_store'
@@ -22,9 +23,12 @@ module Woods
   # generation and updating it with an incremental run, instead of a cold full
   # extraction.
   #
-  # The seed is built beside the final index directory (`<output>.seed-<pid>`),
-  # the incremental run happens there, and only the finished result is moved
-  # into place. `generation.json` is renamed last, so a reader of the final
+  # The seed is built inside the final index directory (`<output>/.seed-<pid>`),
+  # on the same filesystem as what it replaces, the incremental run happens
+  # there, and only the finished result is renamed into place (rename, not
+  # mv: mv moves into a destination that is a directory). A rename that
+  # still crosses filesystems falls back to a full extraction.
+  # `generation.json` is renamed last, so a reader of the final
   # directory sees nothing until the seeded index is complete, and a crash at
   # any earlier point leaves no published generation behind.
   #
@@ -100,23 +104,36 @@ module Woods
     def seed
       raise Unverifiable, 'the seed is the target index' if @source.expand_path == @output.expand_path
 
+      payload_root = Verification.refuse_unsafe_payload!(@source)
       baseline = Verification.new(source: @source, root: @root).call
       @staging_pid = Process.pid
-      staging = Pathname.new("#{@output}.seed-#{@staging_pid}")
-      begin
-        build_staging(staging, baseline)
-        changed = Changes.new(root: @root, index: staging).since(baseline.fetch('git_sha'))
-        run_incremental(staging, changed)
-        return left_to_parent if forked_from_seed?
+      staging = @output.join(".seed-#{@staging_pid}")
+      stage_and_promote(staging, payload_root, baseline)
+    rescue Errno::EXDEV
+      return left_to_parent if forked_from_seed?
 
-        promote(staging)
-        Result.new(mode: :seeded, changed: changed)
-      ensure
-        FileUtils.rm_rf(staging) unless forked_from_seed?
-      end
-    rescue Unverifiable, Woods::ExtractionError, SystemCallError, IOError, JSON::ParserError => e
-      forked_from_seed? ? left_to_parent : e.message
+      'the seed could not be renamed into the index directory (Errno::EXDEV): part of it is on another filesystem'
+    rescue SystemCallError => e
+      return left_to_parent if forked_from_seed?
+
+      # The class only: a system error's message carries absolute host paths.
+      "the seed could not be staged or moved into place (#{e.class})"
+    rescue Unverifiable, Woods::ExtractionError, IOError, JSON::ParserError => e
+      forked_from_seed? ? left_to_parent : IndexFile.failure_detail(e)
     end
+
+    def stage_and_promote(staging, payload_root, baseline)
+      build_staging(staging, payload_root)
+      changed = Changes.new(root: @root, index: staging).since(baseline.fetch('git_sha'))
+      run_incremental(staging, changed)
+      return left_to_parent if forked_from_seed?
+
+      promote(staging)
+      Result.new(mode: :seeded, changed: changed)
+    ensure
+      FileUtils.rm_rf(staging) unless forked_from_seed?
+    end
+    private :stage_and_promote
 
     # Whether this process is a fork of the one building the seed. The
     # incremental run executes application code in process, and a child forked
@@ -143,18 +160,19 @@ module Woods
 
     # ── Staging ────────────────────────────────────────────────────────────
 
-    def build_staging(staging, _baseline)
+    # @param payload_root [Pathname] the source payload {Verification.refuse_unsafe_payload!} judged
+    def build_staging(staging, payload_root)
       FileUtils.rm_rf(staging)
       payload = staging.join(PayloadStore.name_for(1))
       FileUtils.mkdir_p(payload.dirname)
-      FileUtils.cp_r(Generation.new(output_dir: @source).payload_dir.to_s, payload.to_s)
+      FileUtils.cp_r(payload_root.to_s, payload.to_s)
       install_key(staging)
       rewrite_provenance(payload)
       Generation.new(output_dir: staging).bump!(reason: 'seed', payload: PayloadStore.name_for(1))
     end
 
     def install_key(dir)
-      key = File.binread(@source.join(SourceInputs::PrivateKey::FILE_NAME))
+      key = IndexFile.binread(@source, SourceInputs::PrivateKey::FILE_NAME)
       File.open(dir.join(SourceInputs::PrivateKey::FILE_NAME), File::WRONLY | File::CREAT | File::EXCL, 0o600) do |file|
         file.binmode.write(key)
       end
@@ -174,8 +192,8 @@ module Woods
     end
 
     def update_json(path)
-      original = AtomicFile.read(path)
-      updated = yield JSON.parse(original)
+      original = IndexFile.read(path.dirname, path.basename.to_s)
+      updated = yield Woods::IndexFile.parse_json(original, path.basename.to_s, expect: Hash)
       AtomicFile.write(path, original.include?("\n") ? JSON.pretty_generate(updated) : JSON.generate(updated))
     end
 
@@ -206,9 +224,10 @@ module Woods
       FileUtils.mkdir_p(@output)
       payloads = @output.join(PayloadStore::DIRNAME)
       FileUtils.rm_rf(payloads)
-      FileUtils.mv(staging.join(SourceInputs::PrivateKey::FILE_NAME).to_s, @output.join(SourceInputs::PrivateKey::FILE_NAME).to_s,
-                   force: true)
-      FileUtils.mv(staging.join(PayloadStore::DIRNAME).to_s, payloads.to_s)
+      # rename, not mv: mv moves into a destination that is a directory.
+      # rename replaces an entry at the key's name and refuses a non-directory at payloads/.
+      File.rename(staging.join(SourceInputs::PrivateKey::FILE_NAME), @output.join(SourceInputs::PrivateKey::FILE_NAME))
+      File.rename(staging.join(PayloadStore::DIRNAME), payloads)
       File.rename(staging.join(Generation::FILENAME), @output.join(Generation::FILENAME))
     end
   end

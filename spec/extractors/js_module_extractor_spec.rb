@@ -27,6 +27,24 @@ RSpec.describe Woods::Extractors::JsModuleExtractor do
     expect(described_class.new.extract_all).to eq([])
   end
 
+  it 'keeps the module source and registrations together if the file changes after discovery' do
+    relative = 'app/javascript/application.js'
+    original = 'application.register("clipboard", Clipboard)'
+    path = create_file(relative, original)
+    snapshot = Woods::Extractors::JsModuleRegistry::Snapshot.new(
+      Rails.root, source_limit: described_class::MAX_SOURCE_BYTES
+    )
+    snapshot.registry
+    File.write(path, 'application.register("copier", Copier)')
+
+    extractor = described_class.new
+    extractor.js_registry_snapshot = snapshot
+    unit = unit_for(extractor.extract_all, relative)
+    expect(unit.source_code).to eq(original)
+    expect(unit.metadata[:registered_names].map { |entry| entry[:name] }).to eq(['clipboard'])
+    expect(unit_for(described_class.new.extract_all, relative).source_code).to include('copier')
+  end
+
   describe '#extract_all' do
     before do
       create_file('app/javascript/application.js', <<~JS)
@@ -133,6 +151,27 @@ RSpec.describe Woods::Extractors::JsModuleExtractor do
          { type: :js_module, target: 'app/javascript/controllers/index.js', via: :import }]
       )
       expect(unit_for(units, 'app/javascript/alpine/dropdown.js').dependencies).to eq([])
+    end
+
+    it 'resolves imports once for each extracted module' do
+      registry = Woods::Extractors::JsModuleRegistry.current(tmp_dir.to_s)
+      allow(registry).to receive(:resolved_imports).and_call_original
+
+      units.each do |unit|
+        expect(registry).to have_received(:resolved_imports).with(unit.identifier).once
+      end
+    end
+
+    it 'keeps dependency targets and resolved metadata paths independently mutable' do
+      app = unit_for(units, 'app/javascript/application.js')
+      target = app.dependencies.first.fetch(:target)
+      resolved = app.metadata[:imports].first.fetch(:resolved)
+
+      target.replace('changed dependency')
+      expect(resolved).to eq('app/javascript/alpine/dropdown.js')
+
+      resolved.replace('changed metadata')
+      expect(target).to eq('changed dependency')
     end
 
     it 'is byte-identical across repeat runs' do

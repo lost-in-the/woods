@@ -4,6 +4,7 @@ require 'digest'
 require 'json'
 require 'logger'
 require 'mcp'
+require_relative '../index_file'
 require 'open3'
 require 'time'
 require 'set'
@@ -49,6 +50,7 @@ require_relative 'dependent_families'
 require_relative 'dependent_selection'
 require_relative 'version_aware_tool_dispatch'
 require_relative 'worktree_routing'
+require_relative 'zero_dependent_mentions'
 
 module Woods
   module MCP
@@ -148,6 +150,9 @@ module Woods
           end
           warmup = :none if awaiting
           retriever.bind_reader(launch_reader) if retriever.respond_to?(:bind_reader)
+          # A feedback log below the served index is an index file even when
+          # the configured output directory is elsewhere.
+          feedback_store.add_index_dir(index_dir) if feedback_store.respond_to?(:add_index_dir)
           # Warm the lexical corpus against the reader just bound, once, so the
           # first codebase_retrieve does not build it (F17). bind_reader keeps
           # clearing any earlier snapshot: a corpus warmed against another
@@ -497,17 +502,17 @@ module Woods
           # indexes persisted the extraction machine's absolute paths (e.g.
           # container-side "/app/tmp/woods/flows/X_y.json"), which need not
           # resolve on the reading host at all.
-          path = File.join(index_dir, 'flows', filename)
-
-          # AtomicFile.read_contained, not File.read: enforces index-root
-          # containment without following symlinks or blocking on FIFOs, and
-          # tags UTF-8 regardless of LANG=C for non-ASCII flow hints.
-          Woods::FlowDocument.from_h(JSON.parse(Woods::AtomicFile.read_contained(path, root: index_dir)))
-        rescue JSON::ParserError, Errno::ENOENT, EncodingError
-          # EncodingError included so ANY unreadable precomputed flow (torn,
-          # corrupt, mis-encoded bytes) degrades to query-time reassembly as
-          # documented, instead of escaping to trace_flow's generic handler
-          # as an internal_error.
+          # IndexFile reads as UTF-8 whatever the locale: flow documents carry
+          # free-text (args_hint / condition strings) that can be non-ASCII.
+          text = Woods::IndexFile.read_if_present(index_dir, File.join('flows', filename))
+          text && Woods::FlowDocument.from_h(
+            Woods::IndexFile.parse_json(text, File.join('flows', filename), expect: Hash)
+          )
+        rescue JSON::ParserError, EncodingError, Woods::IndexFile::Refused
+          # ANY unreadable precomputed flow (torn, corrupt, mis-encoded bytes,
+          # or a symlink or non-regular file the index read refuses) degrades
+          # to query-time reassembly over guarded unit reads, as documented,
+          # instead of escaping to trace_flow's generic handler.
           nil
         end
 
@@ -575,6 +580,7 @@ module Woods
           coerce = method(:coerce_array)
           member_owners = method(:lookup_member_owners)
           coerce_int = method(:coerce_integer)
+          ref_label = method(:indexed_ref_label)
           server.define_tool(
             name: 'lookup',
             description: 'Look up a code unit by its exact identifier. Returns full source code, metadata, ' \
@@ -698,7 +704,9 @@ module Woods
                                       code: :stale_index, tool: 'lookup', argument: 'source_sha256')
               end
               if evidence != 'full'
-                selected = Retrieval::SourceEvidence.new(unit: unit, query: query, generation: reader.loaded_generation)
+                selected = Retrieval::SourceEvidence.new(unit: unit, query: query,
+                                                         generation: reader.loaded_generation,
+                                                         indexed_ref: ref_label.call(reader))
                                                     .render(mode: evidence, budget: budget || 2000,
                                                             counter: ->(text) { (text.length / 4.0).ceil })
                 # The text states each span, so the data beside it does not repeat them.
@@ -715,7 +723,7 @@ module Woods
                 allowed = (always_include + sections).to_set
                 filtered = filtered.slice(*allowed)
               end
-              text = renderer.render(:lookup, filtered)
+              text = renderer.render(:lookup, filtered, indexed_ref: ref_label.call(reader))
               page_limit = LookupPages.limit(coerce_int.call(max_chars))
               page_number = coerce_int.call(page) || 1
               # Short enough for one answer, and the first page was asked for.
@@ -825,7 +833,8 @@ module Woods
                                         code: :stale_index, tool: 'lookup', argument: 'source_sha256')
                 end
                 answer = LookupMember.without_source(answer) if include_source == false
-                next respond.call(renderer.render(:lookup_member, answer), meta: { member_of: member_of })
+                next respond.call(renderer.render(:lookup_member, answer, indexed_ref: ref_label.call(reader)),
+                                  meta: { member_of: member_of })
               end
 
               message = "Unit not found: #{identifier}#{" (type #{type})" if type}"
@@ -914,16 +923,24 @@ module Woods
             fields = coerce.call(fields)
             limit = coerce_int.call(limit)
             offset = coerce_int.call(offset)
-            search_result = reader.search(
-              query,
-              types: types,
-              fields: fields || %w[identifier],
-              limit: limit || 20,
-              offset: offset || 0,
-              exact_prefix: exact_prefix,
-              exact_suffix: exact_suffix,
-              packages: packages, source_paths: source_paths
-            )
+            search_result, skipped_files_count = reader.with_pinned_generation do
+              result = reader.search(
+                query,
+                types: types,
+                fields: fields || %w[identifier],
+                limit: limit || 20,
+                offset: offset || 0,
+                exact_prefix: exact_prefix,
+                exact_suffix: exact_suffix,
+                packages: packages, source_paths: source_paths
+              )
+              skipped = if result[:results].empty? && result.dig(:completeness, :status) == 'complete'
+                          reader.skipped_files_count
+                        else
+                          0
+                        end
+              [result, skipped]
+            end
             results = search_result[:results]
             payload = {
               query: query,
@@ -939,6 +956,7 @@ module Woods
             payload[:note] = search_result[:note] if search_result[:note]
             payload[:partial] = true if search_result[:partial]
             payload[:hint] = search_result[:hint] if search_result[:hint]
+            payload[:skipped_files_count] = skipped_files_count if skipped_files_count.positive?
             respond.call(renderer.render(:search, payload))
           rescue Retrieval::Scope::InvalidScopeError => e
             respond_err.call(e.message, code: :unsupported_argument, tool: 'search', argument: 'scope')
@@ -990,7 +1008,8 @@ module Woods
             # generation: the mapped-test check reads edges again, and must
             # not see a newer graph.
             result = reader.with_pinned_generation do
-              walked = reader.send(reader_method, identifier, depth: depth || 2, types: types, via: via,
+              effective_depth = depth || 2
+              walked = reader.send(reader_method, identifier, depth: effective_depth, types: types, via: via,
                                                               max_nodes: coerce_int.call(max_nodes) || 1000,
                                                               max_edges: coerce_int.call(max_edges) || 10_000,
                                                               explain: explain || false)
@@ -1011,6 +1030,10 @@ module Woods
                 DependentFamilies.annotate(walked, vias: ->(source, target) { reader.recorded_vias(source, target) },
                                                    paths: ->(row) { reader.published_paths(row) })
                 selection = DependentSelection.apply(walked, selector) if selector
+                mentions = ZeroDependentMentions.check(reader: reader, identifier: identifier, walked: walked,
+                                                       filtered: !types.nil? || !via.nil? || !selector.nil?,
+                                                       depth: effective_depth)
+                walked[:source_mentions] = mentions if mentions
               end
               walked
             end
@@ -1301,6 +1324,7 @@ module Woods
               total_nodes: reader.dependency_graph.structural_node_count,
               results: ranked.first(effective_limit)
             }
+            result[:filtered_total] = ranked.size if type_set
             respond.call(renderer.render(:pagerank, result))
           end
         end
@@ -1384,7 +1408,7 @@ module Woods
               counts = begin
                 retriever_reloader.call(reader)
               rescue Woods::MCP::ReloadDegraded => e
-                reason = "#{e.class}: #{e.message}"
+                reason = Woods::IndexFile.failure_summary(e)
                 bootstrap_state&.record_reload_failure(generation: e.generation, stores: e.stores, reason: reason)
                 next respond_err.call(
                   "Reload failed; nothing was swapped. Generation #{e.generation} is still being served: " \
@@ -1403,7 +1427,7 @@ module Woods
                 # it maps to the same reload-phase degraded shape with best-
                 # effort fields.
                 generation = reader.loaded_generation || 0
-                reason = DiagnosticRedaction.describe(e)
+                reason = Woods::IndexFile.failure_summary(e)
                 bootstrap_state&.record_reload_failure(generation: generation,
                                                        stores: %w[vector metadata graph], reason: reason)
                 next respond_err.call(
@@ -1455,6 +1479,7 @@ module Woods
           coerce_int = method(:coerce_integer)
           coerce = method(:coerce_array)
           stale_check = method(:stale_index_result?)
+          build_retrieve = method(:build_retrieve_response)
           degraded_response = method(:degraded_retrieval_response)
           corpus_status = method(:retriever_corpus_status)
           warming_response = method(:hydration_warming_response)
@@ -1556,7 +1581,7 @@ module Woods
               failures = bootstrap_state.hydration_failures
               next degraded_response.call(
                 respond_err,
-                reason: failures.values.map { |e| DiagnosticRedaction.describe(e) }.join('; '),
+                reason: failures.values.map { |e| Woods::IndexFile.reported_failure(e) }.join('; '),
                 stores: failures.keys.map(&:to_s),
                 phase: 'boot'
               )
@@ -1614,16 +1639,7 @@ module Woods
                   tool: 'codebase_retrieve'
                 )
               end
-              if evidence != 'full' || (result.respond_to?(:applied_scope) && result.applied_scope)
-                ::MCP::Tool::Response.new(
-                  [{ type: 'text', text: result.context }],
-                  structured_content: { text: result.context,
-                                        data: { applied_scope: result.applied_scope, sources: result.sources } },
-                  meta: { applied_scope: result.applied_scope }
-                )
-              else
-                respond.call(result.context)
-              end
+              build_retrieve.call(result, evidence, respond)
             else
               respond_err.call(
                 'Semantic search is disabled — no embedding provider is configured. ' \
@@ -1683,6 +1699,31 @@ module Woods
             Array(result.sources).empty?
         end
 
+        def build_retrieve_response(result, evidence, respond)
+          stale_skipped = partial_stale_candidates(result)
+          applied_scope = result.respond_to?(:applied_scope) ? result.applied_scope : nil
+          return respond.call(result.context) if evidence == 'full' && !applied_scope && stale_skipped.zero?
+
+          data = { applied_scope: applied_scope, sources: result.sources }
+          meta = { applied_scope: applied_scope }
+          if stale_skipped.positive?
+            data[:stale_candidates_skipped] = stale_skipped
+            meta[:stale_candidates_skipped] = stale_skipped
+          end
+          ::MCP::Tool::Response.new(
+            [{ type: 'text', text: result.context }],
+            structured_content: { text: result.context, data: data },
+            meta: meta
+          )
+        end
+
+        def partial_stale_candidates(result)
+          trace = result.respond_to?(:trace) ? result.trace : nil
+          return 0 unless trace
+
+          trace.skipped_missing_metadata.to_i
+        end
+
         # Typed degraded-metadata response for codebase_retrieve (M6/M8). A
         # degraded retriever must never answer with a clean empty result: the
         # response is a tool error carrying the machine-readable degraded
@@ -1724,6 +1765,7 @@ module Woods
           require_relative '../dependency_graph'
           coerce_int = method(:coerce_integer)
           load_precomputed = method(:load_precomputed_flow)
+          ref_label = method(:indexed_ref_label)
 
           server.define_tool(
             name: 'trace_flow',
@@ -1747,7 +1789,8 @@ module Woods
               required: ['entry_point']
             }
           ) do |entry_point:, server_context:, depth: nil|
-            max_depth = coerce_int.call(depth) || 3
+            requested_depth = coerce_int.call(depth)
+            max_depth = requested_depth || 3
             entry_unit = Woods::FlowAssembler.model_event(entry_point)&.first || entry_point.split('#', 2).first
             unless reader.find_unit(entry_unit)
               suggestions = reader.suggest_identifiers(entry_unit)
@@ -1760,17 +1803,19 @@ module Woods
             end
 
             # Prefer the precomputed flow JSON written by FlowPrecomputer during
-            # extraction (gated on `config.precompute_flows`) — it avoids
-            # re-parsing source on every request. Fall back to query-time
-            # reassembly when no precomputed document exists.
-            flow_doc = load_precomputed.call(reader.payload_dir, entry_point)
+            # extraction (gated on `config.precompute_flows`) when no explicit
+            # depth override was requested or it matches the requested depth —
+            # avoiding re-parsing source on every request while honoring
+            # explicit depth overrides.
+            precomputed = load_precomputed.call(reader.payload_dir, entry_point)
+            flow_doc = precomputed if precomputed && (requested_depth.nil? || precomputed.max_depth == requested_depth)
             flow_doc ||= begin
               graph = reader.dependency_graph
               assembler = Woods::FlowAssembler.new(graph: graph, extracted_dir: reader.payload_dir.to_s)
               assembler.assemble(entry_point, max_depth: max_depth)
             end
 
-            respond.call(renderer.render(:trace_flow, flow_doc.to_h))
+            respond.call(renderer.render(:trace_flow, flow_doc.to_h, indexed_ref: ref_label.call(reader)))
           rescue StandardError => e
             # Emit an MCP error so clients can detect the failure and
             # surface it, rather than wrapping the error payload in a
@@ -1785,7 +1830,7 @@ module Woods
             end
 
             respond_err.call(
-              "trace_flow failed: #{e.message}",
+              "trace_flow failed: #{Woods::IndexFile.failure_detail(e)}",
               code: :internal_error,
               data: { entry_point: entry_point, exception: e.class.name }
             )
@@ -1833,7 +1878,7 @@ module Woods
                                         identifier: e.identifier, types: e.types)
           rescue StandardError => e
             respond_err.call(
-              "Session trace failed: #{DiagnosticRedaction.redact(e.message)}",
+              "Session trace failed: #{Woods::IndexFile.failure_detail(e)}",
               code: :internal_error,
               tool: 'session_trace',
               session_id: session_id
@@ -1973,6 +2018,8 @@ module Woods
           case guard.state_status(operation)
           when :corrupt
             error_response(cooldown_corrupt_message(guard), code: :cooldown_state_corrupt, tool: tool)
+          when :state_dir_refused
+            error_response(COOLDOWN_STATE_DIR_REFUSED, code: :cooldown_state_dir_refused, tool: tool)
           when :permission_denied
             error_response(
               'Pipeline cooldown state is unreadable (permission denied), so the cooldown cannot be verified. ' \
@@ -1986,6 +2033,13 @@ module Woods
             )
           end
         end
+
+        # A guard whose state directory is a link (or not a directory) can be
+        # neither read nor repaired: Woods never writes through it.
+        COOLDOWN_STATE_DIR_REFUSED = 'Pipeline cooldown state directory is a link or not a directory, so Woods ' \
+                                     'will not read or write it. Give the pipeline guard a real directory as its ' \
+                                     'state_dir, or replace the link with the directory it points to.'
+        private_constant :COOLDOWN_STATE_DIR_REFUSED
 
         # `pipeline_repair`'s `reset_cooldowns` action deletes state by key: it
         # clears one operation's unparseable timestamp, but cannot act on a
@@ -2121,9 +2175,11 @@ module Woods
               started: started, started_message: started_message
             )
           rescue SystemCallError => e
+            lock_file = "#{Woods::Coordination::PipelineLock::INDEX_WRITER_NAME}.lock"
             respond_err.call(
               'The index directory\'s writer lock could not be taken — this is a filesystem ' \
-              "permissions problem, not a corrupt index (#{e.class}: #{e.message}). Make the index " \
+              "permissions problem, not a corrupt index (#{Woods::IndexFile.failure_summary(e, on: lock_file)}). " \
+              'Make the index ' \
               'directory writable by this process, then invoke the tool again.',
               code: :lock_unwritable,
               tool: tool,
@@ -2197,17 +2253,17 @@ module Woods
               # silently while the task record sits at "working" until pid-death
               # (see the "rescue ScriptError anywhere a reload can happen" rule).
               logger = defined?(Rails) ? Rails.logger : Logger.new($stderr)
-              logger.error("[Woods] Pipeline #{kind} failed: #{DiagnosticRedaction.redact(e.message)}")
+              logger.error("[Woods] Pipeline #{kind} failed: #{Woods::IndexFile.reported_failure(e)}")
               # Recording the failure is the half that was missing: previously the
               # error reached a log the agent cannot read, and the tool had
               # already reported success.
-              task_store&.fail!(task.id, message: DiagnosticRedaction.describe(e)) if task
+              task_store&.fail!(task.id, message: Woods::IndexFile.failure_summary(e)) if task
             rescue Exception => e # rubocop:disable Lint/RescueException -- record the terminal state, then let the thread die with it
               # Neither a StandardError nor a ScriptError (NoMemoryError, a
               # custom Exception subclass): the thread is going to die with it
               # either way, but an opted-in task record used to stay "working"
               # with its slot and lock already released (F11).
-              task_store&.fail!(task.id, message: DiagnosticRedaction.describe(e)) if task
+              task_store&.fail!(task.id, message: Woods::IndexFile.failure_summary(e)) if task
               raise
             ensure
               lock&.release
@@ -2252,10 +2308,10 @@ module Woods
         def abandon_pipeline_task(task_store, task, error)
           return unless task_store && task
 
-          task_store.fail!(task.id, message: "The pipeline did not start: #{DiagnosticRedaction.describe(error)}")
+          task_store.fail!(task.id, message: "The pipeline did not start: #{Woods::IndexFile.failure_summary(error)}")
         rescue StandardError => e
           logger = defined?(Rails) ? Rails.logger : Logger.new($stderr)
-          logger.error("[Woods] Could not record task #{task.id} as failed: #{DiagnosticRedaction.describe(e)}")
+          logger.error("[Woods] Could not record task #{task.id} as failed: #{Woods::IndexFile.failure_summary(e)}")
         end
 
         # Mint a task record, or return nil to take the legacy path.
@@ -2411,6 +2467,9 @@ module Woods
                   config_key: 'operator.pipeline_guard',
                   tool: 'pipeline_repair'
                 )
+              elsif guard.state_status == :state_dir_refused
+                respond_err.call(COOLDOWN_STATE_DIR_REFUSED, code: :cooldown_state_dir_refused,
+                                                             tool: 'pipeline_repair', action: action, repaired: false)
               elsif guard.reset!(:all)
                 respond.call(JSON.pretty_generate({ repaired: true, action: action, outcome: 'reset' }))
               else
@@ -2747,7 +2806,7 @@ module Woods
             respond.call(JSON.pretty_generate(result))
           rescue StandardError => e
             respond_err.call(
-              "Notion sync failed: #{e.message}",
+              "Notion sync failed: #{Woods::IndexFile.failure_detail(e)}",
               code: :api_error,
               tool: 'notion_sync'
             )
@@ -3244,7 +3303,7 @@ module Woods
 
           { retention_pins: Woods::GenerationPins.new(index_dir).pins }
         rescue StandardError => e
-          { retention_pins: nil, retention_pins_error: e.message }
+          { retention_pins: nil, retention_pins_error: Woods::IndexFile.failure_detail(e) }
         end
 
         # What the *reader* is actually serving, which is not always what is
@@ -3307,8 +3366,10 @@ module Woods
           dir = index_dir.to_s
           return nil unless File.directory?(dir)
 
-          output, _stderr, status = Open3.capture3(Woods::GitCommand::CHILD_ENV,
-                                                   'git', '-C', dir, 'status', '--porcelain')
+          output, _stderr, status = Open3.capture3(
+            Woods::GitCommand::CHILD_ENV,
+            'git', *Woods::GitCommand::SAFE_CONFIG_ARGS, '-C', dir, 'status', '--porcelain'
+          )
           status.success? ? output : nil
         rescue StandardError
           nil
@@ -3331,16 +3392,17 @@ module Woods
         def watch_section(index_dir)
           return { state: 'absent' } unless index_dir
 
-          path = File.join(index_dir.to_s, Woods::Watch::Status::FILENAME)
-
           # `recorded_state` is whatever the daemon last wrote, and a `kill -9`'d
           # daemon leaves `running` behind forever. `state` is derived from the
           # liveness verdict at read time (`stale`, `dead`) so a reader that
           # branches on it alone cannot take a dead daemon for a live one;
           # `alive` and `recorded_state` keep both answers visible.
-          # Parse first so an unreadable or symlinked file stays `absent`
-          # (Status#read would soften it to a synthetic `stopped`).
-          JSON.parse(Woods::AtomicFile.read_contained(path, root: index_dir))
+          # Parse first so an unreadable or refused file stays `absent`
+          # (Status#read would soften it to a synthetic `stopped`). IndexFile
+          # reads UTF-8 whatever the locale (the daemon's reasons contain em
+          # dashes) and never through a symlink.
+          status_name = Woods::Watch::Status::FILENAME
+          Woods::IndexFile.parse_json(Woods::IndexFile.read(index_dir, status_name), status_name, expect: Hash)
           record = Woods::Watch::Status.new(output_dir: index_dir).report
           section = { state: record['state'], recorded_state: record['recorded_state'],
                       reason: record['reason'], generation: record['generation'],
@@ -3457,6 +3519,22 @@ module Woods
           nil
         end
 
+        # Compact `branch@short_sha` label from the active manifest, or nil
+        # when git metadata is absent or `'unknown'`.
+        def indexed_ref_label(reader)
+          manifest = safe_manifest(reader)
+          return nil unless manifest.is_a?(Hash)
+
+          branch = presence(manifest['git_branch'])
+          branch = nil if branch == 'unknown'
+          sha = presence(manifest['git_sha'])
+          sha = nil if sha == 'unknown'
+          short_sha = sha ? sha[0, 8] : nil
+          return "#{branch}@#{short_sha}" if branch && short_sha
+
+          branch || short_sha
+        end
+
         # Seconds since extraction. Returns nil if timestamp is missing or unparsable.
         def staleness_seconds(iso8601)
           return nil if iso8601.nil? || iso8601.empty?
@@ -3486,7 +3564,8 @@ module Woods
           rescue ::MCP::Server::ResourceNotFoundError
             raise
           rescue JSON::ParserError, SystemCallError, IOError, TypeError => e
-            raise corrupt_resource_error(uri, params, e)
+            raise corrupt_resource_error(uri, params, Woods::IndexFile.failure_cause(e)),
+                  cause: Woods::IndexFile.failure_cause(e)
           end
         end
 

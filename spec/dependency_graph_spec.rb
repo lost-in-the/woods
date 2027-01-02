@@ -1716,6 +1716,16 @@ RSpec.describe Woods::DependencyGraph do
         expect(graph.edge_records('ANY /ledger (mount)').first).not_to have_key(:target_member)
       end
 
+      it 'reads action inventories and dynamic dispatch from string-keyed metadata' do
+        graph.register(unit_with_metadata(type: :controller, identifier: 'PostsController',
+                                          metadata: { 'actions' => ['index'], 'action_missing' => true }))
+        graph.register(route_unit('GET /posts', 'PostsController', 'index'))
+        graph.register(route_unit('GET /other', 'PostsController', 'other'))
+
+        expect(graph.edge_records('GET /posts').first.dig(:target_member, :resolution)).to eq('resolved')
+        expect(graph.edge_records('GET /other').first.dig(:target_member, :resolution)).to eq('dynamic_action')
+      end
+
       it 'prefers dynamic_action over implicit_render when action_missing and a template both match' do
         direct = Woods::RouteDispatchTarget.resolve(
           { kind: 'action', name: 'preview' },

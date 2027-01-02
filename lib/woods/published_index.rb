@@ -63,7 +63,7 @@ module Woods
   #     after.close
   #   end
   #
-  class PublishedIndex
+  class PublishedIndex # rubocop:disable Metrics/ClassLength
     extend Forwardable
     include OptionalArtifacts
 
@@ -159,7 +159,8 @@ module Woods
     # that type's unit file and skip the collision. The typed read is the
     # reader's own guarded path (F7): a symlinked type directory or unit
     # file, or a unit body naming another identifier, raises `IOError`
-    # instead of being served.
+    # instead of being served, and so does a listed unit file that is
+    # missing, cannot be opened or will not parse.
     #
     # @param identifier [String]
     # @param type [String, Symbol, nil] singular type name or directory-family
@@ -167,7 +168,7 @@ module Woods
     #   by more than one type. `route` is the route unit type only, never a
     #   `route_file`
     # @return [Hash, nil] string-keyed unit, or nil
-    # @raise [IOError] when a typed read fails the payload guards
+    # @raise [IOError] when a typed read fails the payload guards or cannot read the unit file
     def unit(identifier, type: nil)
       type.nil? ? @reader.find_unit(identifier) : TypedUnitReader.call(@reader, identifier, type.to_s)
     end
@@ -252,14 +253,16 @@ module Woods
     #
     # @return [String] SHA-256 hex
     def external_dependency_checksum
-      Digest::SHA256.file(@payload_dir.join('manifest.json').to_s).hexdigest
+      Digest::SHA256.hexdigest(IndexFile.read(@payload_dir, 'manifest.json'))
     end
 
     private
 
     # @return [void]
     def initialize_flat_index
-      raise ArgumentError, "No manifest.json found in: #{@index_dir}" unless @index_dir.join('manifest.json').file?
+      unless IndexFile.regular_file?(@index_dir, 'manifest.json')
+        raise ArgumentError, "No manifest.json found in: #{@index_dir}"
+      end
 
       @generation_number = 0
       @payload_dir = @index_dir
@@ -269,9 +272,11 @@ module Woods
     # @return [void]
     # @raise [ArgumentError] when +number+ is not a published generation
     def initialize_generation(number)
-      dir = Woods::PayloadStore.new(@index_dir).path_for(number)
-      unless self.class.available_generations(@index_dir).include?(number)
-        raise ArgumentError, "Generation #{number} is not published under #{@index_dir} (expected #{dir.basename})"
+      dir = IndexFile.contained_directory(@index_dir, Woods::PayloadStore.name_for(number))
+      unless dir && self.class.available_generations(@index_dir).include?(number)
+        raise ArgumentError,
+              "Generation #{number} is not published under #{@index_dir} " \
+              "(expected #{Woods::PayloadStore.name_for(number).split('/').last})"
       end
 
       @generation_number = number
@@ -287,7 +292,7 @@ module Woods
     #
     # @return [void]
     def acquire_retention_lock!
-      @lock_file = File.open(@payload_dir.join('manifest.json').to_s, File::RDONLY)
+      @lock_file = IndexFile.open_file(@payload_dir.join('manifest.json'), File::RDONLY)
       @lock_file.flock(File::LOCK_SH)
     end
 

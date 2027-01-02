@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'English'
 require 'json'
 require 'securerandom'
 require 'digest'
@@ -27,6 +28,7 @@ require_relative 'coordination/pipeline_lock'
 require_relative 'git_provenance'
 require_relative 'git_history'
 require_relative 'git_commit_table'
+require_relative 'index_file'
 require_relative 'git_enrichment_summary'
 require_relative 'schema_readability'
 require_relative 'temporal/snapshot_unit_facts'
@@ -94,6 +96,7 @@ require_relative 'doc_references'
 require_relative 'extraction/manifest_facts'
 require_relative 'extraction/git_capture'
 require_relative 'extraction/extractor_timings'
+require_relative 'extraction/profile_report'
 require_relative 'extraction/flow_reach'
 require_relative 'extraction/served_pools'
 
@@ -503,6 +506,12 @@ module Woods
     # @return [Integer, nil] nil before any incremental run
     attr_reader :last_blast_radius_size
 
+    # Structured profile report from the most recent profiled run, or nil when
+    # profiling was disabled.
+    #
+    # @return [Woods::Extraction::ProfileReport, nil]
+    attr_reader :last_profile
+
     # Units {#remove_stale_classes} pruned although this process still
     # resolves their constant: the runtime no longer discovers the class, so a
     # full extraction here would not produce the unit either, but a fresh
@@ -551,12 +560,14 @@ module Woods
     def extract_all
       with_parse_cache { perform_extract_all }
     ensure
+      @js_registry_snapshot&.release_sources
       discard_unpromoted_stage
     end
 
     def extract_changed(changed_files)
       with_parse_cache { perform_extract_changed(changed_files) }
     ensure
+      @js_registry_snapshot&.release_sources
       discard_unpromoted_stage
     end
 
@@ -579,7 +590,8 @@ module Woods
     end
 
     def perform_extract_all
-      profile_started = Process.clock_gettime(Process::CLOCK_MONOTONIC) if profiling?
+      profile = start_profile_run('full')
+      completed = false
       reset_git_capture
       setup_output_directory
       @results = {}
@@ -732,6 +744,7 @@ module Woods
       end
       profile_phase('source accounting') { @source_inputs.full_units(@results, consumers: @extractors) }
       Rails.logger.info '[Woods] Publishing generation...'
+      @js_registry_snapshot&.verify!
       published = publish_generation('full')
       # After the publish, and only when it succeeded: an obsolete writer
       # (lock taken over) never reaches the snapshot store.
@@ -739,9 +752,10 @@ module Woods
 
       profile_phase('summary') { log_summary }
 
+      completed = true
       @results
     ensure
-      log_profile_total('full', profile_started)
+      finish_profile_run('full', profile, error: completed ? @publication_error : ($ERROR_INFO || @publication_error))
     end
 
     # ══════════════════════════════════════════════════════════════════════
@@ -775,7 +789,8 @@ module Woods
     # @raise [Woods::ExtractionError] when boot-captured inputs require a fresh
     #   Rails process and full extraction instead of reusing this runtime
     def perform_extract_changed(changed_files)
-      profile_started = Process.clock_gettime(Process::CLOCK_MONOTONIC) if profiling?
+      profile = start_profile_run('incremental')
+      completed = false
       change_set = ChangeSet.new(paths: changed_files, root: Rails.root)
       require_relative 'input_rules'
       restart_paths = change_set.relative_paths.select { |path| InputRules.new.action(path) == :full }
@@ -789,6 +804,8 @@ module Woods
       affected_types = Set.new
       # Read before any unit is rewritten: the map the published units resolved against.
       @published_js_names = Extractors::JsModuleRegistry.published_names_for(payload_dir, change_set.relative_paths)
+
+      @js_registry_snapshot = new_js_snapshot if @published_js_names
 
       # Blast radius from the pre-change graph, bounded by
       # `incremental_blast_radius_depth` (nil = the unbounded closure).
@@ -815,38 +832,31 @@ module Woods
       end
 
       profile_phase('reconciliation') do
+        @reconcile_discovery_ran = false
         @hybrid_discovery_keys.each { |key| touched.merge(replace_type_wholesale(key, affected_types)) }
-        touched.merge(reconcile_class_based_types(affected_types))
-        touched.merge(reconcile_model_mixins(affected_types))
-        touched.merge(rerun_whole_app_extractors(change_set, affected_types))
+        first_reconciled = reconcile_class_based_types(affected_types)
+        touched.merge(first_reconciled)
+        mixin_touched = reconcile_model_mixins(affected_types)
+        touched.merge(mixin_touched)
+        whole_app_touched = rerun_whole_app_extractors(change_set, affected_types)
+        touched.merge(whole_app_touched)
         touched.merge(reannotate_packages(change_set, affected_types))
         pruned = prune_vanished_units(change_set, affected_types)
         touched.merge(pruned)
 
         # Reconcile once more, because pruning can un-know a class the first pass
-        # skipped. A class-based file moved between autoload directories with its
-        # constant unchanged is still registered under the old path when
-        # reconciliation runs, so it looks known and is not re-extracted; the
-        # prune that follows then removes it for its vanished path. This pass
-        # re-adds it in the same run (M1) instead of leaving the unit missing
-        # until some later run happens to notice. Idempotent when nothing was
-        # pruned: the discovery set is compared against the graph, so an
-        # already-registered class is skipped.
-        #
-        # But not everything pruning removed may come back. `except:` keeps the
-        # *deletion* shape pruned: without a reload, a constant outlives the file
-        # that defined it — so deleting `app/models/user.rb` prunes `User`, and
-        # this pass finds `User` still in `ActiveRecord::Base.descendants`.
-        # Re-registering it would pin the unit to a path that no longer exists,
-        # and nothing could ever remove it: the sweep excludes class-based units
-        # and no future change set names that path again. A resident daemon
-        # processing a batch before its reload hits this every time. What
-        # separates the two shapes is the filesystem — only pruned identifiers
-        # that a still-existing file in the change set actually declares are
-        # re-addable. See {#readdable_pruned_classes}.
-        touched.merge(reconcile_class_based_types(
-                        affected_types, except: pruned - readdable_pruned_classes(pruned, change_set)
-                      ))
+        # skipped (M1) and extracting newly discovered/reconciled classes can
+        # autoload additional descendants (e.g. association targets via
+        # `reflection.klass`), even when an extraction returns nil, rescues, or
+        # rewrites unchanged bytes. Skip only when nothing was pruned, no
+        # discovery-capable extraction ran, and no reconciliation step touched
+        # any unit.
+        unless pruned.empty? && !@reconcile_discovery_ran &&
+               first_reconciled.empty? && mixin_touched.empty? && whole_app_touched.empty?
+          touched.merge(reconcile_class_based_types(
+                          affected_types, except: pruned - readdable_pruned_classes(pruned, change_set)
+                        ))
+        end
         # Last: ownership is final only after every family reconciled.
         touched.merge(reconcile_owner_fallbacks(affected_types))
         touched.merge(prune_family_owned_poros(affected_types))
@@ -871,9 +881,11 @@ module Woods
 
       finalize_incremental_run(touched)
 
+      completed = true
       touched.to_a
     ensure
-      log_profile_total('incremental', profile_started)
+      finish_profile_run('incremental', profile,
+                         error: completed ? @publication_error : ($ERROR_INFO || @publication_error))
     end
 
     # ══════════════════════════════════════════════════════════════════════
@@ -908,7 +920,8 @@ module Woods
     #   extractor
     # @raise [ArgumentError] when no recognized key is given
     def refresh(*keys)
-      profile_started = Process.clock_gettime(Process::CLOCK_MONOTONIC) if profiling?
+      profile = start_profile_run('refresh')
+      completed = false
       keys = Array(keys).flatten.map(&:to_sym).uniq
       known, unknown = keys.partition { |key| EXTRACTORS.key?(key) }
       raise ArgumentError, "No known extractor in #{keys.inspect}" if known.empty?
@@ -919,6 +932,7 @@ module Woods
       known += TABLE_CONSUMER_EXTRACTORS if known.include?(:database_tables)
       known += JS_NAME_CONSUMER_EXTRACTORS if known.include?(:js_modules)
       known.uniq!
+      @js_registry_snapshot = new_js_snapshot if known.include?(:js_modules)
 
       raise_on_unreadable_schema!(known)
       affected_types = Set.new
@@ -935,10 +949,13 @@ module Woods
       profile_phase('type index') { affected_types.each { |type_key| regenerate_type_index(type_key) } }
       finalize_incremental_run(touched, reason: "refresh:#{known.sort.join(',')}")
 
+      completed = true
       { types: known, touched: touched.to_a, unknown: unknown }
     ensure
+      @js_registry_snapshot&.release_sources
       discard_unpromoted_stage
-      log_profile_total('refresh', profile_started)
+      finish_profile_run('refresh', profile,
+                         error: completed ? @publication_error : ($ERROR_INFO || @publication_error))
     end
 
     # The whole-app families a refresh re-runs with the named ones (#1124): each
@@ -1013,16 +1030,41 @@ module Woods
       @timing_collector ||= Extraction::ExtractorTimings.new
     end
 
-    # Whole-run wall time, including unprofiled setup and failed runs. This
-    # separate log family must never be added to the individual phase times.
-    def log_profile_total(name, started)
-      return unless started
+    # Start structured run profiling when WOODS_PROFILE=1 or WOODS_PROFILE_OUT
+    # is set. Returns nil and touches no clocks when profiling is disabled.
+    def start_profile_run(operation)
+      @last_profile = nil
+      @active_profile = nil
+      @publication_error = nil
+      @timing_collector = Extraction::ExtractorTimings.new
+      return nil unless profiling?
 
-      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+      @active_profile = Extraction::ProfileReport.new(operation: operation).start
+    end
+
+    # Finish structured run profiling, log whole-run wall time, and write the
+    # JSON report when WOODS_PROFILE_OUT is configured.
+    def finish_profile_run(name, profile, error: nil)
+      return unless profile
+
+      elapsed = profile.finish(extractor_timings: extractor_timings, error: error)
+      @last_profile = profile
+      @active_profile = nil
+      write_profile_report(profile)
       Rails.logger.info "[Woods] [profile total] #{name} in #{elapsed.round(2)}s"
     end
 
-    # Time one phase of a run and log how long it took, when WOODS_PROFILE=1.
+    def write_profile_report(profile)
+      path = profile_output_path
+      return unless path
+
+      profile.write_json(path)
+    rescue StandardError => e
+      Rails.logger.warn "[Woods] Failed to write profile report: #{e.class}"
+    end
+
+    # Time one phase of a run and log how long it took, when WOODS_PROFILE=1
+    # or WOODS_PROFILE_OUT is set.
     #
     # The per-extractor lines (see {#extract_all_sequential}) already report
     # extraction itself. Everything after it (the graph load, the analysis,
@@ -1034,12 +1076,16 @@ module Woods
     #
     # @param name [String] phase name, as it appears in the log line
     # @return [Object] whatever the block returned
-    def profile_phase(name)
+    def profile_phase(name, &block)
       return yield unless profiling?
 
-      start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      result = yield
-      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
+      if @active_profile
+        result, elapsed = @active_profile.measure_phase(name, &block)
+      else
+        start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        result = yield
+        elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
+      end
       Rails.logger.info "[Woods] [profile] #{name} in #{elapsed.round(2)}s"
       result
     end
@@ -1113,7 +1159,16 @@ module Woods
 
     # @return [Boolean] whether phase timing is enabled for this process
     def profiling?
-      ENV.fetch('WOODS_PROFILE', nil) == '1'
+      ENV.fetch('WOODS_PROFILE', nil) == '1' || !profile_output_path.nil?
+    end
+
+    # @return [String, nil] destination path for structured JSON profile output
+    def profile_output_path
+      raw = ENV.fetch('WOODS_PROFILE_OUT', nil)
+      return nil if raw.nil?
+
+      stripped = raw.strip
+      stripped.empty? ? nil : stripped
     end
 
     # Load the persisted graph and reset the per-run bookkeeping that the
@@ -1141,7 +1196,11 @@ module Woods
       graph_path = payload_dir.join('dependency_graph.json')
       ensure_incremental_baseline!(graph_path)
       profile_phase('previous graph load') do
-        @dependency_graph = DependencyGraph.from_h(JSON.parse(AtomicFile.read(graph_path))) if graph_path.exist?
+        graph_text = IndexFile.read_if_present(payload_dir, 'dependency_graph.json')
+        if graph_text
+          graph = Woods::IndexFile.parse_json(graph_text, 'dependency_graph.json', expect: Hash)
+          @dependency_graph = DependencyGraph.from_h(graph)
+        end
       end
 
       prepare_source_reference_baseline
@@ -1245,6 +1304,7 @@ module Woods
         write_manifest(incremental: true)
         write_structural_summary
       end
+      @js_registry_snapshot&.verify!
       publish_generation(reason)
 
       return unless Woods.configuration.enable_snapshots
@@ -1276,13 +1336,17 @@ module Woods
       # below names the generation the pointer will carry.
       payload = publishable_payload_name(generation)
       profile_phase('source verification') { write_source_inputs } if payload
+      # The index-relative name a failure below is reported on.
+      step = 'payloads/'
       profile_phase('payload sync') { sync_payload }
       PublicationSeam.reach(:before_promotion, @output_dir)
       marker = with_writer_fence do
         promote_payload(generation)
         PublicationSeam.reach(:promoted, @output_dir)
+        step = Generation::FILENAME
         published = profile_phase('publish') { generation.bump!(reason: reason, payload: payload) }
         PublicationSeam.reach(:marker_published, @output_dir)
+        step = 'payloads/'
         profile_phase('payload prune') { prune_payloads(published.number) }
         published
       end
@@ -1299,7 +1363,7 @@ module Woods
       # running.
       discard_unpromoted_stage
       @publication_error = Woods::ExtractionError.new(
-        "Could not publish generation for #{@output_dir} (#{e.class}: #{e.message}); " \
+        "Could not publish generation for #{@output_dir} (#{IndexFile.failure_summary(e, on: step)}); " \
         'the previous generation remains active'
       )
       Rails.logger.error "[Woods] #{@publication_error.message}"
@@ -1418,11 +1482,17 @@ module Woods
       Rails.logger.warn "[Woods] Could not remove unpublished stage #{@payload_dir}: #{e.message}"
     end
 
+    def new_js_snapshot
+      Extractors::JsModuleRegistry::Snapshot.new(Rails.root, source_limit: Extractors::JsModuleExtractor::MAX_SOURCE_BYTES)
+    end
+
     # Capture before eager loading or extraction; only an explicit fresh-launch
     # handoff can additionally establish the pre-Bundler/Rails boot boundary.
     def begin_source_inputs(operation)
+      @js_registry_snapshot = operation == 'full' ? new_js_snapshot : nil
       @failed_consumers = Set.new
       @source_reference_refreshed = Set.new
+      @schema_reads = Extractors::SchemaReads.new
       @source_reference_paths = nil
       @source_reference_occurrences = nil
       @source_reference_baseline = nil
@@ -1572,12 +1642,18 @@ module Woods
       PublicationSeam.reach(:staged, @output_dir)
     rescue Coordination::LockLostError, Woods::ExtractionError
       raise
+    rescue IndexFile::Refused => e
+      raise Woods::ExtractionError,
+            "Could not stage this run's payload: #{e.message}. Woods never reads, copies or writes through a " \
+            'symbolic link or special file below the index, or from a payload outside it. Remove that entry ' \
+            'from the index directory, then run again.',
+            cause: nil
     rescue StandardError => e
       if strict && marker&.payload
-        raise Woods::ExtractionError, <<~MSG.tr("\n", ' ').strip
+        raise Woods::ExtractionError, <<~MSG.tr("\n", ' ').strip, cause: IndexFile.failure_cause(e)
           Could not open a payload directory for this incremental run
-          (#{e.class}: #{e.message}), and generation #{marker.number}'s payload
-          lives in #{marker.payload} rather than the flat output root. An
+          (#{IndexFile.failure_summary(e, on: 'payloads/')}), and generation #{marker.number}'s payload
+          lives in the directory generation.json names (its `payload` field) rather than the flat output root. An
           incremental run only writes the units it touched, so publishing flat
           here would produce an index missing every untouched unit. Fix the
           underlying filesystem issue (permissions, free space, a broken
@@ -1589,9 +1665,9 @@ module Woods
       raise_payload_open_failure(e, marker) unless flat_fallback_allowed?
 
       Rails.logger.warn(
-        "[Woods] Could not open a payload directory (#{e.class}: #{e.message}). WOODS_ALLOW_FLAT_FALLBACK=1 is " \
-        'set, so this full extraction publishes flat into the output root. That publish is not atomic: ' \
-        'readers can see a mix of old and new files while it runs.'
+        "[Woods] Could not open a payload directory (#{IndexFile.failure_summary(e, on: 'payloads/')}). " \
+        'WOODS_ALLOW_FLAT_FALLBACK=1 is set, so this full extraction publishes flat into the output root. ' \
+        'That publish is not atomic: readers can see a mix of old and new files while it runs.'
       )
       @payload_dir = nil
       @payload_generation = nil
@@ -1625,9 +1701,9 @@ module Woods
     #
     # @raise [Woods::ExtractionError] always
     def raise_payload_open_failure(error, marker)
-      raise Woods::ExtractionError, <<~MSG.tr("\n", ' ').strip
+      raise Woods::ExtractionError, <<~MSG.tr("\n", ' ').strip, cause: IndexFile.failure_cause(error)
         Could not open a payload directory for this full extraction
-        (#{error.class}: #{error.message}). Generation #{marker&.number} stays
+        (#{IndexFile.failure_summary(error, on: 'payloads/')}). Generation #{marker&.number} stays
         published. Fix the underlying filesystem issue (permissions, free
         space, a broken mount) and run again. To publish a flat index into
         the output root anyway, accepting that the publish is not atomic, set
@@ -1771,8 +1847,8 @@ module Woods
       directory = @output_dir.join(name)
       unless directory.directory?
         raise Woods::ExtractionError, <<~MSG.tr("\n", ' ').strip
-          The published generation names payload directory #{directory},
-          which is missing. An incremental run builds on that payload, so
+          The payload directory generation.json names (its `payload` field)
+          under #{@output_dir} is missing. An incremental run builds on that payload, so
           running it here would publish an index without every unit it did
           not touch. Run a full `woods:extract` to rebuild the index.
         MSG
@@ -1780,7 +1856,8 @@ module Woods
       return if directory.join('dependency_graph.json').file?
 
       raise Woods::ExtractionError, <<~MSG.tr("\n", ' ').strip
-        The published payload directory #{directory} holds no
+        The payload directory generation.json names (its `payload` field)
+        under #{@output_dir} holds no
         dependency_graph.json. An incremental run computes what changed from
         that graph, so running it here would publish an index without the
         edges and units it did not touch. Run a full `woods:extract` to
@@ -1830,12 +1907,14 @@ module Woods
     def seed_payload(marker, rewritten_dirs: [], strict: false)
       # An empty name joins to the output root itself, which holds payloads/.
       named = marker.payload && !marker.payload.empty?
-      if named && (source = contained_payload_source(marker.payload))
+      # The seed source must resolve inside the index root, as for every
+      # read ({IndexFile.contained_directory}); clone then judges each entry.
+      if named && (source = IndexFile.contained_directory(@output_dir, marker.payload))
         @payload_store.clone(source, @payload_dir, without_json: rewritten_dirs)
       elsif strict && marker.payload
         raise Woods::ExtractionError,
-              "Generation #{marker.number} names payload #{marker.payload}, which is missing or outside " \
-              'the index root. Run a full `woods:extract` to rebuild the index.'
+              "Generation #{marker.number} names a payload directory (generation.json `payload`) that went " \
+              'missing before this run could seed from it. Run a full `woods:extract` to rebuild the index.'
       else
         # A flat root is seeded once, on the first payload-publishing run.
         seed_payload_from_flat_root
@@ -1892,13 +1971,23 @@ module Woods
     # the only other file-level linker, never reached it.
     #
     # @return [void]
+    #
+    # Each entry is judged by +lstat+: a directory is cloned, a regular file
+    # linked or copied, and a symbolic link or special file refused
+    # ({PayloadStore#link_or_copy}), never followed.
+    #
+    # @raise [IndexFile::Refused] for a symlink or special file among the entries
     def seed_payload_from_flat_root
       (PAYLOAD_FILES + payload_entry_dirs).each do |entry|
         source = @output_dir.join(entry)
-        next unless source.exist?
-
-        @payload_store.clone(source, @payload_dir.join(entry)) if source.directory?
-        @payload_store.link_or_copy(source, @payload_dir.join(entry)) if source.file?
+        stat = File.lstat(source)
+        if stat.directory?
+          @payload_store.clone(source, @payload_dir.join(entry))
+        else
+          @payload_store.link_or_copy(source, @payload_dir.join(entry), stat: stat)
+        end
+      rescue Errno::ENOENT
+        next
       end
     end
 
@@ -1989,7 +2078,7 @@ module Woods
       end
       @payload_store.sweep_abandoned_stages if @writer_lock
     rescue StandardError => e
-      Rails.logger.warn "[Woods] Payload retention failed: #{e.message}"
+      Rails.logger.warn "[Woods] Payload retention failed: #{IndexFile.failure_detail(e, on: 'payloads/')}"
     end
 
     # @return [Integer] how many payload generations to keep on disk
@@ -2016,7 +2105,7 @@ module Woods
       @graph_analysis = build_graph_analyzer.analyze
       write_graph_analysis
     rescue StandardError => e
-      Rails.logger.error "[Woods] Incremental graph analysis failed: #{e.message}"
+      Rails.logger.error "[Woods] Incremental graph analysis failed: #{IndexFile.failure_detail(e)}"
       raise
     end
 
@@ -2131,7 +2220,7 @@ module Woods
         Rails.logger.info "[Woods] Extracting #{type}..."
         start_time = Time.current
 
-        extractor = share_source_collector(extractor_class.new)
+        extractor = configure_extractor(extractor_class.new)
         @extractors[type] = extractor
         units = timing_collector.time(type) { extractor.extract_all }
 
@@ -2152,6 +2241,7 @@ module Woods
     # - ModelNameCache is pre-computed before threads start (avoids ||= race)
     # - Each extractor type gets its own extractor instance
     # - The one shared parser, {#source_collector}, serializes its own calls
+    # - The shared JavaScript registry snapshot serializes its initial load
     # - Results collected via Mutex-protected Hash
     # - DependencyGraph registration is sequential (post-join)
     # - The pool is no wider than the ActiveRecord connections free at
@@ -2188,7 +2278,7 @@ module Woods
             Rails.logger.info "[Woods] [Thread] Extracting #{type}..."
             start_time = Time.current
 
-            extractor = share_source_collector(extractor_class.new)
+            extractor = configure_extractor(extractor_class.new)
             results_mutex.synchronize { @extractors[type] = extractor }
 
             units = with_worker_connection { timing_collector.time(type) { extractor.extract_all } }
@@ -2198,7 +2288,7 @@ module Woods
 
             results_mutex.synchronize { @results[type] = units }
           rescue StandardError => e
-            Rails.logger.error "[Woods] [Thread] #{type} failed: #{e.message}"
+            Rails.logger.error "[Woods] [Thread] #{type} failed: #{IndexFile.failure_detail(e)}"
             results_mutex.synchronize { failures << [type, e] }
           end
         end
@@ -2511,14 +2601,15 @@ module Woods
       flows = payload_dir.join('flows')
       changed = flows.exist?
       FileUtils.remove_entry(flows) if changed
-      controllers = payload_dir.join('controllers')
-      return changed unless controllers.directory?
+      controllers = IndexFile.directory(payload_dir, 'controllers')
+      return changed unless controllers
 
       annotated = false
       controllers.children.sort.each do |file|
         next unless file.extname == '.json' && file.basename.to_s != '_index.json'
 
-        data = JSON.parse(AtomicFile.read(file))
+        data = Woods::IndexFile.parse_json(IndexFile.read(payload_dir, File.join('controllers', file.basename.to_s)),
+                                           File.join('controllers', file.basename.to_s), expect: Hash)
         next unless data.fetch('metadata', {}).key?('flow_paths')
 
         data['metadata'].delete('flow_paths')
@@ -2719,15 +2810,18 @@ module Woods
     # @return [Set<String>] the verdicts the seeded payload carries
     # @raise [Woods::ExtractionError] when they are present but unreadable
     def previous_top_level_constants
-      path = payload_dir.join(FlowAssembler::TOP_LEVEL_CONSTANTS_PATH)
-      return Set.new unless path.exist?
+      text = IndexFile.read_if_present(payload_dir, FlowAssembler::TOP_LEVEL_CONSTANTS_PATH)
+      return Set.new unless text
 
-      names = FlowAssembler.published_names(JSON.parse(AtomicFile.read(path)))
+      names = FlowAssembler.published_names(JSON.parse(text))
       raise Woods::ExtractionError, 'previous flows/top_level_constants.json does not list constant names' unless names
 
       names.to_set
     rescue JSON::ParserError => e
-      raise Woods::ExtractionError, "previous flows/top_level_constants.json does not parse: #{e.message}"
+      raise Woods::ExtractionError, "previous flows/top_level_constants.json does not parse: #{e.class}", cause: nil
+    rescue IndexFile::Refused => e
+      raise Woods::ExtractionError, "previous flows/top_level_constants.json cannot be read: #{e.message}",
+            cause: nil
     end
 
     # Controllers whose previous flows call a receiver whose verdict changed,
@@ -2802,12 +2896,14 @@ module Woods
     def previous_flow_index_entries
       return @previous_flow_index_entries if @previous_flow_index_entries
 
-      index_path = payload_dir.join('flows', 'flow_index.json')
-      raise Woods::ExtractionError, 'flows/ is populated but flow_index.json is missing' unless index_path.exist?
+      text = IndexFile.read_if_present(payload_dir, 'flows/flow_index.json')
+      raise Woods::ExtractionError, 'flows/ is populated but flow_index.json is missing' unless text
 
-      @previous_flow_index_entries = JSON.parse(AtomicFile.read(index_path))
+      @previous_flow_index_entries = Woods::IndexFile.parse_json(text, 'flows/flow_index.json', expect: Hash)
     rescue JSON::ParserError => e
-      raise Woods::ExtractionError, "previous flow_index.json does not parse: #{e.message}"
+      raise Woods::ExtractionError, "previous flow_index.json does not parse: #{e.class}", cause: nil
+    rescue IndexFile::Refused => e
+      raise Woods::ExtractionError, "previous flow_index.json cannot be read: #{e.message}", cause: nil
     end
 
     # Rehydrate one unit from its payload JSON for the incremental flow
@@ -2820,10 +2916,11 @@ module Woods
     # @raise [Woods::ExtractionError] when the unit JSON does not parse —
     #   skipping it would publish annotations against stale state
     def unit_from_payload(type_key, identifier)
-      path = payload_dir.join(type_key.to_s, collision_safe_filename(identifier))
-      return unless File.exist?(path)
+      text = IndexFile.read_if_present(payload_dir, File.join(type_key.to_s, collision_safe_filename(identifier)))
+      return unless text
 
-      data = JSON.parse(AtomicFile.read(path))
+      data = Woods::IndexFile.parse_json(text, File.join(type_key.to_s, collision_safe_filename(identifier)),
+                                         expect: Hash)
       unit = ExtractedUnit.new(
         type: data['type'],
         identifier: data['identifier'] || identifier,
@@ -2832,8 +2929,9 @@ module Woods
       unit.metadata = data['metadata'] || {}
       unit.source_code = data['source_code']
       unit
-    rescue JSON::ParserError => e
-      raise Woods::ExtractionError, "could not rehydrate #{identifier} for flow refresh: #{e.message}"
+    rescue JSON::ParserError, IndexFile::Refused => e
+      raise Woods::ExtractionError,
+            "could not rehydrate #{identifier} for flow refresh: #{IndexFile.failure_detail(e)}", cause: nil
     end
 
     # Write metadata[:flow_paths] into the re-extracted controllers' unit
@@ -2849,9 +2947,10 @@ module Woods
     def patch_flow_annotations(annotations)
       annotations.each_with_object(Set.new) do |(identifier, flow_paths), written|
         path = payload_dir.join('controllers', collision_safe_filename(identifier))
-        next unless File.exist?(path)
+        text = IndexFile.read_if_present(payload_dir, File.join('controllers', path.basename.to_s))
+        next unless text
 
-        data = JSON.parse(AtomicFile.read(path))
+        data = Woods::IndexFile.parse_json(text, File.join('controllers', path.basename.to_s), expect: Hash)
         before = JSON.generate(data)
 
         metadata = (data['metadata'] ||= {})
@@ -2888,7 +2987,7 @@ module Woods
     # @raise [Woods::ExtractionError] when authoritative flow state is
     #   missing or corrupt
     def sweep_orphaned_flow_files
-      flows_dir = payload_dir.join('flows')
+      flows_dir = writable_payload_directory('flows', create: false)
       return unless flows_dir.directory?
 
       index_path = flows_dir.join('flow_index.json')
@@ -2912,9 +3011,12 @@ module Woods
     # @return [Array<String>] the referenced document paths
     # @raise [Woods::ExtractionError] when the index does not parse
     def parse_flow_index_for_sweep(index_path)
-      JSON.parse(AtomicFile.read(index_path)).values
+      text = IndexFile.read(payload_dir, payload_relative(index_path))
+      Woods::IndexFile.parse_json(text, 'flows/flow_index.json', expect: Hash).values
     rescue JSON::ParserError => e
-      raise Woods::ExtractionError, "flow_index.json does not parse: #{e.message}"
+      raise Woods::ExtractionError, "flow_index.json does not parse: #{e.class}", cause: nil
+    rescue IndexFile::Refused => e
+      raise Woods::ExtractionError, "flow_index.json cannot be read: #{e.message}", cause: nil
     end
 
     # ──────────────────────────────────────────────────────────────────────
@@ -3140,7 +3242,8 @@ module Woods
     # @param type_dir [String] the extractor key directory it lives in
     # @return [String, nil] the identifier when the file was rewritten
     def reannotate_unit_file(file, type_dir)
-      data = JSON.parse(AtomicFile.read(file))
+      relative = File.join(type_dir, File.basename(file))
+      data = Woods::IndexFile.parse_json(IndexFile.read(payload_dir, relative), relative, expect: Hash)
       relative_path = data['file_path']
       return nil if relative_path.nil? || relative_path.start_with?('/')
 
@@ -3162,7 +3265,7 @@ module Woods
       @dependency_graph.annotate(identifier, type: type, package: package)
       identifier
     rescue JSON::ParserError => e
-      Rails.logger.warn "[Woods] Could not re-annotate package on #{file}: #{e.message}"
+      Rails.logger.warn "[Woods] Could not re-annotate package on #{payload_relative(file)}: #{e.class}"
       nil
     end
 
@@ -3236,9 +3339,10 @@ module Woods
     # @return [Boolean] true when the file already holds exactly these bytes,
     #   the `extracted_at` stamp aside
     def identical_on_disk?(path, payload)
-      return false unless File.exist?(path)
+      text = IndexFile.read_file_if_present(path)
+      return false unless text
 
-      mask_extracted_at(AtomicFile.read(path).b) == mask_extracted_at(payload.b)
+      mask_extracted_at(text.b) == mask_extracted_at(payload.b)
     rescue StandardError
       # An unreadable or half-written file is not a match; fall through and
       # rewrite it.
@@ -3350,10 +3454,21 @@ module Woods
     # Output Writers
     # ──────────────────────────────────────────────────────────────────────
 
+    # @param relative [String] a directory below {#payload_dir}
+    # @param create [Boolean] create it when missing; false for a caller that
+    #   only removes files from it
+    # @return [Pathname] the directory, created only where every component is a real directory
+    # @raise [Woods::ExtractionError] for a directory link below the payload
+    def writable_payload_directory(relative, create: true)
+      IndexFile.writable_directory(payload_dir, relative, create: create)
+    rescue IndexFile::Refused => e
+      raise Woods::ExtractionError, "cannot write #{relative}/: #{e.message}", cause: nil
+    end
+
     def write_results
       replace_existing = @payload_dir.nil?
       @results.each do |type, units|
-        type_dir = payload_dir.join(type.to_s)
+        type_dir = writable_payload_directory(type.to_s)
 
         units.each do |unit|
           AtomicFile.write(
@@ -3420,7 +3535,7 @@ module Woods
     # @return [void]
     def sweep_orphaned_unit_files
       @results.each do |type, units|
-        type_dir = payload_dir.join(type.to_s)
+        type_dir = writable_payload_directory(type.to_s, create: false)
         next unless type_dir.directory?
 
         keep = units.to_set { |unit| collision_safe_filename(unit.identifier) }
@@ -3437,7 +3552,7 @@ module Woods
       # would trade orphaned files for a lost index. Error, not warn: the
       # files this leaves behind are exactly what the next incremental run's
       # disk glob resurrects.
-      Rails.logger.error "[Woods] Orphaned-unit sweep failed: #{e.message}"
+      Rails.logger.error "[Woods] Orphaned-unit sweep failed: #{IndexFile.failure_detail(e)}"
     end
 
     # Build the `_index.json` entry list for a set of in-memory units.
@@ -3491,7 +3606,7 @@ module Woods
     #
     # @return [String] hex SHA256 of dependency_graph.json
     def graph_sha
-      @graph_sha || Digest::SHA256.hexdigest(AtomicFile.read(payload_dir.join('dependency_graph.json')))
+      @graph_sha || Digest::SHA256.hexdigest(IndexFile.read(payload_dir, 'dependency_graph.json'))
     end
 
     # Swept Ruby files that produced no unit, with reasons. A pure function of
@@ -3515,12 +3630,12 @@ module Woods
     def published_namespace_files
       return nil unless defined?(Rails) && Rails.respond_to?(:root) && Rails.root
 
-      graph_path = payload_dir.join('dependency_graph.json')
-      return nil unless graph_path.file?
+      text = IndexFile.read_if_present(payload_dir, 'dependency_graph.json')
+      return nil unless text
 
-      published = JSON.parse(AtomicFile.read(graph_path))
-      published.is_a?(Hash) && published['namespace_files'].is_a?(Hash) ? published['namespace_files'] : {}
-    rescue JSON::ParserError, IOError, SystemCallError
+      published = IndexFile.parse_json(text, 'dependency_graph.json', expect: Hash)
+      published['namespace_files'].is_a?(Hash) ? published['namespace_files'] : {}
+    rescue JSON::ParserError, IOError, SystemCallError, IndexFile::Refused
       nil
     end
 
@@ -3652,16 +3767,18 @@ module Woods
         directory.join('_index.json') if directory.directory? && directory.join('_index.json').file?
       end
       @persisted_index_stats ||= paths.each_with_object({}) do |path, stats|
-        entries = JSON.parse(AtomicFile.read(path))
+        relative = payload_relative(path)
+        entries = Woods::IndexFile.parse_json(IndexFile.read(payload_dir, relative), relative, expect: Array)
         stats[File.basename(File.dirname(path)).to_sym] = {
           count: entries.size,
           chunks: entries.sum { |entry| entry['chunk_count'].to_i },
           namespaces: namespace_histogram(entries.map { |entry| entry['namespace'] })
         }
-      rescue JSON::ParserError => e
+      rescue JSON::ParserError, IndexFile::Refused => e
         type = File.basename(File.dirname(path))
         Rails.logger.warn(
-          "[Woods] Skipping unreadable #{type}/_index.json in manifest counts and summary totals: #{e.message}"
+          "[Woods] Skipping unreadable #{type}/_index.json in manifest counts and summary totals: " \
+          "#{IndexFile.failure_detail(e)}"
         )
       end
     end
@@ -3677,10 +3794,10 @@ module Woods
     def capture_snapshot
       return unless Woods.configuration.enable_snapshots
 
-      manifest_path = payload_dir.join('manifest.json')
-      return unless manifest_path.exist?
+      manifest_text = IndexFile.read_if_present(payload_dir, 'manifest.json')
+      return unless manifest_text
 
-      manifest = JSON.parse(AtomicFile.read(manifest_path))
+      manifest = Woods::IndexFile.parse_json(manifest_text, 'manifest.json', expect: Hash)
       # Snapshots are keyed on the commit SHA — an unresolvable provenance
       # ("unknown", see GitProvenance/#137) must not key or collide a snapshot.
       git_sha = manifest['git_sha']
@@ -3694,7 +3811,7 @@ module Woods
       store.capture(manifest, unit_hashes)
       Rails.logger.info "[Woods] Snapshot captured for #{manifest['git_sha'][0..7]}"
     rescue StandardError => e
-      Rails.logger.error "[Woods] Snapshot capture failed (#{e.class}): #{e.message}"
+      Rails.logger.error "[Woods] Snapshot capture failed (#{e.class}): #{IndexFile.failure_detail(e)}"
     end
 
     # {#capture_snapshot} for a run that has just published, inside the
@@ -3716,9 +3833,12 @@ module Woods
       require_relative 'db/migrator'
       require_relative 'temporal/snapshot_store'
 
+      Temporal::SnapshotStore::DATABASE_FILES.each { |name| IndexFile.regular_file?(@output_dir, name, writable: true) }
       db_path = @output_dir.join('woods.sqlite3')
       db = SQLite3::Database.new(db_path.to_s)
       db.results_as_hash = true
+      db.busy_timeout = Db::Migrator::DEFAULT_BUSY_TIMEOUT_MS
+      db.extended_result_codes = true if db.respond_to?(:extended_result_codes=)
 
       Db::Migrator.new(connection: db).migrate!
       Temporal::SnapshotStore.new(connection: db)
@@ -3866,11 +3986,13 @@ module Woods
       entries = type_dir.children.sort.filter_map do |file|
         next unless file.extname == '.json' && file.basename.to_s != '_index.json'
 
-        bytes = AtomicFile.read(file)
+        bytes = IndexFile.read(payload_dir, payload_relative(file))
         digest = Digest::SHA256.digest(bytes)
         name = file.basename.to_s
         digest_was, entry = remembered[name]
-        entry = type_index_entry(JSON.parse(bytes)) unless digest_was == digest
+        unless digest_was == digest
+          entry = type_index_entry(Woods::IndexFile.parse_json(bytes, payload_relative(file), expect: Hash))
+        end
         current[name] = [digest, entry]
         entry
       end
@@ -3991,11 +4113,11 @@ module Woods
       @incremental_extractors ||= {}
       return @incremental_extractors[key] if @incremental_extractors.key?(key)
 
-      @incremental_extractors[key] = EXTRACTORS[key]&.new&.then { |extractor| share_source_collector(extractor) }
+      @incremental_extractors[key] = EXTRACTORS[key]&.new&.then { |extractor| configure_extractor(extractor) }
     rescue StandardError => e
       (@failed_consumers ||= Set.new).add(key)
       @source_inputs&.unverified("extractor:#{key}")
-      Rails.logger.warn "[Woods] Could not build #{key} extractor: #{e.message}"
+      Rails.logger.warn "[Woods] Could not build #{key} extractor: #{IndexFile.failure_detail(e)}"
       @incremental_extractors[key] = nil
     end
 
@@ -4007,9 +4129,11 @@ module Woods
       @source_collector ||= SourceReferences::MemoCollector.new
     end
 
-    def share_source_collector(extractor)
+    def configure_extractor(extractor)
+      extractor.schema_reads = @schema_reads if @schema_reads && extractor.respond_to?(:schema_reads=)
       extractor.collector = source_collector if extractor.respond_to?(:collector=)
       extractor.concern_classification = concern_classification if extractor.respond_to?(:concern_classification=)
+      extractor.js_registry_snapshot = @js_registry_snapshot if extractor.respond_to?(:js_registry_snapshot=)
       extractor
     end
 
@@ -4072,22 +4196,25 @@ module Woods
       key = TYPE_TO_EXTRACTOR_KEY[type]
       return nil unless key
 
-      path = payload_dir.join(key.to_s, collision_safe_filename(identifier))
-      File.exist?(path) ? JSON.parse(AtomicFile.read(path)) : nil
-    rescue JSON::ParserError, SystemCallError, EncodingError
+      text = IndexFile.read_if_present(payload_dir, File.join(key.to_s, collision_safe_filename(identifier)))
+      text && Woods::IndexFile.parse_json(text, File.join(key.to_s, collision_safe_filename(identifier)), expect: Hash)
+    rescue JSON::ParserError, SystemCallError, EncodingError, IndexFile::Refused
       nil
     end
 
     # @return [Array<Hash>] every published unit of a type
-    # @raise [JSON::ParserError, SystemCallError] when one cannot be read
+    # @raise [JSON::ParserError, IOError] when one cannot be read, or the
+    #   index read refuses it ({IndexFile})
     def published_units_of(type)
-      directory = payload_dir.join(TYPE_TO_EXTRACTOR_KEY.fetch(type).to_s)
-      return [] unless directory.directory?
+      key = TYPE_TO_EXTRACTOR_KEY.fetch(type).to_s
+      directory = IndexFile.directory(payload_dir, key)
+      return [] unless directory
 
       directory.children.sort.filter_map do |file|
         next unless file.extname == '.json' && file.basename.to_s != '_index.json'
 
-        data = JSON.parse(AtomicFile.read(file))
+        data = Woods::IndexFile.parse_json(IndexFile.read(payload_dir, File.join(key, file.basename.to_s)),
+                                           File.join(key, file.basename.to_s), expect: Hash)
         data if data['type'].to_s == type.to_s
       end
     end
@@ -4263,7 +4390,8 @@ module Woods
       Array(result).compact
     rescue StandardError => e
       @source_inputs&.unverified("extractor:#{rule.extractor_key}")
-      Rails.logger.warn "[Woods] #{rule.extractor_key} re-extraction of #{absolute_path} failed: #{e.message}"
+      Rails.logger.warn "[Woods] #{rule.extractor_key} re-extraction of #{absolute_path} failed: " \
+                        "#{IndexFile.failure_detail(e)}"
       # `nil`, not `[]`. The caller treats an empty result as "this path defines
       # nothing any more" and prunes the units previously registered to it — so
       # returning [] here turns a *transient* failure (a watcher batch catching
@@ -4316,9 +4444,14 @@ module Woods
     def reconcile_class_based_types(affected_types, except: nil)
       touched = Set.new
       excluded = except&.to_set || Set.new
+      # Construct all class-based extractors before snapshotting any
+      # discoverable_classes: GraphQLExtractor#initialize runs runtime schema
+      # discovery and may autoload model constants after :models would otherwise
+      # have snapshotted its descendants.
+      extractors = CLASS_BASED_DISCOVERY.each_key.with_object({}) { |key, map| map[key] = extractor_for(key) }
 
       CLASS_BASED_DISCOVERY.each do |key, spec|
-        extractor = extractor_for(key)
+        extractor = extractors[key]
         next unless extractor.respond_to?(:discoverable_classes)
 
         discovered = extractor.discoverable_classes.reject { |k| k.name.nil? }
@@ -4354,6 +4487,7 @@ module Woods
         expected = extractor.runtime_unit_type(klass)
         next if previous.empty? || !expected || previous == [expected]
 
+        @reconcile_discovery_ran = true
         unit = extractor.extract_from_runtime_type(klass)
         source_consumer_failed?(:graphql, extractor)
         next unless unit
@@ -4411,7 +4545,7 @@ module Woods
       # A failure here must not turn a deletion into a resurrection: the
       # empty set keeps every pruned identifier excluded, which is the
       # pre-M1 behavior.
-      Rails.logger.warn "[Woods] Could not determine re-addable pruned classes: #{e.message}"
+      Rails.logger.warn "[Woods] Could not determine re-addable pruned classes: #{IndexFile.failure_detail(e)}"
       Set.new
     end
 
@@ -4436,12 +4570,13 @@ module Woods
       new_classes = discovered.reject { |k| known.include?(k.name) || excluded.include?(k.name) }
       return Set.new if new_classes.empty?
 
+      @reconcile_discovery_ran = true
       units = timing_collector.time(key) do
         new_classes.filter_map do |klass|
           extractor_for(key).public_send(spec[:method], klass)
         rescue StandardError => e
           @source_inputs&.unverified("extractor:#{key}")
-          Rails.logger.warn "[Woods] #{key} extraction of #{klass} failed: #{e.message}"
+          Rails.logger.warn "[Woods] #{key} extraction of #{klass} failed: #{IndexFile.failure_detail(e)}"
           nil
         end
       end
@@ -4575,8 +4710,11 @@ module Woods
       keys += ROUTE_CONSUMER_EXTRACTORS if keys.include?(:routes)
       table_triggered = keys.include?(:database_tables)
       keys = table_rerun_keys(keys, change_set) if table_triggered
-      if keys.include?(:js_modules) && Extractors::JsModuleRegistry.names_changed?(@published_js_names)
-        keys += JS_NAME_CONSUMER_EXTRACTORS
+      if keys.include?(:js_modules)
+        names_changed = Extractors::JsModuleRegistry.names_changed?(@published_js_names) do
+          @js_registry_snapshot.registry
+        end
+        keys += JS_NAME_CONSUMER_EXTRACTORS if names_changed
       end
       # A routes re-run replaces every controller, and a flow document
       # carries the route itself, which no dependency edge connects to the
@@ -4588,6 +4726,7 @@ module Woods
       # copy taken before them afterwards.
       @published_table_units = nil
 
+      @reconcile_discovery_ran = true unless keys.empty?
       touched = keys.each_with_object(Set.new) do |key, acc|
         acc.merge(replace_type_wholesale(key, affected_types))
       end
@@ -4632,7 +4771,7 @@ module Woods
       keys + (TABLE_CONSUMER_EXTRACTORS - [:external_consumers])
     rescue StandardError => e
       # An unreadable catalog or index re-runs everything, as before.
-      Rails.logger.warn "[Woods] Table ownership comparison failed (#{e.class}): #{e.message}"
+      Rails.logger.warn "[Woods] Table ownership comparison failed (#{e.class}): #{IndexFile.failure_detail(e)}"
       table_family
     end
 
@@ -4678,13 +4817,17 @@ module Woods
     end
 
     def read_published_table_units
-      directory = payload_dir.join(TYPE_TO_EXTRACTOR_KEY.fetch(:database_table).to_s)
-      return nil unless directory.directory?
+      key = TYPE_TO_EXTRACTOR_KEY.fetch(:database_table).to_s
+      directory = IndexFile.directory(payload_dir, key)
+      return nil unless directory
 
       directory.children.sort.filter_map do |file|
-        JSON.parse(AtomicFile.read(file)) if file.extname == '.json' && file.basename.to_s != '_index.json'
+        next unless file.extname == '.json' && file.basename.to_s != '_index.json'
+
+        relative = File.join(key, file.basename.to_s)
+        Woods::IndexFile.parse_json(IndexFile.read(payload_dir, relative), relative, expect: Hash)
       end
-    rescue JSON::ParserError, SystemCallError, EncodingError
+    rescue JSON::ParserError, SystemCallError, EncodingError, IndexFile::Refused
       nil
     end
 
@@ -4712,6 +4855,7 @@ module Woods
         current = @dependency_graph.dependencies_of(identifier, via: :table, type: :model).sort
         next if current == Array(catalog.for_model(klass)&.identifier)
 
+        @reconcile_discovery_ran = true
         moved.add(identifier) if re_extract_unit_of_type(identifier, :model, affected_types)
       end
       Rails.logger.info "[Woods] Model table edges reconciled: #{touched.size} model(s) re-extracted"
@@ -4784,10 +4928,10 @@ module Woods
       raise
     rescue StandardError => e
       if @wholesale_mutations.to_i.positive?
-        raise Woods::ExtractionError, <<~MSG.tr("\n", ' ').strip
+        raise Woods::ExtractionError, <<~MSG.tr("\n", ' ').strip, cause: IndexFile.failure_cause(e)
           Wholesale re-run of #{key} failed after this run had already
           registered, written, or removed #{@wholesale_mutations} unit
-          artifact(s) (#{e.class}: #{e.message}). Continuing would publish a
+          artifact(s) (#{IndexFile.failure_summary(e)}). Continuing would publish a
           generation whose dependency graph disagrees with the unit files on
           disk, so the run aborts before publication and the previous
           generation stays resolved.
@@ -4796,7 +4940,7 @@ module Woods
 
       (@failed_consumers ||= Set.new).add(key)
       @source_inputs&.unverified("extractor:#{key}")
-      Rails.logger.error "[Woods] Wholesale re-run of #{key} failed: #{e.message}"
+      Rails.logger.error "[Woods] Wholesale re-run of #{key} failed: #{IndexFile.failure_detail(e)}"
       Set.new
     end
 
@@ -5160,15 +5304,22 @@ module Woods
       ExtractedForm.before_tables(data, reference_edges: reference_edges)
     end
 
+    # @param path [Pathname, String] a path built under {#payload_dir}
+    # @return [String] the path relative to it, for {IndexFile}
+    def payload_relative(path)
+      Pathname.new(path.to_s).relative_path_from(Pathname.new(payload_dir.to_s)).to_s
+    end
+
     # @return [String, nil] the published unit's {ExtractedForm.before_tables};
     #   nil when the file is missing, unreadable, or disagrees with its
     #   reference ownership
     def published_extracted_form(path, unit, reconciled: false)
-      return nil unless File.exist?(path)
+      text = IndexFile.read_if_present(payload_dir, payload_relative(path))
+      return nil unless text
 
       key = [unit.type.to_s, unit.identifier]
-      extracted_form_for_comparison(JSON.parse(AtomicFile.read(path)), reconciled,
-                                    reference_edges: reference_additions[key])
+      published = Woods::IndexFile.parse_json(text, payload_relative(path), expect: Hash)
+      extracted_form_for_comparison(published, reconciled, reference_edges: reference_additions[key])
     rescue StandardError
       nil
     end
@@ -5264,7 +5415,7 @@ module Woods
 
       if extractor_key
         affected_types&.add(extractor_key)
-        path = payload_dir.join(extractor_key.to_s, collision_safe_filename(identifier))
+        path = writable_payload_directory(extractor_key.to_s, create: false).join(collision_safe_filename(identifier))
         # Marked BEFORE the removal, same ordering as the write half: a
         # rm_f that fails part-way (or a failure immediately after it) must
         # not leave the counter at zero while the file is already gone. See
@@ -5372,9 +5523,10 @@ module Woods
       return false unless extractor_key
 
       path = payload_dir.join(extractor_key.to_s, collision_safe_filename(identifier))
-      return false unless File.exist?(path)
+      text = IndexFile.read_if_present(payload_dir, File.join(extractor_key.to_s, path.basename.to_s))
+      return false unless text
 
-      data = JSON.parse(AtomicFile.read(path))
+      data = Woods::IndexFile.parse_json(text, File.join(extractor_key.to_s, path.basename.to_s), expect: Hash)
       # Serialized comparison, not `data.dup`: the git patch mutates the
       # nested metadata hash in place, which a shallow copy would follow.
       before = JSON.generate(data)
@@ -5405,7 +5557,7 @@ module Woods
       affected_types&.add(extractor_key)
       true
     rescue JSON::ParserError => e
-      Rails.logger.warn "[Woods] Could not finalize #{identifier}: #{e.message}"
+      Rails.logger.warn "[Woods] Could not finalize #{payload_relative(path)}: #{e.class}"
       false
     end
 
@@ -5467,7 +5619,7 @@ module Woods
 
       git_capture.file_facts(paths.uniq)
     rescue StandardError => e
-      Rails.logger.warn "[Woods] Incremental git enrichment failed: #{e.message}"
+      Rails.logger.warn "[Woods] Incremental git enrichment failed: #{IndexFile.failure_detail(e)}"
       {}
     end
 
