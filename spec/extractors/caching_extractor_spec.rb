@@ -1465,6 +1465,31 @@ RSpec.describe Woods::Extractors::CachingExtractor do
       expect(calls.map { |c| c[:key_pattern] }).to eq(%w[:possible :selected])
     end
 
+    it 'distinguishes missing conditional arms from unknown expressions' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        flag = if false
+                 true
+               end
+        flag &&= Primary.cache_store
+        flag&.read(:never)
+        flag ||= Secondary.cache_store
+        flag.read(:fallback)
+        other = unless true then true end
+        other &&= Primary.cache_store
+        other&.read(:never)
+        nested = if true then (if nil then true end) end
+        nested &&= Primary.cache_store
+        nested&.read(:never)
+        unknown = if true then lookup(1) end
+        unknown &&= Primary.cache_store
+        unknown&.read(:possible)
+      RUBY
+
+      expect(calls.map { |c| [c[:key_pattern], c[:store_origin]] }).to eq(
+        [[':fallback', 'Secondary.cache_store'], [':possible', 'Primary.cache_store']]
+      )
+    end
+
     it 'preserves the skipped guard value through chained logical assignments' do
       calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
         flag = ready? ? true : false

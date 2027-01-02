@@ -617,6 +617,7 @@ module Woods
 
       def local_value(node, bound, scope)
         node = selected_expression(node)
+        return :falsey unless node # A missing or empty selected arm evaluates to nil.
         return simple_value(node, bound, scope) unless node.is_a?(Prism::IfNode) || node.is_a?(Prism::UnlessNode)
 
         scope.results[node]
