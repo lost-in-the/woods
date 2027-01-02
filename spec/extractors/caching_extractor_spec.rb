@@ -1164,6 +1164,64 @@ RSpec.describe Woods::Extractors::CachingExtractor do
       end
     end
 
+    it 'allows a custom then method to return without yielding' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        class Receiver
+          def then = nil
+        end
+        store = Primary.cache_store
+        Receiver.new.then { store = nil }
+        store.read("kept")
+      RUBY
+
+      expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq([['"kept"', 'Primary.cache_store']])
+    end
+
+    %w[while until].each do |keyword|
+      it "carries a store into the next #{keyword} iteration without repeating call sites" do
+        calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+          store = nil
+          #{keyword} ready?
+            store&.read("previous")
+            store = WidgetConnection.cache_store
+            store.read("current")
+          end
+        RUBY
+
+        expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq(
+          [['"previous"', 'WidgetConnection.cache_store'], ['"current"', 'WidgetConnection.cache_store']]
+        )
+      end
+    end
+
+    it 'bounds repeated visits across nested loops and keeps distinct reads of the same key' do
+      scanner = Woods::Extractors::CacheStoreCalls
+      source = ['store = Primary.cache_store', *Array.new(24, 'while more?'),
+                'store.read(:key)', 'store.read(:key)', *Array.new(24, 'end')].join("\n")
+      expect(scanner.find(source).map { |call| call[:key_pattern] }).to eq(%w[:key :key])
+    end
+
+    it 'keeps a later helper result through a possibly skipped block' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        def routed
+          store = base_store
+          [].each { store = nil }
+          store
+        end
+
+        def base_store
+          origin = WidgetConnection.cache_store
+          origin
+        end
+
+        routed.read("hit")
+      RUBY
+
+      expect(calls.map do |c|
+        c.values_at(:key_pattern, :store_origin)
+      end).to eq([['"hit"', 'WidgetConnection.cache_store']])
+    end
+
     it 'visits the receiver before a tap block and keeps block parameters local' do
       calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
         (store = Primary.cache_store).tap { |store| store = nil }

@@ -287,7 +287,11 @@ module Woods
           def possible_store(left, right)
             return left if left.is_a?(String) || left.equal?(right)
 
-            right if right.is_a?(String)
+            return right if right.is_a?(String)
+
+            # A helper may not have reached the worklist yet. Keep its dependency
+            # when the other arm has no store, including an optional block clear.
+            [left, right].find { |value| value.is_a?(HelperReference) || value.is_a?(ConditionalValue) }
           end
 
           def replace_binding(bindings, name, value)
@@ -296,6 +300,16 @@ module Woods
         end
 
         attr_reader :work_count, :join_work
+        attr_accessor :inside_loop
+
+        def first_call?(node)
+          return true unless inside_loop
+
+          @reported ||= {}.compare_by_identity
+          return false if @reported.key?(node)
+
+          @reported[node] = true
+        end
 
         def initialize(root_node, track_helpers: false)
           @envs = []
@@ -406,6 +420,7 @@ module Woods
       def dispatch_op(action, node, stack, bound, scope, entries)
         case action
         when :visit then push_visit(stack, node, bound, scope, entries) if node
+        when :leave_loop then scope.inside_loop = false
         when :bind_local then bind_local_node(node, bound, scope)
         when :clear_local then scope.write(node.name, nil)
         when :capture_local_value then capture_local_value(node, bound, scope)
@@ -522,12 +537,7 @@ module Woods
         when Prism::IfNode, Prism::UnlessNode
           push_conditional(stack, node)
         when Prism::WhileNode, Prism::UntilNode
-          if node.begin_modifier?
-            stack << [:visit, node.predicate]
-            stack << [:visit, node.statements]
-          else
-            push_guarded(stack, node.predicate, node.statements, node.is_a?(Prism::WhileNode))
-          end
+          push_loop(stack, node, scope)
         when Prism::AndNode, Prism::OrNode
           push_guarded(stack, node.left, node.right, node.is_a?(Prism::AndNode))
         when Prism::BeginNode
@@ -546,12 +556,31 @@ module Woods
         when Prism::MultiWriteNode
           push_multi_write(stack, node)
         when Prism::CallNode
-          if entries && (found = entry(node, bound, scope))
+          if entries && (found = entry(node, bound, scope)) && scope.first_call?(node)
             entries << [node.location.start_offset, found]
           end
           push_call_children(stack, node)
         else
           push_children(stack, node)
+        end
+      end
+
+      # Scan a loop nest at most twice. The second pass takes the first
+      # pass's outgoing bindings, while each call site is emitted only once.
+      def push_loop(stack, node, scope)
+        positive = node.is_a?(Prism::WhileNode)
+        nested = scope.inside_loop
+        unless nested
+          scope.inside_loop = true
+          stack << [:leave_loop]
+          push_guarded(stack, node.predicate, node.statements, positive)
+        end
+
+        if node.begin_modifier?
+          stack << [:visit, node.predicate] if nested
+          stack << [:visit, node.statements]
+        else
+          push_guarded(stack, node.predicate, node.statements, positive)
         end
       end
 
@@ -641,7 +670,7 @@ module Woods
 
         if deferred_block_call?(node)
           push_block_visit(stack, node.block, deferred: true)
-        elsif %i[tap then yield_self].include?(node.name) && node.arguments.nil? && !node.safe_navigation?
+        elsif kernel_yield?(node)
           # Kernel yields once. Keep the lexical frame without a skipped branch.
           push_block_frame(stack, node.block)
         else
@@ -649,6 +678,15 @@ module Woods
         end
         stack << [:visit, node.arguments]
         stack << [:visit, node.receiver]
+      end
+
+      # An arbitrary receiver can implement its own non-yielding then or tap.
+      def kernel_yield?(node)
+        return false unless %i[tap then yield_self].include?(node.name) && node.arguments.nil? && !node.safe_navigation?
+
+        receiver = unwrap(node.receiver)
+        receiver.is_a?(Prism::CallNode) && receiver.name == :new && receiver.block.nil? &&
+          receiver.arguments.nil? && %w[Object ::Object].include?(receiver.receiver&.slice)
       end
 
       def deferred_block_call?(node)
@@ -988,7 +1026,7 @@ module Woods
                            :local_value, :literal_value, :constructor_truthiness,
                            :push_local_write, :push_compound_write, :push_write_rhs, :truthy?, :entry, :all_nodes,
                            :push_conditional, :push_guarded, :selected_expression, :push_branches, :push_rescue,
-                           :block_receiver,
+                           :block_receiver, :push_loop, :kernel_yield?,
                            :push_owned_children, :definition_owner, :singleton_owner, :bound_names, :propagate_methods,
                            :link_def, :link_local_def, :link_alias, :link_call,
                            :resolve_return, :resolve_value, :conditional_input,
