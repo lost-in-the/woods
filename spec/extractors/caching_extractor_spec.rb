@@ -1106,6 +1106,115 @@ RSpec.describe Woods::Extractors::CachingExtractor do
       )
     end
 
+    it 'keeps captured locals but changes implicit helper lookup when a block changes self' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        class Reader
+          def backend = Primary.cache_store
+          def run(other)
+            local = Captured.cache_store
+            other.instance_exec do
+              backend.read("miss")
+              local.read("captured")
+            end
+            other.each { backend.read("ordinary") }
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq(
+        [['"captured"', 'Captured.cache_store'], ['"ordinary"', 'Primary.cache_store']]
+      )
+    end
+
+    it 'isolates methods declared together in a block and runs define_method on the instance side' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        module WidgetCaching
+          class_methods do
+            def backend = Concern.cache_store
+            def cached_widget = backend.read("hit")
+          end
+          class_methods do
+            def unrelated = backend.read("miss")
+          end
+        end
+        class Reader
+          def backend = Primary.cache_store
+          def self.backend = Other.cache_store
+          define_method(:run) { backend.read("instance") }
+        end
+      RUBY
+
+      expect(calls.map { |c| c[:store_origin] }).to eq(%w[Concern.cache_store Primary.cache_store])
+    end
+
+    ['def preferred; end', 'def preferred; value = false; end'].each do |body|
+      it "selects the fallback after #{body}" do
+        calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+          def routed
+            cache = preferred
+            cache ||= Fallback.cache_store
+            cache
+          end
+          #{body}
+          def run = routed.read("hit")
+        RUBY
+
+        expect(calls.map { |c| c[:store_origin] }).to eq(['Fallback.cache_store'])
+      end
+    end
+
+    ['def preferred = Primary.cache_store', 'def preferred = false'].each do |body|
+      it "uses the resulting local value of a final conditional write with #{body}" do
+        calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+          def routed
+            cache = preferred
+            cache ||= Fallback.cache_store
+          end
+          #{body}
+          def run = routed.read("hit")
+        RUBY
+
+        expected = body.include?('Primary') ? 'Primary.cache_store' : 'Fallback.cache_store'
+        expect(calls.map { |c| c[:store_origin] }).to eq([expected])
+      end
+    end
+
+    it 'keeps possible stores after conditional and rescue writes without leaking across branches' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        def run(flag)
+          store = Primary.cache_store
+          store = nil unless flag
+          store&.read("unless")
+          if flag
+            selected = Secondary.cache_store
+          else
+            selected.read("unrelated")
+            selected = File.open(path)
+          end
+          selected.read("branch")
+          begin
+            work
+          rescue
+            store = nil
+          end
+          store&.read("rescue")
+          if flag
+            store = nil
+          else
+            store = false
+          end
+          store&.read("gone")
+          store = Primary.cache_store
+          store = nil if true
+          store&.read("cleared")
+          store = Secondary.cache_store unless true
+          store&.read("unreachable")
+        end
+      RUBY
+
+      expect(calls.map { |c| c[:key_pattern] }).to eq(['"unless"', '"branch"', '"rescue"'])
+    end
+
     it 'does not commit a fallback before a preferred helper has resolved' do
       calls = extract(<<~RUBY).metadata[:cache_calls]
         def run = routed.read("hit")

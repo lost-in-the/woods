@@ -621,6 +621,11 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
           field :id, ID, null: false, description: 'Not field :inline, String'
           argument :limit, Integer, required: true
 
+          Anonymous = Class.new(GraphQL::Schema::Object) do
+            field :anonymous_field, String
+            argument :anonymous_arg, String
+          end
+
           class Nested
             field :nested_field, String
           end

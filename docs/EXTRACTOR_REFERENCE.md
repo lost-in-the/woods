@@ -1701,7 +1701,10 @@ namespace.
   Their `read`, `write`, `fetch`, `delete`, and `exist?` calls count as low-level caching, like `Rails.cache` calls.
   The result also records `store` (the receiver) and `store_origin` (the binding expression, up to 120 characters).
 - Locals follow lexical scope, while instance variables, class variables, and constants are matched by name in the file.
+  After a conditional, the scanner keeps a possible cache store from either branch.
+  When both branches assign different stores, it reports the first store in source order.
   Helper methods and aliases are matched within the same declaration body and receiver side.
+  A block that changes `self`, such as `other.instance_exec`, retains captured locals but drops outer helper lookup.
   The scanner does not resolve class reopenings, inherited methods, or dynamic receivers.
 - Ignores cache calls inside comments (`Woods::Extractors::CommentBlanking`): Ruby `#` and `=begin`/`=end` in `.rb` and `.jbuilder`, ERB `<%# %>` and `<% # ... %>`, and HAML `-#` blocks and `- # ...` lines. A file whose only cache calls are commented out is not a caching unit. Dependency scans skip comments too, as in every other extractor.
 - Extracts: fragment `cache` blocks, `caches_action`, `Rails.cache` `fetch`/`read`/`write`/`delete`/`exist?` calls, TTLs, and cache keys. Expiry calls (`expire_fragment`, `expire_action`) are not read.

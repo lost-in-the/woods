@@ -59,6 +59,9 @@ module Woods
         Prism::ClassVariableReadNode => :variable, Prism::ConstantReadNode => :constant
       }.freeze
 
+      LOCAL_RESULTS = [Prism::LocalVariableReadNode, Prism::LocalVariableWriteNode, Prism::LocalVariableOrWriteNode,
+                       Prism::LocalVariableAndWriteNode].freeze
+      SELF_CHANGING = %i[instance_exec instance_eval class_exec class_eval module_exec module_eval class_methods].freeze
       ATTR_READERS = %i[attr_reader attr_accessor].freeze
 
       HelperReference = Struct.new(:key)
@@ -120,6 +123,38 @@ module Woods
               saved.each do |name, before|
                 restore_binding(bindings, name, before, condition)
                 counter.step
+              end
+            end
+          end
+
+          # Save only changed bindings and rewind before visiting the other arm.
+          def capture_branch
+            trail = @undo_stack.pop
+            trail.each do |bindings, saved|
+              saved.each do |name, before|
+                saved[name] = bindings[name]
+                replace_binding(bindings, name, before)
+              end
+            end
+            trail
+          end
+
+          # One call has room for one origin. Prefer a possible store to a
+          # non-store, and use source order if both arms supply stores.
+          def join_branches(first)
+            second = capture_branch
+            first.each_key { |bindings| second[bindings] ||= {} }
+            second.each do |bindings, right|
+              left = first.fetch(bindings, {})
+              (left.keys | right.keys).each do |name|
+                a = left.fetch(name, bindings[name])
+                b = right.fetch(name, bindings[name])
+                value = if a.is_a?(String) || a.equal?(b)
+                          a
+                        elsif b.is_a?(String)
+                          b
+                        end
+                write_binding(bindings, name, value)
               end
             end
           end
@@ -203,6 +238,14 @@ module Woods
           @envs.last.pop_deferred(self, condition)
         end
 
+        def capture_branch
+          @envs.last.capture_branch
+        end
+
+        def join_branches(first)
+          @envs.last.join_branches(first)
+        end
+
         def helper_reference(key)
           HelperReference.new(key) if @track_helpers && key
         end
@@ -266,6 +309,10 @@ module Woods
         when :pop_env then scope.pop_env
         when :push_block then scope.push_block(node)
         when :pop_block then scope.pop_block
+        when :next_branch
+          node << scope.capture_branch
+          scope.push_deferred
+        when :join_branches then scope.join_branches(node.first)
         when :push_deferred then scope.push_deferred
         when :pop_deferred then scope.pop_deferred(node)
         end
@@ -277,8 +324,7 @@ module Woods
 
       def local_value(node, bound, scope)
         node = unwrap(node)
-        return scope.value(node.name) if node.is_a?(Prism::LocalVariableReadNode) ||
-                                         node.is_a?(Prism::LocalVariableWriteNode)
+        return scope.value(node.name) if LOCAL_RESULTS.include?(node.class)
 
         value = literal_value(node) || store_origin(node) || receiver_origin(node, bound, scope) ||
                 constructor_truthiness(node)
@@ -354,6 +400,16 @@ module Woods
         when Prism::LocalVariableOperatorWriteNode
           stack << [:clear_local, node]
           stack << [:visit, node.value]
+        when Prism::IfNode, Prism::UnlessNode
+          push_conditional(stack, node)
+        when Prism::BeginNode
+          stack << [:visit, node.ensure_clause]
+          if node.rescue_clause
+            push_branches(stack, node.else_clause, node.rescue_clause)
+          else
+            stack << [:visit, node.else_clause]
+          end
+          stack << [:visit, node.statements]
         when Prism::MultiWriteNode
           push_multi_write(stack, node)
         when Prism::CallNode
@@ -364,6 +420,27 @@ module Woods
         else
           push_children(stack, node)
         end
+      end
+
+      def push_conditional(stack, node)
+        positive = node.is_a?(Prism::IfNode)
+        alternative = positive ? node.subsequent : node.else_clause
+        predicate = literal_value(unwrap(node.predicate))
+        if predicate
+          stack << [:visit, truthy?(predicate) == positive ? node.statements : alternative]
+        else
+          push_branches(stack, node.statements, alternative)
+        end
+        stack << [:visit, node.predicate]
+      end
+
+      def push_branches(stack, first, second)
+        branches = []
+        stack << [:join_branches, branches]
+        stack << [:visit, second]
+        stack << [:next_branch, branches]
+        stack << [:visit, first]
+        stack << [:push_deferred]
       end
 
       def push_isolated_body(stack, node, body)
@@ -499,11 +576,31 @@ module Woods
           pending << [node.body, owner, nil]
           pending << [node.parameters, owner, nil]
           pending << [node.receiver, receiver_owner, nil]
+        when Prism::CallNode
+          pending << [node.receiver, receiver_owner, declaration_owner]
+          pending << [node.arguments, receiver_owner, declaration_owner]
+          if node.block
+            pending << [node.block, block_receiver(node, receiver_owner, declaration_owner),
+                        declaration_owner]
+          end
         when Prism::BlockNode, Prism::LambdaNode
-          node.compact_child_nodes.each { |child| pending << [child, receiver_owner, nil] }
+          block_owner = Object.new
+          node.compact_child_nodes.each { |child| pending << [child, receiver_owner, block_owner] }
         else
           node.compact_child_nodes.each { |child| pending << [child, receiver_owner, declaration_owner] }
         end
+      end
+
+      def block_receiver(node, receiver_owner, declaration_owner)
+        if node.name == :define_method
+          return declaration_owner if node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
+
+          return
+        end
+        return if SELF_CHANGING.include?(node.name)
+        return if node.name == :new && %w[Class Module Struct].include?(node.receiver&.slice&.delete_prefix('::'))
+
+        receiver_owner
       end
 
       def definition_owner(node, receiver_owner, declaration_owner)
@@ -574,8 +671,10 @@ module Woods
       end
 
       def link_def(node, key, bound, edges, dependents)
-        last = last_expression(node.body)
-        if last.is_a?(Prism::LocalVariableReadNode)
+        last = unwrap(last_expression(node.body))
+        if node.body.nil?
+          bound[:method][key] ||= :falsey
+        elsif LOCAL_RESULTS.include?(last.class)
           link_local_def(node, key, last.name, bound, dependents)
         elsif (kind = READS[last.class])
           origin = bound[kind][last.name]
@@ -667,8 +766,8 @@ module Woods
       end
 
       def returned_origin(body)
-        last = last_expression(body)
-        return unless last
+        last = unwrap(last_expression(body))
+        return if !last || LOCAL_RESULTS.include?(last.class)
 
         store_origin(last) || (BINDINGS.key?(last.class) && store_origin(last.value)) || nil
       end
@@ -729,6 +828,7 @@ module Woods
                            :clear_multi_write_locals, :capture_local_value,
                            :local_value, :literal_value, :constructor_truthiness,
                            :push_local_write, :push_compound_write, :push_write_rhs, :truthy?, :entry, :all_nodes,
+                           :push_conditional, :push_branches, :block_receiver,
                            :push_owned_children, :definition_owner, :singleton_owner, :bound_names, :propagate_methods,
                            :link_def, :link_local_def, :link_alias, :link_call,
                            :resolve_return, :resolve_value, :conditional_input,

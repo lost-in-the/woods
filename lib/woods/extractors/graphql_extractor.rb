@@ -572,6 +572,12 @@ module Woods
         return unless node
         return if RECOVERY_BOUNDARIES.any? { |boundary| node.is_a?(boundary) }
 
+        if node.is_a?(Prism::CallNode) && node.name == :new && node.block &&
+           %w[Class Module Struct].include?(node.receiver&.slice&.delete_prefix('::'))
+          collect_graphql_recovery_calls(node.arguments, calls)
+          return
+        end
+
         if node.is_a?(Prism::CallNode) && RECOVERABLE_CALLS.include?(node.name) &&
            (node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode))
           calls[node.name] << Array(node.arguments&.arguments)
