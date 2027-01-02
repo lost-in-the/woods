@@ -62,6 +62,15 @@ module Woods
       LOCAL_RESULTS = [Prism::LocalVariableReadNode, Prism::LocalVariableWriteNode, Prism::LocalVariableOrWriteNode,
                        Prism::LocalVariableAndWriteNode].freeze
       SELF_CHANGING = %i[instance_exec instance_eval class_exec class_eval module_exec module_eval class_methods].freeze
+      INSTANCE_BLOCKS = %i[
+        define_method validate before_validation after_validation before_save around_save after_save
+        before_create around_create after_create before_update around_update after_update
+        before_destroy around_destroy after_destroy before_commit after_commit after_rollback
+        after_create_commit after_update_commit after_destroy_commit after_save_commit
+        after_initialize after_find after_touch before_action around_action after_action
+        prepend_before_action prepend_around_action prepend_after_action
+        append_before_action append_around_action append_after_action
+      ].freeze
       ATTR_READERS = %i[attr_reader attr_accessor].freeze
 
       HelperReference = Struct.new(:key)
@@ -79,7 +88,16 @@ module Woods
       class ScopeStack
         # One isolated lexical root (top-level, class/module, or method body).
         class Env
-          def initialize
+          # A fork has two arms. Closing it only marks it inactive. Each local
+          # joins its own writes on its next access, skipping untouched forks.
+          Fork = Struct.new(:parent, :depth, :current)
+          Arm = Struct.new(:fork, :right, :rights)
+          Write = Struct.new(:arm, :outer, :value, :alternative)
+
+          def initialize(counter)
+            @counter = counter
+            @arm = nil
+            @rescues = []
             @frames = []
             @owners = {}
             @undo_stack = []
@@ -127,34 +145,35 @@ module Woods
             end
           end
 
-          # Save only changed bindings and rewind before visiting the other arm.
-          def capture_branch
-            trail = @undo_stack.pop
-            trail.each do |bindings, saved|
-              saved.each do |name, before|
-                saved[name] = bindings[name]
-                replace_binding(bindings, name, before)
-              end
-            end
-            trail
+          def push_branch
+            fork = Fork.new(@arm, (@arm&.fork&.depth || 0) + 1)
+            @arm = fork.current = Arm.new(fork, false, @arm&.rights || 0)
           end
 
-          # One call has room for one origin. Prefer a possible store to a
-          # non-store, and use source order if both arms supply stores.
-          def join_branches(first)
-            second = capture_branch
-            first.each_key { |bindings| second[bindings] ||= {} }
-            second.each do |bindings, right|
-              left = first.fetch(bindings, {})
-              (left.keys | right.keys).each do |name|
-                a = left.fetch(name, bindings[name])
-                b = right.fetch(name, bindings[name])
-                value = if a.is_a?(String) || a.equal?(b)
-                          a
-                        elsif b.is_a?(String)
-                          b
-                        end
-                write_binding(bindings, name, value)
+          def next_branch
+            @arm = @arm.fork.current = Arm.new(@arm.fork, true, @arm.rights + 1)
+          end
+
+          def join_branches
+            @arm.fork.current = nil
+            @arm = @arm.fork.parent
+          end
+
+          def start_rescue
+            @rescues << [@undo_stack.size, {}.compare_by_identity]
+          end
+
+          def end_rescue
+            @rescues.pop.last
+          end
+
+          # The exceptional path can see a store assigned before a later
+          # statement raised. Never feed this summary into the success arm.
+          def enter_rescue(stores)
+            stores.each do |bindings, names|
+              names.each do |name, value|
+                @counter.join_step
+                write_binding(bindings, name, value) unless read_binding(bindings, name).is_a?(String)
               end
             end
           end
@@ -162,7 +181,7 @@ module Woods
           def lookup(name, counter)
             counter.step
             owner = @owners[name]&.last
-            owner ? owner[:bindings][name] : nil
+            read_binding(owner[:bindings], name) if owner
           end
 
           def write(name, value, counter)
@@ -176,21 +195,99 @@ module Woods
           private
 
           def restore_binding(bindings, name, before, condition)
-            after = bindings[name]
+            after = read_binding(bindings, name) if condition
             replace_binding(bindings, name, before)
-            return unless condition && !after.equal?(before)
+            return unless condition
+
+            prior = read_binding(bindings, name)
+            return if after.equal?(prior)
 
             guard, and_write = condition
-            yes, no = and_write ? [after, before] : [before, after]
+            yes, no = and_write ? [after, prior] : [prior, after]
             write_binding(bindings, name, ConditionalValue.new(guard, yes, no))
           end
 
+          def read_binding(bindings, name)
+            value_of(settle(bindings, name))
+          end
+
+          def value_of(binding)
+            binding.is_a?(Write) ? binding.value : binding
+          end
+
           def write_binding(bindings, name, value)
+            prior = settle(bindings, name)
             if (trail = @undo_stack.last)
               saved = (trail[bindings] ||= {})
-              saved[name] = bindings[name] unless saved.key?(name)
+              saved[name] = prior unless saved.key?(name)
             end
-            replace_binding(bindings, name, value)
+            if value.is_a?(String) && !@rescues.empty? && @rescues.last.first == @undo_stack.size
+              (@rescues.last.last[bindings] ||= {})[name] ||= value
+            end
+            replace_binding(bindings, name, assign(@arm, prior, value))
+          end
+
+          def assign(arm, prior, value)
+            return value unless arm
+
+            if prior.is_a?(Write) && prior.arm.equal?(arm)
+              Write.new(arm, prior.outer, value, prior.alternative)
+            else
+              Write.new(arm, prior, value, value_of(prior))
+            end
+          end
+
+          # Compress closed paths shared by different names. No parent needs
+          # to enumerate the locals from a nested branch when it closes.
+          def open_parent(fork)
+            path = []
+            while fork.parent && !fork.parent.fork.current
+              @counter.join_step
+              path << fork
+              fork = fork.parent.fork
+            end
+            path.each do |child|
+              @counter.join_step
+              child.parent = fork.parent
+            end
+            fork.parent
+          end
+
+          def settle(bindings, name)
+            binding = bindings[name]
+            while binding.is_a?(Write) && !binding.arm.fork.current
+              @counter.join_step
+              binding = join_write(binding)
+            end
+            if binding.is_a?(Write) && !binding.arm.equal?(binding.arm.fork.current)
+              @counter.join_step
+              binding = Write.new(binding.arm.fork.current, binding.outer, value_of(binding.outer), binding.value)
+            end
+            replace_binding(bindings, name, binding)
+            binding
+          end
+
+          def join_write(binding)
+            arm = binding.arm
+            outer = binding.outer
+            parent = open_parent(arm.fork)
+            parent = outer.arm if outer.is_a?(Write) && outer.arm.fork.depth >= (parent&.fork&.depth || 0)
+            left, right = arm.right ? [binding.alternative, binding.value] : [binding.value, binding.alternative]
+            value = possible_store(left, right)
+            # A skipped fork has no other write for this name. Its untouched
+            # first arm takes precedence if this write was inside its else.
+            if arm.fork.depth > (parent&.fork&.depth || 0) + 1
+              prior = value_of(outer)
+              skipped_else = arm.rights - (arm.right ? 1 : 0) > (parent&.rights || 0)
+              value = skipped_else ? possible_store(prior, value) : possible_store(value, prior)
+            end
+            assign(parent, outer, value)
+          end
+
+          def possible_store(left, right)
+            return left if left.is_a?(String) || left.equal?(right)
+
+            right if right.is_a?(String)
           end
 
           def replace_binding(bindings, name, value)
@@ -198,11 +295,12 @@ module Woods
           end
         end
 
-        attr_reader :work_count
+        attr_reader :work_count, :join_work
 
         def initialize(root_node, track_helpers: false)
           @envs = []
           @work_count = 0
+          @join_work = 0
           @track_helpers = track_helpers
           push_env(root_node)
         end
@@ -211,8 +309,13 @@ module Woods
           @work_count += 1
         end
 
+        def join_step
+          @join_work += 1
+          step
+        end
+
         def push_env(node)
-          env = Env.new
+          env = Env.new(self)
           @envs << env
           env.push_frame(node_locals(node), self)
         end
@@ -238,12 +341,16 @@ module Woods
           @envs.last.pop_deferred(self, condition)
         end
 
-        def capture_branch
-          @envs.last.capture_branch
-        end
-
-        def join_branches(first)
-          @envs.last.join_branches(first)
+        def branch_event(action, stores)
+          case action
+          when :push_branch then @envs.last.push_branch
+          when :next_branch then @envs.last.next_branch
+          when :join_branches then @envs.last.join_branches
+          when :start_rescue then @envs.last.start_rescue
+          when :end_rescue then stores << @envs.last.end_rescue
+          when :enter_rescue then @envs.last.enter_rescue(stores.first)
+          end
+          step
         end
 
         def helper_reference(key)
@@ -309,10 +416,8 @@ module Woods
         when :pop_env then scope.pop_env
         when :push_block then scope.push_block(node)
         when :pop_block then scope.pop_block
-        when :next_branch
-          node << scope.capture_branch
-          scope.push_deferred
-        when :join_branches then scope.join_branches(node.first)
+        when :push_branch, :next_branch, :join_branches, :start_rescue, :end_rescue, :enter_rescue
+          scope.branch_event(action, node)
         when :push_deferred then scope.push_deferred
         when :pop_deferred then scope.pop_deferred(node)
         end
@@ -403,13 +508,7 @@ module Woods
         when Prism::IfNode, Prism::UnlessNode
           push_conditional(stack, node)
         when Prism::BeginNode
-          stack << [:visit, node.ensure_clause]
-          if node.rescue_clause
-            push_branches(stack, node.else_clause, node.rescue_clause)
-          else
-            stack << [:visit, node.else_clause]
-          end
-          stack << [:visit, node.statements]
+          node.rescue_clause ? push_rescue(stack, node) : push_children(stack, node)
         when Prism::MultiWriteNode
           push_multi_write(stack, node)
         when Prism::CallNode
@@ -435,12 +534,25 @@ module Woods
       end
 
       def push_branches(stack, first, second)
-        branches = []
-        stack << [:join_branches, branches]
+        stack << [:join_branches]
         stack << [:visit, second]
-        stack << [:next_branch, branches]
+        stack << [:next_branch]
         stack << [:visit, first]
-        stack << [:push_deferred]
+        stack << [:push_branch]
+      end
+
+      def push_rescue(stack, node)
+        stores = []
+        stack << [:visit, node.ensure_clause]
+        stack << [:join_branches]
+        stack << [:visit, node.rescue_clause]
+        stack << [:enter_rescue, stores]
+        stack << [:next_branch]
+        stack << [:visit, node.else_clause]
+        stack << [:end_rescue, stores]
+        stack << [:visit, node.statements]
+        stack << [:start_rescue]
+        stack << [:push_branch]
       end
 
       def push_isolated_body(stack, node, body)
@@ -592,7 +704,7 @@ module Woods
       end
 
       def block_receiver(node, receiver_owner, declaration_owner)
-        if node.name == :define_method
+        if INSTANCE_BLOCKS.include?(node.name)
           return declaration_owner if node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
 
           return
@@ -828,7 +940,7 @@ module Woods
                            :clear_multi_write_locals, :capture_local_value,
                            :local_value, :literal_value, :constructor_truthiness,
                            :push_local_write, :push_compound_write, :push_write_rhs, :truthy?, :entry, :all_nodes,
-                           :push_conditional, :push_branches, :block_receiver,
+                           :push_conditional, :push_branches, :push_rescue, :block_receiver,
                            :push_owned_children, :definition_owner, :singleton_owner, :bound_names, :propagate_methods,
                            :link_def, :link_local_def, :link_alias, :link_call,
                            :resolve_return, :resolve_value, :conditional_input,

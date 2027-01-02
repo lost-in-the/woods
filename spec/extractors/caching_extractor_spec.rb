@@ -1106,6 +1106,119 @@ RSpec.describe Woods::Extractors::CachingExtractor do
       )
     end
 
+    it 'looks up Rails callbacks on instances without borrowing the class helper' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        class Reader < ApplicationRecord
+          def backend = Primary.cache_store
+          def self.backend = File.open(path)
+          after_commit { backend.delete("hit") }
+          self.before_save { backend.read("saved") }
+        end
+        class Writer < ApplicationRecord
+          def backend = File.open(path)
+          def self.backend = Secondary.cache_store
+          after_commit { backend.delete("miss") }
+        end
+      RUBY
+
+      expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq(
+        [['"hit"', 'Primary.cache_store'], ['"saved"', 'Primary.cache_store']]
+      )
+    end
+
+    it 'keeps rescue origins from entry and earlier writes separate from the successful path' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        def run
+          store = Primary.cache_store
+          begin
+            acquired = Secondary.cache_store
+            work!
+            store = nil
+            acquired = nil
+            store&.read("cleared")
+          rescue
+            store.read("entry")
+            acquired&.read("acquired")
+          else
+            store&.read("success")
+            acquired&.read("also_cleared")
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq(
+        [['"entry"', 'Primary.cache_store'], ['"acquired"', 'Secondary.cache_store']]
+      )
+    end
+
+    it 'settles nested writes before entering a sibling arm or overwriting the local' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        def run(flag)
+          store = Original.cache_store
+          if flag
+            store = nil
+            if inner
+              if deep
+                store = First.cache_store
+              end
+            end
+          else
+            store.read("sibling")
+            if another
+              store = Second.cache_store
+            end
+          end
+          store.read("joined")
+          store = nil
+          store&.read("gone")
+        end
+      RUBY
+
+      expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq(
+        [['"sibling"', 'Original.cache_store'], ['"joined"', 'First.cache_store']]
+      )
+    end
+
+    it 'keeps the untouched first arm ahead of a store assigned deep inside an else' do
+      calls = extract(<<~RUBY).metadata[:cache_calls]
+        def run(flag)
+          store = Initial.cache_store
+          if flag
+            work!
+          else
+            if inner
+              store = Later.cache_store
+            end
+          end
+          store.read("joined")
+        end
+      RUBY
+
+      expect(calls.map { |c| c[:store_origin] }).to eq(['Initial.cache_store'])
+    end
+
+    it 'joins distinct names after nested branches with linear measured work' do
+      measure = lambda do |depth|
+        opening = Array.new(depth) { |i| "if flag\nstore_#{i} = WidgetConnection.cache_store\n" }.join
+        reads = Array.new(depth) { |i| "store_#{i}&.read(#{i})\n" }.join
+        source = "def run(flag)\n#{opening}#{"end\n" * depth}#{reads}end\n"
+        scanner = Woods::Extractors::CacheStoreCalls
+        root = Prism.parse(source).value
+        bound = scanner.send(:bound_names, scanner.send(:all_nodes, root))
+        scope = scanner.const_get(:ScopeStack).new(root)
+        entries = []
+        scanner.send(:walk_node, root, bound, scope, entries)
+        expect(entries.size).to eq(depth)
+        expect(scope.join_work).to be >= depth
+        [scope.work_count, scope.join_work]
+      end
+
+      small, small_joins = measure.call(20)
+      large, large_joins = measure.call(200)
+      expect(large_joins).to be <= small_joins * 12
+      expect(large).to be <= small * 12
+    end
+
     it 'keeps captured locals but changes implicit helper lookup when a block changes self' do
       calls = extract(<<~RUBY).metadata[:cache_calls]
         class Reader
