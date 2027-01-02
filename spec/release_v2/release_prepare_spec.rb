@@ -63,7 +63,8 @@ RSpec.describe Woods::Release::Preparer do
         expect(result.report).to include(
           'git tag v2.0.0.beta1 <merge-sha>',
           'git push origin v2.0.0.beta1',
-          "-F 'client_payload[tag]=v2.0.0.beta1'"
+          "-F 'client_payload[tag]=v2.0.0.beta1'",
+          "-f 'client_payload[reviewed_sha]=<maintainer-reviewed-merge-sha>'"
         )
         expect(release_git(root, 'tag', '--list')).to eq('')
         expect(release_git(root, 'status', '--porcelain')).not_to eq('')

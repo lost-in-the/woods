@@ -3,7 +3,8 @@ name: Release
 # Operator invocation (requires repository Contents write permission):
 # gh api --method POST repos/lost-in-the/woods/dispatches \
 #   -f event_type=release -F 'client_payload[tag]=v2.0.0' \
-#   -F 'client_payload[ci_run_id]=123456789'
+#   -F 'client_payload[ci_run_id]=123456789' \
+#   -f 'client_payload[reviewed_sha]=<maintainer-reviewed-candidate-sha>'
 on:
   repository_dispatch:
     types: [release]
@@ -47,6 +48,10 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           RELEASE_TAG: ${{ github.event.client_payload.tag }}
         run: script/validate-release-run
+      - name: Require maintainer review for the exact candidate
+        env:
+          RELEASE_SHA: ${{ steps.run.outputs.release-sha }}
+        run: script/validate-release-review --dispatch
       - name: Validate release tag, history, changelog, and publication state
         id: release
         env:

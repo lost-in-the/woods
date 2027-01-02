@@ -1,0 +1,38 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'json'
+
+# The workflow reads the event file so unvalidated input is not rendered as a
+# step environment variable in public logs. The local check takes both SHAs
+# from the maintainer's environment instead.
+def reviewed_sha
+  case ARGV
+  when []
+    ENV.fetch('RELEASE_REVIEWED_SHA', nil)
+  when ['--dispatch']
+    event = JSON.parse(File.read(ENV.fetch('GITHUB_EVENT_PATH')))
+    payload = event['client_payload'] if event.is_a?(Hash)
+    payload['reviewed_sha'] if payload.is_a?(Hash)
+  else
+    abort 'Usage: script/validate-release-review [--dispatch]'
+  end
+rescue KeyError, SystemCallError, JSON::ParserError
+  abort 'Release review could not read the dispatch event.'
+end
+
+def full_sha?(value)
+  value.is_a?(String) && value.match?(/\A[0-9a-f]{40}\z/)
+end
+
+release_sha = ENV.fetch('RELEASE_SHA', nil)
+abort 'Release review requires a full candidate SHA in RELEASE_SHA.' unless full_sha?(release_sha)
+
+sign_off = reviewed_sha
+abort 'Release review requires a full maintainer-reviewed SHA.' unless full_sha?(sign_off)
+
+unless sign_off == release_sha
+  abort 'Maintainer-reviewed SHA does not match the release candidate. Reconfirm the private review.'
+end
+
+puts 'Maintainer review matches the release candidate SHA.'

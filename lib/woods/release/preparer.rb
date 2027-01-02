@@ -169,13 +169,15 @@ module Woods
               git add -A && git commit -m "chore(release): #{target}"
 
             Open a pull request. The release commit lands on main through review like
-            any other change. After it merges, tag the merge commit and dispatch:
+            any other change. After it merges, stop for maintainer security review
+            of the exact merge commit (see CONTRIBUTING.md). Only after sign-off:
 
               git tag v#{target} <merge-sha> && git push origin v#{target}
               gh api --method POST repos/#{REPOSITORY}/dispatches \\
                 -f event_type=release \\
                 -F 'client_payload[tag]=v#{target}' \\
-                -F 'client_payload[ci_run_id]=<id of the green CI run the tag push started>'
+                -F 'client_payload[ci_run_id]=<id of the green CI run the tag push started>' \\
+                -f 'client_payload[reviewed_sha]=<maintainer-reviewed-merge-sha>'
 
             The workflow publishes the bytes CI tested. Never run `gem push` from a laptop.
             #{final_reopen_hint(target)}

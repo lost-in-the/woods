@@ -57,7 +57,7 @@ RSpec.describe 'release workflow contract' do
     expect(release_source).not_to include('workflow_dispatch:')
     expect(release_source).to include('gh api --method POST repos/lost-in-the/woods/dispatches')
     expect(release_source).to include('client_payload[tag]')
-    expect(release_source).to include('client_payload[ci_run_id]')
+    expect(release_source).to include('client_payload[ci_run_id]', 'client_payload[reviewed_sha]')
     expect(release).not_to have_key('concurrency')
     expect(release.fetch('jobs').values).to all(satisfy { |job| !job.key?('concurrency') })
   end
@@ -89,6 +89,20 @@ RSpec.describe 'release workflow contract' do
       'RELEASE_TRUSTED_SHA' => '${{ github.sha }}'
     )
     expect(run_commands(context)).not_to include('ruby -Ilib -rwoods/version')
+  end
+
+  it 'requires candidate-bound review in the trusted context before package tests or publication' do
+    jobs = release.fetch('jobs')
+    context_steps = steps(jobs.fetch('release-context'))
+    validation = context_steps.find { |step| step['id'] == 'run' }
+    review = context_steps.find { |step| step['run'] == 'script/validate-release-review --dispatch' }
+
+    expect(review).not_to have_key('if')
+    expect(review).not_to have_key('continue-on-error')
+    expect(context_steps.index(validation)).to be < context_steps.index(review)
+    expect(review.fetch('env')).to eq('RELEASE_SHA' => '${{ steps.run.outputs.release-sha }}')
+    expect(jobs.fetch('package-test').fetch('needs')).to eq('release-context')
+    expect(jobs.fetch('publish').fetch('needs')).to include('release-context', 'package-test')
   end
 
   it 'builds exactly one strict artifact in CI and stores it under the exact SHA' do
