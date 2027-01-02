@@ -453,22 +453,21 @@ introduced by this deprecation.
 
 ### `max_context_tokens`
 
-Sets the default token budget for context assembly. Default: `8000` (or `3800`
-in `:hybrid_ltr` mode when `max_context_tokens` is not explicitly assigned).
-Builder captures this value when constructing semantic, hybrid LTR, or lexical
-retrievers, including cached retrievers. The `budget` parameter on
-`codebase_retrieve` and `Retriever#retrieve` overrides it per call; omitted and
-explicitly equal budgets share a cache entry. Changing configuration affects
-newly constructed retrievers. Direct `Retriever.new` callers can pass
-`default_budget:`; otherwise they default to `3800` in `:hybrid_ltr` mode and
-`8000` otherwise. Custom MCP collaborators without `default_budget` retain the
-legacy `8000` fallback.
+The default context budget is `8000` tokens, or `3800` in `:hybrid_ltr` mode.
+An explicit `max_context_tokens` value overrides either default.
+Builder captures the budget when it creates a semantic, hybrid LTR, or lexical retriever, including cached retrievers.
+Configuration changes apply to newly built retrievers.
+Direct callers of `Retriever.new` can pass `default_budget:` to override the same defaults.
+Custom MCP collaborators without `default_budget` retain the `8000` fallback.
 
-The setting applies to the serving process's configuration. It is not embedded
-in `woods.json`; a standalone MCP process that does not load the host initializer
-uses its own default unless a tool call supplies `budget`. Token accounting uses
-the configured estimator, and very small budgets can still include formatting
-overhead.
+Pass `budget` to `codebase_retrieve` or `Retriever#retrieve` to override the budget for one call.
+An omitted budget and an explicit budget equal to the default share a cache entry.
+
+The serving process reads its own configuration.
+Woods does not store this setting in `woods.json`.
+A standalone MCP process that skips the host initializer uses its own default unless a call supplies `budget`.
+The configured estimator counts tokens.
+Formatting overhead can still affect very small budgets.
 
 ```ruby
 config.max_context_tokens = 12_000  # More context per retrieval

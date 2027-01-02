@@ -292,6 +292,56 @@ RSpec.describe 'Hybrid LTR retrieval mode' do
       expect(billing).to have_attributes(lexical_rank: nil, vector_rank: be_positive)
     end
 
+    it 'rebuilds a versionless SQLite index after a listed record disappears' do
+      durable = Woods::Storage::MetadataStore::SQLite.new(database: ':memory:')
+      metadata_store.all_identifiers.each { |id| durable.store(id, metadata_store.find(id)) }
+      hybrid = Woods::Retriever.new(metadata_store: durable, vector_store: vector_store, graph_store: graph_store,
+                                    embedding_provider: provider, mode: :hybrid_ltr)
+      allow(durable).to receive(:find).and_call_original
+      expect(durable).to receive(:find).with('BillingService').once.and_wrap_original do |find, id|
+        durable.delete(id)
+        find.call(id)
+      end
+
+      keys = hybrid.pipeline.executor.lexical_index.units.keys
+      expect(keys).to include('Invoice')
+      expect(keys).not_to include('BillingService')
+    end
+
+    it 'rebuilds a scoped lexical snapshot when a record disappears while listing the scope' do
+      allow(metadata_store).to receive(:find).and_call_original
+      expect(metadata_store).to receive(:find).with('Invoice').once.and_wrap_original do |find, id|
+        metadata_store.delete(id)
+        find.call(id)
+      end
+
+      result = retriever.retrieve('How does billing charge an invoice?', packages: ['packs/billing'])
+      expect(result.applied_scope).to include(eligible_units: 1)
+      expect(result.sources.map { |source| source[:identifier] }).to eq(['BillingService'])
+    end
+
+    it 'reports a metadata store failure if records keep disappearing on refresh' do
+      allow(metadata_store).to receive(:find).and_wrap_original do |find, id|
+        metadata_store.delete(id)
+        find.call(id)
+      end
+
+      expect { retriever.pipeline.executor.lexical_index }.to raise_error(Woods::Retriever::StoreError) do |error|
+        expect(error.store).to eq('metadata')
+      end
+      expect(metadata_store).to have_received(:find).twice
+    end
+
+    it 'preserves a malformed record error even if another record changes during the read' do
+      allow(metadata_store).to receive(:find).and_call_original
+      expect(metadata_store).to receive(:find).with('BillingService').once do
+        metadata_store.delete('Invoice')
+        'malformed'
+      end
+
+      expect { billing_candidates }.to raise_error(ArgumentError, /missing unit metadata/)
+    end
+
     it 'fails explicitly after one retry if the vector store keeps changing' do
       embedding = provider.embed('invoice refund')
       allow(vector_store).to receive(:search).and_wrap_original do |search, *args, **kwargs|

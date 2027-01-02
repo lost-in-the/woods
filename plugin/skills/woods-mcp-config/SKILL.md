@@ -31,9 +31,10 @@ Record before editing:
 
 Note: `woods-mcp` does not load Rails initializers. Settings for the MCP process itself (such as
 `WOODS_RETRIEVAL_MODE=lexical`, `WOODS_RETRIEVAL_MODE=hybrid_ltr`, `WOODS_SOURCE_ROOT`, or
-`WOODS_SEARCH_MAX_SCAN`) must be placed in the MCP server's own `env`. Confirm the installed Woods
-version supports `hybrid_ltr` before configuring it (`Woods::Configuration#retrieval_mode=` accepts
-`:hybrid_ltr`; `>= 2.2.2`).
+`WOODS_SEARCH_MAX_SCAN`) must be placed in the MCP server's own `env`.
+Before configuring `hybrid_ltr`, check that the installed gem accepts `:hybrid_ltr` in the server bundle.
+Run the [hybrid LTR capability check](references/http-and-retrieval.md).
+For Git checkouts, record the revision and loaded gem path.
 
 ## Default host launch (Woods 2.2+)
 

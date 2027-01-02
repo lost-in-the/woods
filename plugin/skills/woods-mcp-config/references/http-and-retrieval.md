@@ -26,13 +26,30 @@ on standalone `woods-mcp`.
 
 ## 3. Hybrid LTR retrieval (`WOODS_RETRIEVAL_MODE=hybrid_ltr`)
 
-Preflight the installed gem before enabling hybrid LTR mode: confirm it accepts `:hybrid_ltr`
-(`bundle exec ruby -rwoods -e 'Woods::Configuration.new.retrieval_mode = :hybrid_ltr'`, Woods
-`>= 2.2.2`) and that embeddings are configured (`woods:embed` + provider). Set
-`WOODS_RETRIEVAL_MODE=hybrid_ltr` in the MCP server's `env`, restart the server, and verify
-`woods_status.retriever.mode == "hybrid_ltr"`, `woods_status.features.retrieval_mode == "hybrid_ltr"`,
-and `woods_status.retriever.corpus.state == "nonempty"`. When `max_context_tokens` is unset,
-`hybrid_ltr` defaults to a `3800`-token budget unless a call passes `budget`.
+Run this capability check in the MCP server's bundle before enabling hybrid LTR mode.
+
+```bash
+bundle exec ruby -e '
+  require "woods"
+  puts Gem.loaded_specs.fetch("woods").full_gem_path
+  Woods::Configuration.new.retrieval_mode = :hybrid_ltr
+'
+```
+
+If the check fails, leave hybrid LTR disabled.
+For a Git checkout, record the printed gem path and the revision from `git rev-parse HEAD` in that directory.
+Configure the embedding provider and run `woods:embed` in the application.
+Set `WOODS_RETRIEVAL_MODE=hybrid_ltr` in the MCP server's `env` and restart the server.
+Confirm that `woods_status.retriever.mode` and `woods_status.features.retrieval_mode` both report `hybrid_ltr`.
+
+Check `woods_status.retriever.corpus.state` separately.
+Expect `nonempty` when both stores report local counts and contain records.
+Qdrant and pgvector can report `unknown` because Woods does not query remote stores for counts.
+In that case, check the configured Qdrant collection or pgvector table for records.
+Run `codebase_retrieve` with a question about a known indexed unit and inspect the returned sources.
+A lexical match alone cannot confirm that vectors exist.
+
+When `max_context_tokens` is unset, hybrid LTR defaults to `3800` tokens unless a call passes `budget`.
 
 ## 4. Relocated source roots (`WOODS_SOURCE_ROOT`)
 

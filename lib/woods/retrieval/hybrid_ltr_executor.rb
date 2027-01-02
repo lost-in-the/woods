@@ -72,20 +72,17 @@ module Woods
       def lexical_snapshot
         return @pinned_snapshot if @pinned_snapshot
 
-        version = metadata_store_version
-        return build_snapshot(LexicalIndex.new(metadata_store: @metadata_store), nil) if version.nil?
+        attempts = 0
+        begin
+          attempts += 1
+          refresh_lexical_snapshot
+        rescue LexicalIndex::MissingRecord => e
+          # Even versionless stores can confirm removal by listing IDs again.
+          raise if @metadata_store.all_identifiers.include?(e.key)
 
-        @lexical_mutex.synchronize do
-          current_version = metadata_store_version
-          return build_snapshot(LexicalIndex.new(metadata_store: @metadata_store), nil) if current_version.nil?
-          return @cached_snapshot if @cached_snapshot && @cached_snapshot.version == current_version
+          retry if attempts < MAX_FUSION_ATTEMPTS
 
-          index = LexicalIndex.new(metadata_store: @metadata_store)
-          after_version = metadata_store_version
-          stable_version = current_version == after_version ? after_version : nil
-          snapshot = build_snapshot(index, stable_version)
-          @cached_snapshot = snapshot if stable_version
-          snapshot
+          raise Retriever::StoreError.new('Index changed during lexical refresh. Retry the query.', store: :metadata)
         end
       end
 
@@ -134,6 +131,24 @@ module Woods
 
       private
 
+      def refresh_lexical_snapshot
+        version = metadata_store_version
+        return build_snapshot(LexicalIndex.new(metadata_store: @metadata_store), nil) if version.nil?
+
+        @lexical_mutex.synchronize do
+          current_version = metadata_store_version
+          return build_snapshot(LexicalIndex.new(metadata_store: @metadata_store), nil) if current_version.nil?
+          return @cached_snapshot if @cached_snapshot && @cached_snapshot.version == current_version
+
+          index = LexicalIndex.new(metadata_store: @metadata_store)
+          after_version = metadata_store_version
+          stable_version = current_version == after_version ? after_version : nil
+          snapshot = build_snapshot(index, stable_version)
+          @cached_snapshot = snapshot if stable_version
+          snapshot
+        end
+      end
+
       def native_strategy_for(classification)
         return :graph if classification.intent == :trace
 
@@ -172,9 +187,6 @@ module Woods
         snapshot = lexical_snapshot
         # A scope copied from a versionless store has only a local version.
         snapshot if snapshot.version == version || (version.nil? && @pinned_snapshot)
-      rescue ArgumentError
-        # A concurrent deletion can remove a unit between listing IDs and reading its metadata.
-        raise if metadata_store_version == version
       end
 
       def collect_fusion_inputs(query, query_vector, snapshot, type_filter, exclude_types)
