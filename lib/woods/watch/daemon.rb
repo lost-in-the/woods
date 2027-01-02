@@ -523,9 +523,12 @@ module Woods
       # @param absolute_paths [Array<String>]
       # @return [Array<String>] the reload-class paths the once loader owns
       def once_owned_paths(absolute_paths)
+        rules = nil
         absolute_paths.select do |path|
-          @policy.classify(ChangeSet.new(paths: [path], root: @root).relative_paths.first) == :reload &&
-            @reloader.once_owned?(path)
+          relative = ChangeSet.new(paths: [path], root: @root).relative_paths.first
+          reloadable = @policy.classify(relative) == :reload ||
+                       (rules ||= InputRules.for_index(@output_dir, root: @root)).declared_root_ruby?(relative)
+          reloadable && @reloader.once_owned?(path)
         end
       end
 

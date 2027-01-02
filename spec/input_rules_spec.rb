@@ -109,6 +109,19 @@ RSpec.describe Woods::InputRules do
     end
   end
 
+  it 'recognizes both spellings of a linked autoload directory inside the application' do
+    Dir.mktmpdir('woods-linked-root') do |root|
+      FileUtils.mkdir_p(File.join(root, 'components/domain'))
+      File.symlink('components/domain', File.join(root, 'domain'))
+      config = double('config', autoload_paths: ['domain'])
+      stub_const('Rails', double('Rails', application: double('app', config: config)))
+
+      rules = described_class.for_index(nil, root: root)
+      expect(rules.declared_root_ruby?('domain/invoice.rb')).to be(true)
+      expect(rules.declared_root_ruby?('components/domain/invoice.rb')).to be(true)
+    end
+  end
+
   it 'collapses child autoloaded roots into an explicit parent root' do
     expect(described_class.collapse_roots(%w[packs packs/billing/app/models packs/billing/app/controllers domain]))
       .to eq(%w[domain packs])

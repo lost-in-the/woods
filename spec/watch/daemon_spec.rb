@@ -190,6 +190,20 @@ RSpec.describe Woods::Watch::Daemon do
       expect(extractor).not_to have_received(:extract_changed)
     end
 
+    it 'restarts when Rails registers a custom source directory with the once loader' do
+      path = touch('domain/invoice.rb')
+      config = double('config', autoload_once_paths: [File.join(root, 'domain')])
+      stub_const('Rails', double('Rails', root: Pathname.new(root), application: double('app', config: config)))
+      allow(reloader).to receive(:once_owned?).with(File.join(root, path)).and_return(true)
+
+      result = build.process([path])
+
+      expect(result[:action]).to eq(:restart)
+      expect(result[:reason]).to include('autoload_once_paths', path)
+      expect(reloader).not_to have_received(:reload!)
+      expect(extractor).not_to have_received(:extract_changed)
+    end
+
     it 'names the changed paths when the restart comes from reloading being disabled' do
       allow(reloader).to receive(:enabled?).and_return(false)
 

@@ -24,7 +24,7 @@ module Woods
       expanded = File.expand_path(app_root)
       prefixes = root_prefixes(expanded)
       gem_roots = gem_install_prefixes(prefixes)
-      collapse(raw_dirs.filter_map { |dir| normalize_dir(dir, expanded, prefixes, gem_roots) })
+      collapse(raw_dirs.flat_map { |dir| normalize_dir(dir, expanded, prefixes, gem_roots) })
     rescue StandardError => e
       log_warning('Autoloaded root discovery failed', e)
       []
@@ -87,13 +87,16 @@ module Woods
 
     def normalize_dir(dir, expanded_root, prefixes, gem_roots)
       absolute = existing_app_dir(dir, expanded_root, gem_roots)
-      return nil unless absolute
+      return [] unless absolute
 
       physical = real_directory(absolute)
-      return unless physical && gem_roots.none? { |prefix| physical.start_with?(prefix) }
+      return [] unless physical && gem_roots.none? { |prefix| physical.start_with?(prefix) }
 
       relative = strip_root_prefix(physical, prefixes)
-      relative if valid_relative?(relative)
+      return [] unless valid_relative?(relative)
+
+      # Watch events may use the loader's spelling or the resolved directory.
+      [relative, strip_root_prefix(absolute, prefixes)].select { |path| valid_relative?(path) }
     end
 
     def existing_app_dir(dir, expanded_root, gem_roots)

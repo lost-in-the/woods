@@ -238,7 +238,7 @@ module Woods
       def declared_roots
         roots = Handoff.extra_roots
         base = roots.empty? && @baseline ? @baseline.data.fetch('extra_roots') : roots
-        InputRules.collapse_roots(base + InputRules.autoloaded_roots(root: @root))
+        base + InputRules.autoloaded_roots(root: @root)
       end
 
       def read_baseline(path)
