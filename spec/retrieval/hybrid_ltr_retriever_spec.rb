@@ -203,6 +203,14 @@ RSpec.describe 'Hybrid LTR retrieval mode' do
       expect(executor.send(:dynamic_pool_k, %w[test_mapping test_support])).to eq(15)
     end
 
+    # On Ruby 3.0 and 3.1, and_wrap_original can unpack the vector into the block parameters.
+    def wrap_vector_search
+      original = vector_store.method(:search)
+      allow(vector_store).to receive(:search) do |query_vector, **kwargs|
+        yield -> { original.call(query_vector, **kwargs) }
+      end
+    end
+
     def billing_candidates
       query = 'How does billing charge an invoice?'
       retriever.pipeline.executor.execute(
@@ -224,7 +232,7 @@ RSpec.describe 'Hybrid LTR retrieval mode' do
     it 'retries both arms when both stores change after a cached lexical snapshot is selected' do
       billing_candidates
       searches = 0
-      allow(vector_store).to receive(:search).and_wrap_original do |search, *args, **kwargs|
+      wrap_vector_search do |search|
         searches += 1
         if searches == 1
           metadata_store.delete('BillingService')
@@ -232,7 +240,7 @@ RSpec.describe 'Hybrid LTR retrieval mode' do
           vector_store.delete('BillingService#chunk_1')
           add_unit(id: 'ChargingService', type: 'service', source: 'def charge_billing_invoice; end')
         end
-        search.call(*args, **kwargs)
+        search.call
       end
 
       candidates = billing_candidates
@@ -248,10 +256,10 @@ RSpec.describe 'Hybrid LTR retrieval mode' do
       searches = 0
       updated_source = 'class BillingService; def charge_billing_invoice; end; end'
       record = metadata_store.find('BillingService').merge('source_code' => updated_source)
-      allow(vector_store).to receive(:search).and_wrap_original do |search, *args, **kwargs|
+      wrap_vector_search do |search|
         searches += 1
         metadata_store.store('BillingService', record) if searches == 1
-        search.call(*args, **kwargs)
+        search.call
       end
 
       billing = billing_candidates.find { |candidate| candidate.identifier == 'BillingService' }
@@ -263,8 +271,8 @@ RSpec.describe 'Hybrid LTR retrieval mode' do
     it 'retries a vector-only change after vector search' do
       billing_candidates
       searches = 0
-      allow(vector_store).to receive(:search).and_wrap_original do |search, *args, **kwargs|
-        hits = search.call(*args, **kwargs)
+      wrap_vector_search do |search|
+        hits = search.call
         searches += 1
         if searches == 1
           vector_store.delete('BillingService#chunk_0')
@@ -344,8 +352,8 @@ RSpec.describe 'Hybrid LTR retrieval mode' do
 
     it 'fails explicitly after one retry if the vector store keeps changing' do
       embedding = provider.embed('invoice refund')
-      allow(vector_store).to receive(:search).and_wrap_original do |search, *args, **kwargs|
-        hits = search.call(*args, **kwargs)
+      wrap_vector_search do |search|
+        hits = search.call
         vector_store.store('Invoice', embedding, { type: 'model', identifier: 'Invoice' })
         hits
       end
@@ -406,10 +414,10 @@ RSpec.describe 'Hybrid LTR retrieval mode' do
 
     it 'rejects a pinned lexical scope after its original metadata store changes' do
       searches = 0
-      allow(vector_store).to receive(:search).and_wrap_original do |search, *args, **kwargs|
+      wrap_vector_search do |search|
         searches += 1
         metadata_store.delete('Invoice') if searches == 1
-        search.call(*args, **kwargs)
+        search.call
       end
       query = 'How does billing charge an invoice?'
 
@@ -424,8 +432,8 @@ RSpec.describe 'Hybrid LTR retrieval mode' do
 
     it 'retries a scoped vector search when the underlying vector store changes' do
       searches = 0
-      allow(vector_store).to receive(:search).and_wrap_original do |search, *args, **kwargs|
-        hits = search.call(*args, **kwargs)
+      wrap_vector_search do |search|
+        hits = search.call
         searches += 1
         vector_store.delete('Invoice') if searches == 1
         hits
