@@ -18,8 +18,7 @@ module FakeGh
   ENV_SCRIPT = <<~'SH'
     #!/bin/sh
     set -eu
-    paginate=0
-    slurp=0
+    paginate=0 slurp=0
     endpoint=""
     for arg in "$@"; do
       case "$arg" in
@@ -41,16 +40,22 @@ module FakeGh
         *) printf '[%s]' "$1" ;;
       esac
     }
+    unexpected_endpoint() { printf 'unexpected endpoint: %s\n' "$endpoint" >&2; exit 1; }
     case "$endpoint" in
-      */actions/runs/*/artifacts\?per_page=100) emit_slurped "$GH_ARTIFACTS_JSON" ;;
-      */actions/runs/*/jobs\?per_page=100) emit_slurped "$GH_JOBS_JSON" ;;
+      */actions/runs/*)
+        run_path=${endpoint#*/actions/runs/}
+        run_id=${run_path%%/*}
+        case "$run_id" in ''|*[!0123456789]*) unexpected_endpoint ;; esac
+        case "${run_path#"$run_id"}" in
+          '') printf '%s' "$GH_RUN_JSON" ;;
+          '/artifacts?per_page=100') emit_slurped "$GH_ARTIFACTS_JSON" ;;
+          '/jobs?per_page=100') emit_slurped "$GH_JOBS_JSON" ;;
+          *) unexpected_endpoint ;;
+        esac
+        ;;
       */actions/workflows/ci.yml) printf '%s' "$GH_WORKFLOW_JSON" ;;
       */environments/release) printf '%s' "$GH_ENVIRONMENT_JSON" ;;
-      */actions/runs/*) printf '%s' "$GH_RUN_JSON" ;;
-      *)
-        printf 'unexpected endpoint: %s\n' "$endpoint" >&2
-        exit 1
-        ;;
+      *) unexpected_endpoint ;;
     esac
   SH
 

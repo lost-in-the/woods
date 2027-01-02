@@ -36,7 +36,7 @@ RSpec.describe 'MCP CLI integration' do
     [RbConfig.ruby, '-rbundler/setup', ruby_bin, *args]
   end
 
-  def probe_stdio_boot(env, *command)
+  def probe_stdio_boot(env, *command, exit_timeout: 15)
     request = JSON.generate(jsonrpc: '2.0', id: 1, method: 'initialize',
                             params: { protocolVersion: '2025-06-18', capabilities: {},
                                       clientInfo: { name: 'cli-probe', version: '1' } })
@@ -45,14 +45,46 @@ RSpec.describe 'MCP CLI integration' do
       stdin.puts(request)
       stdin.close
       response = Timeout.timeout(30) { stdout.gets }
-      wait.join(15)
+      unless wait.join(exit_timeout)
+        raise Timeout::Error, "MCP boot probe child did not exit within #{exit_timeout} seconds"
+      end
+
       [response, utf8(errors.value), wait.value]
     ensure
-      if wait&.alive?
-        Process.kill('TERM', wait.pid) rescue nil # rubocop:disable Style/RescueModifier
-        wait.join(5) || (Process.kill('KILL', wait.pid) rescue nil) # rubocop:disable Style/RescueModifier
-      end
+      stop_stdio_process(wait)
       errors&.join(5)
+    end
+  end
+
+  def stop_stdio_process(wait)
+    Process.kill('TERM', wait.pid) if wait.alive?
+    return if wait.join(5)
+
+    Process.kill('KILL', wait.pid)
+    wait.join
+  rescue Errno::ESRCH
+    wait.join
+  end
+
+  it 'fails the boot probe and reaps a child that does not exit after initialization' do
+    child = <<~'RUBY'
+      trap('TERM', 'IGNORE')
+      STDIN.read
+      File.write(ARGV.fetch(0), Process.pid)
+      $stdout.sync = true
+      puts '{}'
+      sleep 8
+      File.write("#{ARGV.fetch(0)}.exited", '')
+    RUBY
+
+    Dir.mktmpdir('woods-stalled-mcp') do |dir|
+      pid_file = File.join(dir, 'pid')
+      expect do
+        probe_stdio_boot({}, RbConfig.ruby, '--disable-gems', '-e', child, pid_file, exit_timeout: 0)
+      end.to raise_error(Timeout::Error, /MCP boot probe child did not exit/)
+      pid = Integer(File.read(pid_file))
+      expect { Process.kill(0, pid) }.to raise_error(Errno::ESRCH)
+      expect(File.exist?("#{pid_file}.exited")).to be(false)
     end
   end
 
@@ -70,7 +102,7 @@ RSpec.describe 'MCP CLI integration' do
 
         [output.value, errors.value, wait.value]
       ensure
-        stop_guidance_process(wait)
+        stop_stdio_process(wait)
         output&.join(5)
         errors&.join(5)
       end
@@ -78,16 +110,6 @@ RSpec.describe 'MCP CLI integration' do
 
     def initialize_over_stdio(request, index_dir)
       stdio_requests([request], index_dir)
-    end
-
-    def stop_guidance_process(wait)
-      Process.kill('TERM', wait.pid) if wait.alive?
-      return if wait.join(5)
-
-      Process.kill('KILL', wait.pid)
-      wait.join
-    rescue Errno::ESRCH
-      wait.join
     end
 
     %w[2025-06-18 2024-11-05].each do |version|
