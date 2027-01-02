@@ -1334,6 +1334,32 @@ RSpec.describe Woods::Extractors::CachingExtractor do
       expect(calls.map { |call| call[:key_pattern] }).to eq(%w[:guard :choice])
     end
 
+    it 'evaluates logical assignments against each reachable loop input' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        flag = nil
+        other = true
+        unchanged = nil
+        2.times do
+          flag &&= Primary.cache_store
+          other ||= Secondary.cache_store
+          unchanged &&= Primary.cache_store
+          flag&.read(:second)
+          other&.read(:fallback)
+          unchanged&.read(:never)
+          flag = true
+          other = false
+        end
+        once = nil
+        1.times do
+          once &&= Primary.cache_store
+          once&.read(:never)
+          once = true
+        end
+      RUBY
+
+      expect(calls.map { |call| call[:key_pattern] }).to eq(%w[:second :fallback])
+    end
+
     it 'uses the incoming value of a loop guard before any repeated assignment' do
       calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
         store = nil
@@ -1414,6 +1440,80 @@ RSpec.describe Woods::Extractors::CachingExtractor do
       RUBY
 
       expect(calls.map { |call| call[:key_pattern] }).to eq([':after'])
+    end
+
+    it 'captures conditional results before joining local writes' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        store = nil
+        selected = if ready?
+                     store
+                   else
+                     store = Primary.cache_store
+                     nil
+                   end
+        selected&.read(:never)
+        store&.read(:possible)
+        other = unless ready?
+                  store = Secondary.cache_store
+                  store
+                else
+                  store = nil
+                end
+        other&.read(:selected)
+      RUBY
+
+      expect(calls.map { |c| c[:key_pattern] }).to eq(%w[:possible :selected])
+    end
+
+    it 'keeps both possible truth values through logical assignments' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        flag = ready? ? true : false
+        other = flag
+        flag &&= Primary.cache_store
+        other ||= Secondary.cache_store
+        flag&.read(:yes)
+        other&.read(:no)
+        same = ready? ? false : nil
+        same &&= Secondary.cache_store
+        same&.read(:never)
+      RUBY
+
+      expect(calls.map { |c| c[:key_pattern] }).to eq(%w[:yes :no])
+    end
+
+    it 'keeps a mixed guard returned by a method and resets counts for sibling loops' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        def enabled
+          result = ready? ? true : false
+          result
+        end
+        flag = enabled
+        flag &&= Primary.cache_store
+        flag&.read(:guard)
+        a = b = c = d = nil
+        2.times do
+          a = b
+          b = Primary.cache_store
+        end
+        2.times do
+          c&.read(:sibling)
+          c = a
+        end
+      RUBY
+
+      expect(calls.map { |c| c[:key_pattern] }).to eq(%w[:guard :sibling])
+    end
+
+    it 'respects the last reachable iteration of nested literal loops' do
+      [[2, 2], [2, 3], [3, 2], [2, 2, 2]].each do |counts|
+        total = counts.reduce(:*)
+        locals = Array.new(total) { |i| "slot_#{i}" }
+        code = [*locals.map { |name| "#{name} = nil" }, *counts.map { |n| "#{n}.times do" },
+                'slot_0&.read(:never)', 'slot_1&.read(:last)',
+                *locals.each_cons(2).map { |to, from| "#{to} = #{from}" },
+                "#{locals.last} = Primary.cache_store", *Array.new(counts.size, 'end')].join("\n")
+        expect(Woods::Extractors::CacheStoreCalls.find(code).map { |c| c[:key_pattern] }).to eq([':last'])
+      end
     end
 
     it 'bounds repeated visits across nested loops and keeps distinct reads of the same key' do

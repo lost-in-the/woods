@@ -78,7 +78,7 @@ module Woods
       # Both branch alternatives and loop inputs retain source order. A loop
       # closes its back edge after walking its body, so inputs can form cycles.
       Choice = Struct.new(:left, :right)
-      Carry = Struct.new(:left, :right, :loop_id, :limit, :exit_value)
+      Carry = Struct.new(:left, :right, :frame, :exit_value)
       private_constant :HelperReference, :ConditionalValue, :Choice, :Carry
 
       # Evaluate bindings in dependency order without recursion. On a cycle,
@@ -141,33 +141,54 @@ module Woods
           @finished[node] = true
         end
 
+        # Compare iteration positions from outermost to innermost. A new
+        # outer iteration resets inner counters, and a sibling loop starts
+        # with its own counter even at the same nesting depth.
+        def store_choice(node, first, second)
+          left = @distance[node.left] || []
+          right = @distance[node.right] || []
+          if node.is_a?(Carry) && node.frame.limit && second.is_a?(String)
+            frame = node.frame
+            previous = right[frame.level]
+            step = previous && previous.first.equal?(frame) ? previous.last + 1 : 1
+            if step >= frame.limit
+              second = nil
+            else
+              right = right.take(frame.level)
+              right.fill(nil, right.size...frame.level)
+              right << [frame, step]
+            end
+          end
+          if first.is_a?(String) && (!second.is_a?(String) || !node.is_a?(Carry) ||
+              (left.map { |v| v&.last || 0 } <=> right.map { |v| v&.last || 0 }) <= 0)
+            @distance[node] = left
+            first
+          elsif second.is_a?(String)
+            @distance[node] = right
+            second
+          end
+        end
+
         def evaluate(node)
           case node
           when Choice, Carry
             first = @known[node.left]
             second = @known[node.right]
-            input = if first.is_a?(String) || first.equal?(second)
-                      node.left
-                    elsif second.is_a?(String)
-                      node.right
-                    end
-            return unless input
+            return store_choice(node, first, second) if first.is_a?(String) || second.is_a?(String)
+            # A guard can feed its own loop input. Seed that cycle with
+            # the entry value when the back edge still depends on it.
+            return first if node.is_a?(Carry) && !second
+            return first if first.equal?(second)
 
-            # A literal iterator with N yields can cross at most N-1 back
-            # edges before a read. Never unroll a user-supplied count.
-            distance = @distance[input]
-            if node.is_a?(Carry) && input.equal?(node.right) && node.limit
-              steps = distance && distance.first.equal?(node.loop_id) ? distance.last + 1 : 1
-              return if steps >= node.limit
-
-              distance = [node.loop_id, steps]
-            end
-            @distance[node] = distance if distance
-            @known[input]
+            :mixed if first && second && first != :unknown && second != :unknown
           when HelperReference then @known[@methods[node.key]]
           when ConditionalValue
             guard = @known[node.guard]
-            @known[guard == :falsey ? node.falsey : node.truthy] if guard && guard != :unknown
+            if guard == :mixed
+              [@known[node.truthy], @known[node.falsey]].find { |value| value.is_a?(String) }
+            elsif guard && guard != :unknown
+              @known[guard == :falsey ? node.falsey : node.truthy]
+            end
           else node
           end
         end
@@ -188,7 +209,7 @@ module Woods
           Fork = Struct.new(:parent, :depth, :current)
           Arm = Struct.new(:fork, :right, :rights)
           Write = Struct.new(:arm, :outer, :value, :alternative)
-          LoopFrame = Struct.new(:arm, :slots, :limit, :depth)
+          LoopFrame = Struct.new(:arm, :slots, :limit, :depth, :level)
 
           def initialize(counter)
             @counter = counter
@@ -277,7 +298,7 @@ module Woods
 
           def start_loop(limit)
             count, block = limit
-            @loops << LoopFrame.new(@arm, {}.compare_by_identity, count, @frames.size + (block ? 1 : 0))
+            @loops << LoopFrame.new(@arm, {}.compare_by_identity, count, @frames.size + (block ? 1 : 0), @loops.size)
           end
 
           # An exit reaches the next statement after the loop, never its
@@ -331,7 +352,7 @@ module Woods
             while depth < @loops.size
               frame = @loops[depth]
               prior = settle(bindings, name)
-              slot = Carry.new(value_of(prior), nil, frame.slots, frame.limit)
+              slot = Carry.new(value_of(prior), nil, frame)
               (frame.slots[bindings] ||= {})[name] = slot
               bindings[name] = assign(frame.arm, prior, slot)
               @counter.join_step
@@ -442,10 +463,11 @@ module Woods
           end
         end
 
-        attr_reader :work_count, :join_work
+        attr_reader :work_count, :join_work, :results
 
         def initialize(root_node, track_helpers: false)
           @envs = []
+          @results = {}.compare_by_identity
           @work_count = 0
           @join_work = 0
           @track_helpers = track_helpers
@@ -562,6 +584,9 @@ module Woods
         case action
         when :visit then push_visit(stack, node, bound, scope, entries) if node
         when :bind_local then bind_local_node(node, bound, scope)
+        when :capture_branch
+          expression, arm, side = node
+          scope.results[expression][side] = arm ? local_value(last_expression(arm), bound, scope) : :falsey
         when :clear_local then scope.write(node.name, nil)
         when :capture_local_value then capture_local_value(node, bound, scope)
         when :bind_multi then bind_multi_write_locals(*node, scope)
@@ -586,19 +611,7 @@ module Woods
         node = selected_expression(node)
         return simple_value(node, bound, scope) unless node.is_a?(Prism::IfNode) || node.is_a?(Prism::UnlessNode)
 
-        pending = [node]
-        results = []
-        until pending.empty?
-          arm = selected_expression(pending.pop)
-          if arm.is_a?(Prism::IfNode) || arm.is_a?(Prism::UnlessNode)
-            other = arm.is_a?(Prism::IfNode) ? arm.subsequent : arm.else_clause
-            other = other.statements if other.is_a?(Prism::ElseNode)
-            pending << last_expression(other) << last_expression(arm.statements)
-          else
-            results << simple_value(arm, bound, scope)
-          end
-        end
-        results.reduce { |left, right| Choice.new(left, right) }
+        scope.results[node]
       end
 
       def simple_value(node, bound, scope)
@@ -649,13 +662,13 @@ module Woods
 
       def push_compound_write(stack, node, scope)
         prior = scope.value(node.name)
-        prior = prior.left while prior.is_a?(Carry)
+        prior = prior.left while prior.is_a?(Carry) && prior.frame.limit == 1
         and_write = node.is_a?(Prism::LocalVariableAndWriteNode)
-        if prior.equal?(:unknown)
+        if prior.equal?(:unknown) || prior.equal?(:mixed)
           stack << [:join_branches]
           push_write_rhs(stack, node)
           stack << [:push_branch]
-        elsif prior.is_a?(HelperReference) || prior.is_a?(ConditionalValue) || prior.is_a?(Choice)
+        elsif prior.is_a?(Carry) || prior.is_a?(HelperReference) || prior.is_a?(ConditionalValue) || prior.is_a?(Choice)
           # Visit the RHS once, preserving conditional writes to other locals
           # as well as the assignment's own result.
           stack << [:pop_deferred, [prior, and_write]]
@@ -703,7 +716,7 @@ module Woods
           stack << [:clear_local, node]
           stack << [:visit, node.value]
         when Prism::IfNode, Prism::UnlessNode
-          push_conditional(stack, node)
+          push_conditional(stack, node, scope)
         when Prism::WhileNode, Prism::UntilNode
           push_loop(stack, node)
         when Prism::ForNode
@@ -777,10 +790,25 @@ module Woods
         stack << [:start_loop, [count, block]]
       end
 
-      def push_conditional(stack, node)
+      # Capture the expression value in its own arm before joining the
+      # side effects. In particular, an else write cannot affect a then read.
+      def push_conditional(stack, node, scope)
         positive = node.is_a?(Prism::IfNode)
         alternative = positive ? node.subsequent : node.else_clause
-        push_guarded(stack, node.predicate, node.statements, positive, alternative)
+        if literal_value(unwrap(node.predicate))
+          return push_guarded(stack, node.predicate, node.statements, positive, alternative)
+        end
+
+        alternative = alternative.statements if alternative.is_a?(Prism::ElseNode)
+        scope.results[node] = Choice.new
+        stack << [:join_branches]
+        stack << [:capture_branch, [node, alternative, :right]]
+        stack << [:visit, alternative]
+        stack << [:next_branch]
+        stack << [:capture_branch, [node, node.statements, :left]]
+        stack << [:visit, node.statements]
+        stack << [:push_branch]
+        stack << [:visit, node.predicate]
       end
 
       def push_guarded(stack, test, body, positive, alternative = nil)
