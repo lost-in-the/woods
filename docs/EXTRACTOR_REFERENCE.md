@@ -1703,6 +1703,11 @@ namespace.
 - Locals follow lexical scope, while instance variables, class variables, and constants are matched by name in the file.
   After a conditional, the scanner keeps a possible cache store from either branch.
   When both branches assign different stores, it reports the first store in source order.
+  A loop can carry a store from one iteration to a later read, even through several local assignments.
+  The scanner reports each call site once.
+  It uses literal counts for integer `times` and literal array `each` or `for` loops without splats.
+  Other iterators may skip their blocks, and the scanner cannot infer how often arbitrary methods yield.
+  Treat a reported call as a possible use, not proof that a particular input reaches it.
   A rescue clause can see a store from before the protected body or one assigned before a later statement raised.
   The scanner keeps the successful path separate when checking an `else` clause.
   Helper methods and aliases are matched within the same declaration body and receiver side.

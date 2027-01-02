@@ -1194,11 +1194,245 @@ RSpec.describe Woods::Extractors::CachingExtractor do
       end
     end
 
+    it 'follows loop-carried copies to a store without a pass limit or duplicate reads' do
+      scanner = Woods::Extractors::CacheStoreCalls
+      [2, 48, 192].each do |length|
+        locals = Array.new(length) { |index| "slot_#{index}" }
+        source = [
+          *locals.map { |name| "#{name} = nil" },
+          'while more?', 'slot_0&.read(:hit)',
+          *locals.each_cons(2).map { |target, source_name| "#{target} = #{source_name}" },
+          "#{locals.last} = Primary.cache_store", 'end'
+        ].join("\n")
+        calls = scanner.find(source)
+        expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq([[':hit', 'Primary.cache_store']])
+      end
+    end
+
+    it 'keeps cycles without a store and overwritten loop assignments out of the result' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        a = b = store = nil
+        while more?
+          a&.read(:cycle)
+          store&.read(:cleared)
+          a, b = b, a
+          store = Primary.cache_store
+          store = nil
+        end
+      RUBY
+
+      expect(calls).to be_empty
+    end
+
+    it 'retains both unresolved helper arms regardless of which returns the store' do
+      [%w[empty backend], %w[backend empty]].each do |first, second|
+        calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+          def routed
+            if ready?
+              store = #{first}
+            else
+              store = #{second}
+            end
+            store
+          end
+          def missing = nil
+          def origin = Secondary.cache_store
+          alias empty missing
+          alias backend origin
+          routed&.read(:hit)
+        RUBY
+
+        expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq([[':hit', 'Secondary.cache_store']])
+      end
+    end
+
+    it 'keeps an incoming store when a for loop has no iterations' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        store = Primary.cache_store
+        for item in []
+          store = nil
+        end
+        store&.read(:after)
+      RUBY
+
+      expect(calls.map { |call| call[:key_pattern] }).to eq([':after'])
+    end
+
+    ['2.times do', 'for item in [1, 2]'].each do |iteration|
+      it "carries a store to the second iteration of #{iteration}" do
+        calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+          store = nil
+          #{iteration}
+            store&.read(:later)
+            store = Primary.cache_store
+          end
+        RUBY
+
+        expect(calls.map { |call| call[:key_pattern] }).to eq([':later'])
+      end
+    end
+
+    it 'does not carry an unreachable assignment past an unconditional break' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        store = nil
+        while more?
+          store&.read(:never)
+          break
+          store = Primary.cache_store
+        end
+      RUBY
+
+      expect(calls).to be_empty
+    end
+
+    it 'prefers the first branch store even when its alias resolves later' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        def origin = Primary.cache_store
+        alias backend origin
+        def routed
+          if ready?
+            store = backend
+          else
+            store = Secondary.cache_store
+          end
+          store
+        end
+        routed.read(:hit)
+      RUBY
+
+      expect(calls.map { |call| call[:store_origin] }).to eq(['Primary.cache_store'])
+    end
+
+    it 'distinguishes a nested Object from the core class for single-yield calls' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        module Example
+          class Object
+            def then = nil
+          end
+          store = Primary.cache_store
+          Object.new.then { store = nil }
+          store.read(:kept)
+          ::Object.new.then { store = nil }
+          store&.read(:cleared)
+        end
+      RUBY
+
+      expect(calls.map { |call| call[:key_pattern] }).to eq([':kept'])
+    end
+
+    it 'retains a store across an unknown guard and an expression with two possible results' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        def run(flag)
+          store = Primary.cache_store
+          flag ||= (store = nil)
+          store&.read(:guard)
+          selected = ready? ? Secondary.cache_store : nil
+          selected&.read(:choice)
+        end
+      RUBY
+
+      expect(calls.map { |call| call[:key_pattern] }).to eq(%w[:guard :choice])
+    end
+
+    it 'uses the incoming value of a loop guard before any repeated assignment' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        store = nil
+        while more?
+          store ||= Primary.cache_store
+          store.read(:hit)
+        end
+      RUBY
+
+      expect(calls.map { |call| call[:key_pattern] }).to eq([':hit'])
+    end
+
+    it 'respects the loop target, iteration count and unconditional exit' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        store = Primary.cache_store
+        for store in [nil]
+          store&.read(:target)
+        end
+        store&.read(:after)
+        a = b = nil
+        2.times do
+          a&.read(:third)
+          a = b
+          b = Primary.cache_store
+        end
+        cache = nil
+        while more?
+          cache&.read(:never)
+          cache = Primary.cache_store
+          break
+        end
+      RUBY
+
+      expect(calls).to be_empty
+    end
+
+    it 'distinguishes empty and repeated literal array iterations' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        store = Primary.cache_store
+        [].each { store.read(:never) }
+        store = nil
+        [1, 2].each do
+          store&.read(:hit)
+          store = Secondary.cache_store
+        end
+      RUBY
+
+      expect(calls.map { |call| call[:key_pattern] }).to eq([':hit'])
+    end
+
+    it 'distinguishes an uninitialized local from a parameter when deciding whether to visit the RHS' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        def run(flag)
+          missing &&= Primary.cache_store
+          missing&.read(:never)
+          flag &&= Secondary.cache_store
+          flag&.read(:possible)
+          store = Primary.cache_store
+          unset ||= (store = nil)
+          store&.read(:cleared)
+        end
+      RUBY
+
+      expect(calls.map { |call| call[:key_pattern] }).to eq([':possible'])
+    end
+
+    it 'keeps a conditional exit value after the loop without feeding it into another iteration' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        store = nil
+        while more?
+          store&.read(:never)
+          if done?
+            store = Primary.cache_store
+            break
+          end
+        end
+        store&.read(:after)
+      RUBY
+
+      expect(calls.map { |call| call[:key_pattern] }).to eq([':after'])
+    end
+
     it 'bounds repeated visits across nested loops and keeps distinct reads of the same key' do
       scanner = Woods::Extractors::CacheStoreCalls
-      source = ['store = Primary.cache_store', *Array.new(24, 'while more?'),
-                'store.read(:key)', 'store.read(:key)', *Array.new(24, 'end')].join("\n")
-      expect(scanner.find(source).map { |call| call[:key_pattern] }).to eq(%w[:key :key])
+      visits = 0
+      allow(scanner).to receive(:push_visit).and_wrap_original do |original, *args|
+        visits += 1
+        original.call(*args)
+      end
+
+      counts = [24, 96].map do |depth|
+        visits = 0
+        source = ['store = nil', *Array.new(depth, 'while more?'),
+                  'store&.read(:key)', 'store&.read(:key)', 'store = Primary.cache_store',
+                  *Array.new(depth, 'end')].join("\n")
+        expect(scanner.find(source).map { |call| call[:key_pattern] }).to eq(%w[:key :key])
+        visits
+      end
+      expect(counts.last).to be <= counts.first * 4
     end
 
     it 'keeps a later helper result through a possibly skipped block' do

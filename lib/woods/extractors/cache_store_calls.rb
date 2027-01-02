@@ -23,8 +23,8 @@ module Woods
     # lexical scopes (methods, classes/modules, blocks/lambdas, parameter
     # shadowing, and reassignment). Helpers share only their declaration body
     # and receiver side; instance/class variables and constants remain file-scoped.
-    # The file is parsed once; the lexical walk is linear, with returned
-    # bindings linked to their helper origins.
+    # The walker visits each syntax site once per analysis. Each loop has
+    # one input per captured local, independent of its iteration count.
     module CacheStoreCalls
       module_function
 
@@ -75,11 +75,106 @@ module Woods
 
       HelperReference = Struct.new(:key)
       ConditionalValue = Struct.new(:guard, :truthy, :falsey)
-      ReturnedBinding = Struct.new(:target, :pending, :resolved)
-      private_constant :HelperReference, :ConditionalValue, :ReturnedBinding
+      # Both branch alternatives and loop inputs retain source order. A loop
+      # closes its back edge after walking its body, so inputs can form cycles.
+      Choice = Struct.new(:left, :right)
+      Carry = Struct.new(:left, :right, :loop_id, :limit, :exit_value)
+      private_constant :HelperReference, :ConditionalValue, :Choice, :Carry
 
-      # Lexically scoped local-variable stack with O(1) lookup, write, push,
-      # pop, and transactional rollback for deferred closures (`->`, `lambda`,
+      # Evaluate bindings in dependency order without recursion. On a cycle,
+      # a later store can wake a previously unresolved input. Each value is
+      # published once and only its direct consumers need another look.
+      class Values
+        def initialize(methods)
+          @methods = methods
+          @known = {}.compare_by_identity
+          @distance = {}.compare_by_identity
+          @seen = {}.compare_by_identity
+          @finished = {}.compare_by_identity
+          @waiting = {}.compare_by_identity
+        end
+
+        def resolve(root)
+          return root if root.is_a?(String) || root.is_a?(Symbol)
+
+          stack = [[root, false]]
+          until stack.empty?
+            node, returning = stack.pop
+            next if @known.key?(node)
+
+            if returning
+              publish(node)
+            elsif !@seen[node]
+              @seen[node] = true
+              stack << [node, true]
+              inputs(node).reverse_each do |input|
+                (@waiting[input] ||= []) << node
+                stack << [input, false]
+              end
+            end
+          end
+          @known[root]
+        end
+
+        private
+
+        def inputs(node)
+          case node
+          when Choice, Carry then [node.left, node.right]
+          when HelperReference then [@methods[node.key]]
+          when ConditionalValue then [node.guard, node.truthy, node.falsey]
+          else []
+          end
+        end
+
+        def publish(node)
+          queue = [node]
+          queue.each do |item|
+            next if @known.key?(item)
+
+            value = evaluate(item)
+            next unless value
+
+            @known[item] = value
+            @waiting.delete(item)&.each { |consumer| queue << consumer if @finished[consumer] }
+          end
+          @finished[node] = true
+        end
+
+        def evaluate(node)
+          case node
+          when Choice, Carry
+            first = @known[node.left]
+            second = @known[node.right]
+            input = if first.is_a?(String) || first.equal?(second)
+                      node.left
+                    elsif second.is_a?(String)
+                      node.right
+                    end
+            return unless input
+
+            # A literal iterator with N yields can cross at most N-1 back
+            # edges before a read. Never unroll a user-supplied count.
+            distance = @distance[input]
+            if node.is_a?(Carry) && input.equal?(node.right) && node.limit
+              steps = distance && distance.first.equal?(node.loop_id) ? distance.last + 1 : 1
+              return if steps >= node.limit
+
+              distance = [node.loop_id, steps]
+            end
+            @distance[node] = distance if distance
+            @known[input]
+          when HelperReference then @known[@methods[node.key]]
+          when ConditionalValue
+            guard = @known[node.guard]
+            @known[guard == :falsey ? node.falsey : node.truthy] if guard && guard != :unknown
+          else node
+          end
+        end
+      end
+      private_constant :Values
+
+      # Lexically scoped local-variable stack with transactional rollback for deferred closures (`->`, `lambda`,
       # `proc`, `Proc.new`). Each isolated scope (`ProgramNode`, `DefNode`,
       # `ClassNode`, `ModuleNode`, `SingletonClassNode`) pushes a fresh {Env},
       # while blocks push frames onto the current {Env} and register only their
@@ -93,11 +188,13 @@ module Woods
           Fork = Struct.new(:parent, :depth, :current)
           Arm = Struct.new(:fork, :right, :rights)
           Write = Struct.new(:arm, :outer, :value, :alternative)
+          LoopFrame = Struct.new(:arm, :slots, :limit, :depth)
 
           def initialize(counter)
             @counter = counter
             @arm = nil
             @rescues = []
+            @loops = []
             @frames = []
             @owners = {}
             @undo_stack = []
@@ -105,7 +202,7 @@ module Woods
 
           def push_frame(locals, counter)
             owned = Array(locals)
-            frame = { owned: owned, bindings: {} }
+            frame = { owned: owned, bindings: {}, loop_depth: @loops.size }
             @frames << frame
             counter.step
             owned.each do |name|
@@ -178,10 +275,39 @@ module Woods
             end
           end
 
+          def start_loop(limit)
+            count, block = limit
+            @loops << LoopFrame.new(@arm, {}.compare_by_identity, count, @frames.size + (block ? 1 : 0))
+          end
+
+          # An exit reaches the next statement after the loop, never its
+          # next iteration. A break inside a different block exits that block.
+          def exit_loop
+            frame = @loops.last
+            return unless frame && frame.depth == @frames.size
+
+            frame.slots.each do |bindings, names|
+              names.each do |name, slot|
+                slot.exit_value = possible_store(slot.exit_value, read_binding(bindings, name))
+                write_binding(bindings, name, nil)
+              end
+            end
+          end
+
+          def end_loop
+            @loops.pop.slots.each do |bindings, names|
+              names.each do |name, slot|
+                @counter.join_step
+                slot.right = read_binding(bindings, name)
+                write_binding(bindings, name, possible_store(slot.exit_value, slot.right)) if slot.exit_value
+              end
+            end
+          end
+
           def lookup(name, counter)
             counter.step
             owner = @owners[name]&.last
-            read_binding(owner[:bindings], name) if owner
+            read_binding(loop_bindings(owner, name), name) if owner
           end
 
           def write(name, value, counter)
@@ -189,10 +315,30 @@ module Woods
             owner = @owners[name]&.last || @frames.last
             return unless owner
 
-            write_binding(owner[:bindings], name, value)
+            write_binding(loop_bindings(owner, name), name, value)
           end
 
           private
+
+          # Give each captured local an entry value before its first use.
+          # Block parameters and locals created inside the loop start afresh.
+          def loop_bindings(owner, name)
+            bindings = owner[:bindings]
+            return bindings if @loops.empty?
+
+            depth = @loops.size
+            depth -= 1 while depth > owner[:loop_depth] && !@loops[depth - 1].slots[bindings]&.key?(name)
+            while depth < @loops.size
+              frame = @loops[depth]
+              prior = settle(bindings, name)
+              slot = Carry.new(value_of(prior), nil, frame.slots, frame.limit)
+              (frame.slots[bindings] ||= {})[name] = slot
+              bindings[name] = assign(frame.arm, prior, slot)
+              @counter.join_step
+              depth += 1
+            end
+            bindings
+          end
 
           def restore_binding(bindings, name, before, condition)
             after = read_binding(bindings, name) if condition
@@ -286,12 +432,9 @@ module Woods
 
           def possible_store(left, right)
             return left if left.is_a?(String) || left.equal?(right)
+            return right if left.nil? || (left.is_a?(Symbol) && right.is_a?(String))
 
-            return right if right.is_a?(String)
-
-            # A helper may not have reached the worklist yet. Keep its dependency
-            # when the other arm has no store, including an optional block clear.
-            [left, right].find { |value| value.is_a?(HelperReference) || value.is_a?(ConditionalValue) }
+            Choice.new(left, right)
           end
 
           def replace_binding(bindings, name, value)
@@ -300,16 +443,6 @@ module Woods
         end
 
         attr_reader :work_count, :join_work
-        attr_accessor :inside_loop
-
-        def first_call?(node)
-          return true unless inside_loop
-
-          @reported ||= {}.compare_by_identity
-          return false if @reported.key?(node)
-
-          @reported[node] = true
-        end
 
         def initialize(root_node, track_helpers: false)
           @envs = []
@@ -357,6 +490,9 @@ module Woods
 
         def branch_event(action, stores)
           case action
+          when :start_loop then @envs.last.start_loop(stores)
+          when :end_loop then @envs.last.end_loop
+          when :exit_loop then @envs.last.exit_loop
           when :push_branch then @envs.last.push_branch
           when :next_branch then @envs.last.next_branch
           when :join_branches then @envs.last.join_branches
@@ -373,7 +509,8 @@ module Woods
 
         def lookup(name)
           binding = value(name)
-          binding if binding.is_a?(String)
+          binding if binding.is_a?(String) || binding.is_a?(Choice) ||
+                     binding.is_a?(Carry) || binding.is_a?(ConditionalValue)
         end
 
         def value(name)
@@ -405,7 +542,11 @@ module Woods
         entries = []
         walk_node(root, bound, ScopeStack.new(root), entries)
         entries.sort_by! { |offset, _| offset }
-        entries.map(&:last)
+        values = Values.new(bound[:method])
+        entries.filter_map do |_, call|
+          origin = values.resolve(call[:store_origin])
+          call.merge(store_origin: origin[0, ORIGIN_LIMIT]) if origin.is_a?(String)
+        end
       end
 
       def walk_node(root, bound, scope, entries)
@@ -420,7 +561,6 @@ module Woods
       def dispatch_op(action, node, stack, bound, scope, entries)
         case action
         when :visit then push_visit(stack, node, bound, scope, entries) if node
-        when :leave_loop then scope.inside_loop = false
         when :bind_local then bind_local_node(node, bound, scope)
         when :clear_local then scope.write(node.name, nil)
         when :capture_local_value then capture_local_value(node, bound, scope)
@@ -430,7 +570,8 @@ module Woods
         when :pop_env then scope.pop_env
         when :push_block then scope.push_block(node)
         when :pop_block then scope.pop_block
-        when :push_branch, :next_branch, :join_branches, :start_rescue, :end_rescue, :enter_rescue
+        when :start_loop, :end_loop, :exit_loop, :push_branch, :next_branch, :join_branches,
+             :start_rescue, :end_rescue, :enter_rescue
           scope.branch_event(action, node)
         when :push_deferred then scope.push_deferred
         when :pop_deferred then scope.pop_deferred(node)
@@ -438,11 +579,29 @@ module Woods
       end
 
       def bind_local_node(node, bound, scope)
-        scope.write(node.name, local_value(node.value, bound, scope))
+        scope.write(node.name, local_value(node.value, bound, scope) || :unknown)
       end
 
       def local_value(node, bound, scope)
         node = selected_expression(node)
+        return simple_value(node, bound, scope) unless node.is_a?(Prism::IfNode) || node.is_a?(Prism::UnlessNode)
+
+        pending = [node]
+        results = []
+        until pending.empty?
+          arm = selected_expression(pending.pop)
+          if arm.is_a?(Prism::IfNode) || arm.is_a?(Prism::UnlessNode)
+            other = arm.is_a?(Prism::IfNode) ? arm.subsequent : arm.else_clause
+            other = other.statements if other.is_a?(Prism::ElseNode)
+            pending << last_expression(other) << last_expression(arm.statements)
+          else
+            results << simple_value(arm, bound, scope)
+          end
+        end
+        results.reduce { |left, right| Choice.new(left, right) }
+      end
+
+      def simple_value(node, bound, scope)
         return scope.value(node.name) if LOCAL_RESULTS.include?(node.class)
 
         value = literal_value(node) || store_origin(node) || receiver_origin(node, bound, scope) ||
@@ -490,8 +649,13 @@ module Woods
 
       def push_compound_write(stack, node, scope)
         prior = scope.value(node.name)
+        prior = prior.left while prior.is_a?(Carry)
         and_write = node.is_a?(Prism::LocalVariableAndWriteNode)
-        if prior.is_a?(HelperReference) || prior.is_a?(ConditionalValue)
+        if prior.equal?(:unknown)
+          stack << [:join_branches]
+          push_write_rhs(stack, node)
+          stack << [:push_branch]
+        elsif prior.is_a?(HelperReference) || prior.is_a?(ConditionalValue) || prior.is_a?(Choice)
           # Visit the RHS once, preserving conditional writes to other locals
           # as well as the assignment's own result.
           stack << [:pop_deferred, [prior, and_write]]
@@ -529,6 +693,10 @@ module Woods
           push_block_visit(stack, node, deferred: false)
         when Prism::LambdaNode
           push_block_visit(stack, node, deferred: true)
+        when Prism::RequiredParameterNode, Prism::OptionalParameterNode, Prism::RequiredKeywordParameterNode,
+             Prism::OptionalKeywordParameterNode, Prism::BlockParameterNode
+          scope.write(node.name, :unknown) if node.name
+          push_children(stack, node)
         when Prism::LocalVariableWriteNode, Prism::LocalVariableOrWriteNode, Prism::LocalVariableAndWriteNode
           push_local_write(stack, node, scope)
         when Prism::LocalVariableOperatorWriteNode
@@ -537,7 +705,16 @@ module Woods
         when Prism::IfNode, Prism::UnlessNode
           push_conditional(stack, node)
         when Prism::WhileNode, Prism::UntilNode
-          push_loop(stack, node, scope)
+          push_loop(stack, node)
+        when Prism::ForNode
+          push_iteration(stack, node.statements, array_size(node.collection), node.index)
+          stack << [:visit, node.collection]
+        when Prism::BreakNode
+          stack << [:exit_loop]
+          push_children(stack, node)
+        when Prism::StatementsNode
+          last = node.body.index { |child| child.is_a?(Prism::BreakNode) } || (node.body.size - 1)
+          last.downto(0) { |index| stack << [:visit, node.body[index]] }
         when Prism::AndNode, Prism::OrNode
           push_guarded(stack, node.left, node.right, node.is_a?(Prism::AndNode))
         when Prism::BeginNode
@@ -556,32 +733,48 @@ module Woods
         when Prism::MultiWriteNode
           push_multi_write(stack, node)
         when Prism::CallNode
-          if entries && (found = entry(node, bound, scope)) && scope.first_call?(node)
+          if entries && (found = entry(node, bound, scope))
             entries << [node.location.start_offset, found]
           end
-          push_call_children(stack, node)
+          push_call_children(stack, node, bound)
         else
           push_children(stack, node)
         end
       end
 
-      # Scan a loop nest at most twice. The second pass takes the first
-      # pass's outgoing bindings, while each call site is emitted only once.
-      def push_loop(stack, node, scope)
+      def push_loop(stack, node)
         positive = node.is_a?(Prism::WhileNode)
-        nested = scope.inside_loop
-        unless nested
-          scope.inside_loop = true
-          stack << [:leave_loop]
-          push_guarded(stack, node.predicate, node.statements, positive)
-        end
-
+        predicate = literal_value(unwrap(node.predicate))
+        repeats = !predicate || truthy?(predicate) == positive
+        stack << [:end_loop] if repeats
         if node.begin_modifier?
-          stack << [:visit, node.predicate] if nested
+          stack << [:visit, node.predicate]
           stack << [:visit, node.statements]
         else
           push_guarded(stack, node.predicate, node.statements, positive)
         end
+        stack << [:start_loop] if repeats
+      end
+
+      def array_size(node)
+        node.elements.size if node.is_a?(Prism::ArrayNode) && node.elements.none?(Prism::SplatNode)
+      end
+
+      def push_iteration(stack, body, count, index = nil)
+        return if count && count <= 0
+
+        block = body.is_a?(Prism::BlockNode)
+        stack << [:end_loop]
+        stack << [:join_branches] unless count
+        if block
+          push_block_frame(stack, body)
+        else
+          stack << [:visit, body]
+          stack << [:clear_local, index] if index.is_a?(Prism::LocalVariableTargetNode)
+          stack << [:visit, index]
+        end
+        stack << [:push_branch] unless count
+        stack << [:start_loop, [count, block]]
       end
 
       def push_conditional(stack, node)
@@ -665,12 +858,16 @@ module Woods
         end
       end
 
-      def push_call_children(stack, node)
+      def push_call_children(stack, node, bound)
         return push_children(stack, node) unless node.block.is_a?(Prism::BlockNode)
 
         if deferred_block_call?(node)
           push_block_visit(stack, node.block, deferred: true)
-        elsif kernel_yield?(node)
+        elsif node.name == :times && node.receiver.is_a?(Prism::IntegerNode) && node.arguments.nil?
+          push_iteration(stack, node.block, node.receiver.value)
+        elsif node.name == :each && node.receiver.is_a?(Prism::ArrayNode) && node.arguments.nil?
+          push_iteration(stack, node.block, array_size(node.receiver))
+        elsif kernel_yield?(node, bound)
           # Kernel yields once. Keep the lexical frame without a skipped branch.
           push_block_frame(stack, node.block)
         else
@@ -681,12 +878,13 @@ module Woods
       end
 
       # An arbitrary receiver can implement its own non-yielding then or tap.
-      def kernel_yield?(node)
+      def kernel_yield?(node, bound)
         return false unless %i[tap then yield_self].include?(node.name) && node.arguments.nil? && !node.safe_navigation?
 
         receiver = unwrap(node.receiver)
         receiver.is_a?(Prism::CallNode) && receiver.name == :new && receiver.block.nil? &&
-          receiver.arguments.nil? && %w[Object ::Object].include?(receiver.receiver&.slice)
+          receiver.arguments.nil? && (receiver.receiver&.slice == '::Object' ||
+            (receiver.receiver&.slice == 'Object' && bound[:top_level].key?(node)))
       end
 
       def deferred_block_call?(node)
@@ -737,7 +935,7 @@ module Woods
 
         described = CacheCallArguments.describe(node)
         { type: STORE_METHODS[node.name], key_pattern: described[:key_pattern], ttl: described[:ttl],
-          options: described[:options], store: node.receiver.slice, store_origin: origin[0, ORIGIN_LIMIT],
+          options: described[:options], store: node.receiver.slice, store_origin: origin,
           argument_range: described[:argument_range] }
       end
 
@@ -816,7 +1014,12 @@ module Woods
       def bound_names(nodes)
         bound = Hash.new { |hash, kind| hash[kind] = {} }
         bound[:call_keys].compare_by_identity
+        bound[:top_level].compare_by_identity
+        top = nodes.find { |node,| node.is_a?(Prism::ProgramNode) }&.at(1)
         nodes.each do |node, receiver_owner, owner|
+          if receiver_owner.equal?(top) && node.is_a?(Prism::CallNode) && %i[tap then yield_self].include?(node.name)
+            bound[:top_level][node] = true
+          end
           if (kind = FILE_BINDINGS[node.class])
             origin = store_origin(node.value)
             bound[kind][node.name] ||= origin if origin
@@ -831,109 +1034,46 @@ module Woods
         bound
       end
 
-      # Methods that reach a bound store through another name: a reader of a
-      # bound instance variable, constant, or its own local variable; an attr
-      # reader; a forwarder of a bound method; or an alias. Each known value
-      # enters the queue once and can wake helpers that read it through a local.
+      # Build method dependencies before choosing origins. A later alias in
+      # the first arm must take precedence over a known store in the second.
       def propagate_methods(nodes, bound)
         edges = Hash.new { |hash, name| hash[name] = [] }
-        dependents = Hash.new { |hash, name| hash[name] = [] }
+        methods = bound[:method]
         nodes.each do |node, _, owner|
           next unless owner
 
           case node
-          when Prism::DefNode then link_def(node, [owner, node.name], bound, edges, dependents)
+          when Prism::DefNode then link_def(node, [owner, node.name], bound)
           when Prism::AliasMethodNode then link_alias(node.old_name, node.new_name, owner, edges)
           when Prism::CallNode then link_call(node, owner, bound, edges)
           end
         end
-
-        pending = bound[:method].keys
-        cursor = 0
-        while cursor < pending.length
-          name = pending[cursor]
-          cursor += 1
-          edges[name].each do |target|
-            next if bound[:method].key?(target)
-
-            bound[:method][target] = bound[:method][name]
-            pending << target
-          end
-          dependents.delete(name)&.each do |binding|
-            next if bound[:method].key?(binding.target)
-
-            pending << binding.target if resolve_return(binding, bound[:method], dependents)
-          end
+        edges.each do |source, targets|
+          targets.each { |target| methods[target] ||= HelperReference.new(source) }
         end
+        values = Values.new(methods)
+        bound[:method] = methods.transform_values { |value| values.resolve(value) }
       end
 
-      def link_def(node, key, bound, edges, dependents)
-        last = unwrap(last_expression(node.body))
-        if node.body.nil?
-          bound[:method][key] ||= :falsey
-        elsif LOCAL_RESULTS.include?(last.class)
-          link_local_def(node, key, last.name, bound, dependents)
-        elsif (kind = READS[last.class])
-          origin = bound[kind][last.name]
-          bound[:method][key] ||= origin if origin
-        elsif (source = bound[:call_keys][last])
-          edges[source] << key
-        elsif (value = literal_value(unwrap(last)))
-          bound[:method][key] ||= value
-        end
-      end
-
-      def link_local_def(def_node, key, name, bound, dependents)
+      def link_def(node, key, bound)
         return if bound[:method].key?(key)
 
-        scope = ScopeStack.new(def_node, track_helpers: true)
-        walk_node(def_node.body, bound, scope, nil)
-        binding = ReturnedBinding.new(key, [scope.value(name)], {}.compare_by_identity)
-        resolve_return(binding, bound[:method], dependents)
-      end
-
-      # A helper body is walked only once. Evaluate only the guard and selected
-      # branch of a conditional. Park at the first unknown helper, retaining
-      # both the stack and completed values so a wake-up never replays a prefix.
-      def resolve_return(binding, methods, dependents)
-        value = resolve_value(binding, methods)
-        return methods[binding.target] = value if truthy?(value) || value == :falsey
-
-        dependents[value.key] << binding if value.is_a?(HelperReference)
-        nil
-      end
-
-      def resolve_value(binding, methods)
-        resolved = binding.resolved
-        pending = binding.pending
-        root = pending.first
-        until pending.empty?
-          current = pending.last
-          if current.is_a?(ConditionalValue)
-            input = conditional_input(current, resolved)
-            unless resolved.key?(input)
-              pending << input
-              next
-            end
-
-            resolved[current] = resolved[input]
-          elsif current.is_a?(HelperReference)
-            value = methods[current.key]
-            return current unless value
-
-            resolved[current] = value
-          else
-            resolved[current] = current
-          end
-          pending.pop
-        end
-        resolved[root]
-      end
-
-      def conditional_input(value, resolved)
-        return value.guard unless resolved.key?(value.guard)
-
-        truthy?(resolved[value.guard]) ? value.truthy : value.falsey
+        last = unwrap(last_expression(node.body))
+        value = if node.body.nil?
+                  :falsey
+                elsif LOCAL_RESULTS.include?(last.class)
+                  scope = ScopeStack.new(node, track_helpers: true)
+                  walk_node(node.parameters, bound, scope, nil) if node.parameters
+                  walk_node(node.body, bound, scope, nil)
+                  scope.value(last.name)
+                elsif (kind = READS[last.class])
+                  bound[kind][last.name]
+                elsif (source = bound[:call_keys][last])
+                  HelperReference.new(source)
+                else
+                  literal_value(last)
+                end
+        bound[:method][key] = value if value
       end
 
       def link_alias(old_name, new_name, owner, edges)
@@ -1023,13 +1163,12 @@ module Woods
                            :push_def_body, :push_block_frame, :push_block_visit, :push_multi_write, :push_call_children,
                            :deferred_block_call?, :push_children, :bind_multi_write_locals, :positional_multi_write?,
                            :clear_multi_write_locals, :capture_local_value,
-                           :local_value, :literal_value, :constructor_truthiness,
+                           :local_value, :simple_value, :literal_value, :constructor_truthiness,
                            :push_local_write, :push_compound_write, :push_write_rhs, :truthy?, :entry, :all_nodes,
                            :push_conditional, :push_guarded, :selected_expression, :push_branches, :push_rescue,
                            :block_receiver, :push_loop, :kernel_yield?,
                            :push_owned_children, :definition_owner, :singleton_owner, :bound_names, :propagate_methods,
-                           :link_def, :link_local_def, :link_alias, :link_call,
-                           :resolve_return, :resolve_value, :conditional_input,
+                           :link_def, :link_alias, :link_call, :push_iteration, :array_size,
                            :literal_name, :returned_origin, :last_expression, :bare_call?, :receiver_origin,
                            :store_origin, :factory?, :unwrap
     end
