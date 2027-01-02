@@ -177,7 +177,9 @@ Each reverse record identifies the caller with `source` and `source_type`:
   Route units do not cache stale owner facts.
 - Non-controller endpoints (`mount`, `redirect`, `rack_endpoint`) never carry `route_dispatch` or `target_member`.
 - Readers preserve `target_member` when present and accept older indexes without it.
-  These include `PublishedIndex#edges`, `TraversalEvidence`, `ShortestPath`, MCP `path`, and Markdown/Obsidian export.
+  These include `PublishedIndex#edges`, `TraversalEvidence`, `ShortestPath`, and MCP `path`.
+- In Markdown and Obsidian route notes, **Depends on** shows the action name plus any recorded resolution and owner.
+  For the full `target_member` record, including any source location, read `_woods/dependency_graph.json`.
 - Adopting this feature on a pre-feature published index requires a full `woods:extract`.
   Readiness and build fingerprints do not force a rebuild.
   Controller-only incremental extraction carries unchanged pre-feature route edges without backfilling `target_member`.
