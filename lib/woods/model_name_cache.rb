@@ -106,7 +106,14 @@ module Woods
       def compute_model_names
         return [] unless defined?(ActiveRecord::Base)
 
-        ActiveRecord::Base.descendants.reject { |klass| abstract_model?(klass) }.filter_map(&:name).uniq
+        ActiveRecord::Base.descendants
+                          .reject { |klass| excluded_model?(klass) }
+                          .filter_map(&:name)
+                          .uniq
+      end
+
+      def excluded_model?(klass)
+        abstract_model?(klass) || habtm_join_model?(klass) || stale_reloaded_class?(klass)
       end
 
       # @param klass [Class]
@@ -115,6 +122,49 @@ module Woods
         klass.respond_to?(:abstract_class?) && klass.abstract_class?
       rescue StandardError
         false
+      end
+
+      # Auto-generated Rails HABTM join classes (e.g. `Product::HABTM_Categories`)
+      # are excluded by {Extractors::ModelExtractor} and have no model unit.
+      #
+      # @param klass [Class]
+      # @return [Boolean]
+      def habtm_join_model?(klass)
+        name = klass.name
+        name.is_a?(String) && name.split('::').last.to_s.start_with?('HABTM_')
+      rescue StandardError
+        false
+      end
+
+      # True when a real named Ruby Class object no longer owns its constant
+      # path (e.g., a pre-reload class lingering in `ActiveRecord::Base.descendants`
+      # after Zeitwerk removed or replaced the constant).
+      #
+      # @param klass [Object]
+      # @return [Boolean]
+      def stale_reloaded_class?(klass)
+        return false unless klass.is_a?(Class)
+
+        real_name = Module.instance_method(:name).bind_call(klass)
+        return false if real_name.nil? || real_name.empty? || real_name.include?('#<')
+
+        !resolve_loaded_constant(real_name).equal?(klass)
+      rescue StandardError
+        false
+      end
+
+      def resolve_loaded_constant(path)
+        scope = Object
+        path.delete_prefix('::').split('::').each do |part|
+          return nil unless scope.is_a?(Module)
+          return nil if scope.autoload?(part)
+          return nil unless scope.const_defined?(part, false)
+
+          scope = scope.const_get(part, false)
+        end
+        scope
+      rescue NameError
+        nil
       end
 
       def build_regex

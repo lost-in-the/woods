@@ -102,6 +102,12 @@ Dir.mktmpdir('woods_graphql_discovery') do |root|
       end
     end
   RUBY
+  write(root, 'app/graphql/discovery_status.rb', <<~RUBY)
+    class DiscoveryStatus < GraphQL::Schema::Enum
+      value "OPEN", 'Previously value "LEGACY"', value: 'open-order'
+      value "DISABLED" if false
+    end
+  RUBY
   schema = write(root, 'app/graphql/discovery_schema.rb', <<~RUBY)
     class DiscoverySchema < GraphQL::Schema
       query DiscoveryQuery
@@ -168,6 +174,12 @@ Dir.mktmpdir('woods_graphql_discovery') do |root|
     unit = reader.find_unit('DiscoverySchema')
     unit && unit['type'] == 'graphql_type' && unit.dig('metadata', 'graphql_kind') == 'schema' &&
       unit['source_code'].include?('max_complexity 123')
+  end
+  assert_fact(report, 'healthy enum metadata comes from runtime reflection') do
+    unit = reader.find_unit('DiscoveryStatus')
+    unit&.dig('metadata', 'enum_values') == [
+      { 'name' => 'OPEN', 'value' => 'open-order', 'description' => 'Previously value "LEGACY"' }
+    ]
   end
   assert_fact(report, 'every schema inventory and shared query-root identity') do
     %w[DiscoveryQuery DiscoveryRuntimeQueryA DiscoveryRuntimeQueryB].all? do |name|
