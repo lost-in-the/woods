@@ -1,11 +1,14 @@
 # frozen_string_literal: true
 
+require_relative 'pending_policy/coverage_collation'
+
 # CI may omit explicitly opt-in lanes, but examples that actually run must not
 # silently become pending. Match the specific example AND its capability reason;
 # copying a skip message into another test must not bypass this gate.
 module PendingPolicy
   ROOT = File.expand_path('../..', __dir__)
   ENTRIES = [
+    *COVERAGE_COLLATION,
     *['overestimates by a bounded amount against cl100k_base',
       'never underestimates by more than 5%'].map do |description|
       ['spec/token_estimation_benchmark_spec.rb', "Token estimation accuracy with tiktoken_ruby #{description}",

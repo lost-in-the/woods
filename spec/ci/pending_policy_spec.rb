@@ -54,6 +54,22 @@ RSpec.describe PendingPolicy do
            execution_result: double(pending_message: reason))
   end
 
+  it 'allows only the four coverage collation skips below the SimpleCov Ruby floor' do
+    file = 'spec/ci/parallel_rspec_spec.rb'
+    reason = 'SimpleCov >= 1.3.3 requires Ruby >= 3.3'
+    rows = described_class::ENTRIES.select { |entry| entry[2] == reason }
+    expect(rows.size).to eq(4)
+    examples = rows.map { |row| pending_example(file: file, description: row[1], reason: reason) }
+
+    stub_const('RUBY_VERSION', '3.2.9')
+    expect(examples.map { |example| described_class.allowed?(example) }).to all(be(true))
+    other = pending_example(file: file, description: 'script/parallel-rspec coverage collation other', reason: reason)
+    expect(described_class.allowed?(other)).to be(false)
+
+    stub_const('RUBY_VERSION', '3.3.0')
+    expect(examples.map { |example| described_class.allowed?(example) }).to all(be(false))
+  end
+
   it 'accepts only the exact reviewed example and reason while the capability is unavailable' do
     file, description, reason, unavailable = described_class::ENTRIES.first
     allow(unavailable).to receive(:call).and_return(true)
