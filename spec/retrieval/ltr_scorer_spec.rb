@@ -46,8 +46,8 @@ RSpec.describe Woods::Retrieval::LtrScorer do
       expect(described_class.profile_for(provider)).to eq(:bge_m3)
     end
 
-    it 'selects :nomic for nomic-embed model names' do
-      provider = double('provider', model_name: 'nomic-embed-text')
+    it 'selects :nomic for nomic-embed before the dimension fallback' do
+      provider = double('provider', model_name: 'nomic-embed-text', configured_dimensions: 1536)
       expect(described_class.profile_for(provider)).to eq(:nomic)
     end
 

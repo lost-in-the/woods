@@ -102,9 +102,8 @@ module Woods
       # Select the weight profile for an embedding provider without making any
       # network probes.
       #
-      # Uses `:bge_m3` when the model name indicates `bge-m3` or when the
-      # provider's pure configured dimension count is >= 1024; falls back to
-      # `:nomic` otherwise.
+      # Match `bge-m3` first and `nomic-embed` second, ignoring case.
+      # For other names, use `:bge_m3` at 1024 configured dimensions or more and `:nomic` otherwise.
       #
       # @param embedding_provider [Object, nil]
       # @return [Symbol] `:bge_m3` or `:nomic`

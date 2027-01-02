@@ -188,50 +188,54 @@ older readers do not understand the new checkpoint policy.
 
 ## Hybrid LTR retrieval
 
-Opt into hybrid Reciprocal Rank Fusion plus pure-Ruby linear reranking and
-budget-aware context packing:
+Hybrid LTR combines vector search with field-aware BM25 lexical search for open-ended queries.
+It uses your configured embedding provider and vector store without additional runtime gems.
+The default mode remains `:semantic`.
+
+To enable hybrid LTR for the MCP server, run this command.
 
 ```bash
 WOODS_RETRIEVAL_MODE=hybrid_ltr bundle exec woods-mcp-start ./tmp/woods
 ```
 
-For a Ruby-built retriever, set `config.retrieval_mode = :hybrid_ltr`. This
-mode uses your configured embedding provider and vector store alongside the
-built-in field-aware BM25 lexical index, with zero extra runtime gems. The
-default `:semantic` mode remains unchanged.
+For a Ruby-built retriever, set `config.retrieval_mode = :hybrid_ltr`.
+After restart, verify `woods_status.retriever.mode` and `woods_status.features.retrieval_mode` report `hybrid_ltr`.
 
-What `:hybrid_ltr` changes for open-ended queries:
+### How Woods ranks candidates
 
-- **Hybrid RRF candidate pool**: Runs both semantic vector search (with
-  pre-filter type exclusions on `Storage::VectorStore::InMemory` before cosine
-  scoring) and `Retrieval::LexicalIndex` BM25 search, collapses `#chunk_N`
-  vectors to their base unit IDs, and fuses top-`K` results via RRF (`k = 60`).
-  On small corpora, `K` caps dynamically at `(eligible_units / 3).clamp(15, 50)`.
-  Native `:direct` pinpoint symbol lookups, `:graph` trace traversals, and
-  within-type `:vector` fallbacks stay on their native paths.
-- **21-feature pure-Ruby linear reranker (`Retrieval::LtrScorer`)**: Re-scores
-  the fused pool using frozen linear weights combining RRF, vector/lexical
-  scores and rank gaps, git recency, PageRank importance, estimated unit token
-  size, chunk metadata, and coarse unit-type tiers (soft-demoting auxiliary
-  plumbing without hard-banning any type). Automatically selects the `bge_m3`
-  profile for `bge-m3` or `>= 1024`-dim providers and the `nomic` profile
-  otherwise, without probing the provider over the network.
-  Chunk features count eligible vector hits returned for each unit. A lexical-only
-  match has zero hits, including in scoped searches and on durable stores.
-- **Budget-aware packing (`ContextAssembler`, `budget_aware_packing: true`)**:
-  Skips oversized candidates past rank #1 so smaller complete units pack
-  cleanly before truncating the first deferred candidate into remaining slack.
-  Rank #1 is never demoted; on tight budgets (`<= 4000` tokens) with multiple
-  candidates, rank #1's truncation share is capped (~65%) so smaller following
-  units still fit behind it.
-- **Default token budget (`3800` tokens)**: When `max_context_tokens` is not
-  explicitly configured, `:hybrid_ltr` defaults to `3800` tokens (~15 KB) to
-  deliver multiple complete units without tripping coding-agent tool-output
-  truncation limits. Explicit `config.max_context_tokens=` and per-call
-  `budget:` always take precedence.
+1. **Combine the search results.**
+   Woods runs vector search and BM25 search with `Retrieval::LexicalIndex`.
+   The in-memory vector store filters excluded types before cosine scoring.
+   Woods groups `#chunk_N` vectors by base unit ID and combines ranks using reciprocal rank fusion (RRF, `k = 60`).
+   The candidate limit is one third of the units remaining after type exclusions, rounded down and clamped to 15–50.
+   Direct symbol lookups, graph traversals and within-type vector fallbacks keep their existing search paths.
+2. **Rerank the candidates.**
+   `Retrieval::LtrScorer` applies fixed weights to 21 features in Ruby.
+   These include RRF, search scores and rank gaps, Git recency, PageRank, token estimates, chunk counts and unit type.
+   Type weights can lower a unit’s rank without excluding its type.
+   Chunk counts include only eligible vector hits returned for the unit.
+   A lexical-only match has zero vector hits, including in scoped searches and durable stores.
 
-Confirm `woods_status.retriever.mode` and `woods_status.features.retrieval_mode`
-report `hybrid_ltr` after restarting the MCP server.
+### How Woods selects the weight profile
+
+Woods checks the model name case-insensitively before using configured dimensions.
+It uses the first matching rule without making a network request.
+
+1. A model name containing `bge-m3` selects `bge_m3`.
+2. A model name containing `nomic-embed` selects `nomic`, even at 1024 dimensions or more.
+3. For other names, at least 1024 configured dimensions select `bge_m3`.
+4. Otherwise Woods uses `nomic`, including when the dimension count is unavailable.
+
+### How Woods packs context
+
+Hybrid LTR defaults to 3800 tokens unless you set `config.max_context_tokens`.
+A per-call `budget:` overrides that setting.
+
+For full evidence, `ContextAssembler` uses `budget_aware_packing: true` to keep the top candidate first.
+When other candidates follow, a section budget of 4000 tokens or fewer can limit how much of the first unit fits.
+With at least 1500 tokens left, Woods reserves 600 tokens and caps the truncated unit at 65% of the section budget.
+It defers later units that are too large so smaller units can fit in full.
+If space remains, it uses that space for a truncated copy of the first deferred unit.
 
 ---
 
