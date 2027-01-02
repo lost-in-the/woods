@@ -1465,6 +1465,26 @@ RSpec.describe Woods::Extractors::CachingExtractor do
       expect(calls.map { |c| c[:key_pattern] }).to eq(%w[:possible :selected])
     end
 
+    it 'preserves the skipped guard value through chained logical assignments' do
+      calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
+        flag = ready? ? true : false
+        flag &&= false
+        flag &&= Wrong.cache_store
+        flag ||= Primary.cache_store
+        flag.read(:hit)
+        other = ready? ? true : false
+        other ||= true
+        other ||= Wrong.cache_store
+        other&.read(:never)
+        other &&= Secondary.cache_store
+        other.read(:second)
+      RUBY
+
+      expect(calls.map { |c| [c[:key_pattern], c[:store_origin]] }).to eq(
+        [[':hit', 'Primary.cache_store'], [':second', 'Secondary.cache_store']]
+      )
+    end
+
     it 'keeps both possible truth values through logical assignments' do
       calls = Woods::Extractors::CacheStoreCalls.find(<<~RUBY)
         flag = ready? ? true : false

@@ -74,7 +74,10 @@ module Woods
       ATTR_READERS = %i[attr_reader attr_accessor].freeze
 
       HelperReference = Struct.new(:key)
-      ConditionalValue = Struct.new(:guard, :truthy, :falsey)
+      ConditionalValue = Struct.new(:guard, :truthy, :falsey) do
+        alias_method :left, :truthy
+        alias_method :right, :falsey
+      end
       # Both branch alternatives and loop inputs retain source order. A loop
       # closes its back edge after walking its body, so inputs can form cycles.
       Choice = Struct.new(:left, :right)
@@ -169,23 +172,28 @@ module Woods
           end
         end
 
+        def joined_value(node, first, second)
+          return store_choice(node, first, second) if first.is_a?(String) || second.is_a?(String)
+          # Seed a cycle with its entry when the back edge depends on it.
+          return first if node.is_a?(Carry) && !second
+          return first if first.equal?(second)
+
+          :mixed if first && second && first != :unknown && second != :unknown
+        end
+
         def evaluate(node)
           case node
           when Choice, Carry
-            first = @known[node.left]
-            second = @known[node.right]
-            return store_choice(node, first, second) if first.is_a?(String) || second.is_a?(String)
-            # A guard can feed its own loop input. Seed that cycle with
-            # the entry value when the back edge still depends on it.
-            return first if node.is_a?(Carry) && !second
-            return first if first.equal?(second)
-
-            :mixed if first && second && first != :unknown && second != :unknown
+            joined_value(node, @known[node.left], @known[node.right])
           when HelperReference then @known[@methods[node.key]]
           when ConditionalValue
             guard = @known[node.guard]
             if guard == :mixed
-              [@known[node.truthy], @known[node.falsey]].find { |value| value.is_a?(String) }
+              # The skipped side of &&= or ||= retains the guard, narrowed
+              # to the truth value that selected this arm.
+              yes = node.truthy.equal?(node.guard) ? :truthy : @known[node.truthy]
+              no = node.falsey.equal?(node.guard) ? :falsey : @known[node.falsey]
+              joined_value(node, yes, no)
             elsif guard && guard != :unknown
               @known[guard == :falsey ? node.falsey : node.truthy]
             end
