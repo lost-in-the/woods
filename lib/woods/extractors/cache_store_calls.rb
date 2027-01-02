@@ -509,6 +509,17 @@ module Woods
           push_conditional(stack, node)
         when Prism::BeginNode
           node.rescue_clause ? push_rescue(stack, node) : push_children(stack, node)
+        when Prism::RescueNode
+          # Sibling handlers are alternatives. Only the selected handler runs.
+          if node.subsequent
+            stack << [:join_branches]
+            stack << [:visit, node.subsequent]
+            stack << [:next_branch]
+          end
+          stack << [:visit, node.statements]
+          stack << [:visit, node.reference]
+          node.exceptions.reverse_each { |exception| stack << [:visit, exception] }
+          stack << [:push_branch] if node.subsequent
         when Prism::MultiWriteNode
           push_multi_write(stack, node)
         when Prism::CallNode

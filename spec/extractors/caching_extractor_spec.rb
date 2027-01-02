@@ -1126,6 +1126,23 @@ RSpec.describe Woods::Extractors::CachingExtractor do
       )
     end
 
+    it 'starts sibling rescue clauses with the same incoming store' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        def run
+          store = Primary.cache_store
+          begin
+            work!
+          rescue IOError
+            store = nil
+          rescue ArgumentError
+            store.read("retry")
+          end
+        end
+      RUBY
+
+      expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq([['"retry"', 'Primary.cache_store']])
+    end
+
     it 'keeps rescue origins from entry and earlier writes separate from the successful path' do
       calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
         def run
