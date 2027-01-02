@@ -1490,7 +1490,7 @@ module Woods
                          'Example: codebase_retrieve("how does billing work?") returns ranked source context. ' \
                          'Returns a token-budgeted context string ready to paste into a prompt. ' \
                          'Use `search` for exact name/pattern matching; use this for conceptual questions. ' \
-                         'Uses configured embeddings, ' \
+                         'Uses configured embeddings (default semantic or WOODS_RETRIEVAL_MODE=hybrid_ltr), ' \
                          'or explicit WOODS_RETRIEVAL_MODE=lexical over extraction units. ' \
                          'By default excludes test_mapping (~33% of a typical index) and test_support units so ' \
                          'spec and helper filenames do not dominate semantic rank; pass ' \
@@ -1507,7 +1507,7 @@ module Woods
                          description: 'Natural language question (e.g. "How does user authentication work?")' },
                 budget: { type: 'integer',
                           description: 'Token budget for context assembly ' \
-                                       '(configured max_context_tokens; otherwise 8000).' },
+                                       '(configured max_context_tokens; otherwise 3800 in hybrid_ltr mode or 8000).' },
                 evidence: { type: 'string', enum: %w[full compact outline],
                             description: 'Explicit complete spans or API outline within each ranked unit; ' \
                                          'default full retains existing output.' },
@@ -3151,8 +3151,11 @@ module Woods
         def retriever_status_fields(retriever)
           return { mode: 'lexical' } if retriever.respond_to?(:mode) && retriever.mode == :lexical
 
+          fields = {}
+          fields[:mode] = 'hybrid_ltr' if retriever.respond_to?(:mode) && retriever.mode == :hybrid_ltr
           corpus = retriever_corpus_status(retriever)
-          corpus ? { corpus: corpus } : {}
+          fields[:corpus] = corpus if corpus
+          fields
         end
 
         def retriever_corpus_status(retriever, include_types: true)
@@ -3473,9 +3476,16 @@ module Woods
         # and comes from the running config.
         def retrieval_features(config, resolved, retriever)
           features = features_from(config, resolved)
-          return features unless retriever.respond_to?(:mode) && retriever.mode == :lexical
+          return features unless retriever.respond_to?(:mode)
 
-          features.merge(retrieval_mode: 'lexical', embedding_model: nil, embedding_provider: nil, vector_store: nil)
+          case retriever.mode
+          when :lexical
+            features.merge(retrieval_mode: 'lexical', embedding_model: nil, embedding_provider: nil, vector_store: nil)
+          when :hybrid_ltr
+            features.merge(retrieval_mode: 'hybrid_ltr')
+          else
+            features
+          end
         end
 
         def features_from(config, resolved)

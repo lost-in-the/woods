@@ -710,4 +710,144 @@ RSpec.describe Woods::Retrieval::ContextAssembler do
       expect(truncated).to end_with('[truncated]')
     end
   end
+
+  describe 'budget-aware packing' do
+    let(:packed_assembler) do
+      described_class.new(metadata_store: metadata_store, budget: 3800, budget_aware_packing: true)
+    end
+
+    [%w[Dense], %w[Small Dense]].each do |ids|
+      it "counts the truncation marker and dense text in the final context for #{ids.join(' then ')}" do
+        counter = instance_double(Woods::Embedding::TokenCounter, chars_per_token: 4.0)
+        allow(counter).to receive(:count, &:size)
+        packer = described_class.new(metadata_store: metadata_store, budget: 1200,
+                                     token_counter: counter, budget_aware_packing: true)
+        units = { 'Small' => unit_data(identifier: 'Small', source_code: 'a' * 50),
+                  'Dense' => unit_data(identifier: 'Dense', source_code: 'b' * 10_000) }
+        allow(metadata_store).to receive(:find_batch).and_return(units)
+        candidates = ids.each_with_index.map { |id, i| candidate(identifier: id, score: 1.0 - (i * 0.1)) }
+
+        result = packer.assemble(candidates: candidates, classification: classification)
+
+        expect(result.sources.map { |source| source[:identifier] }).to eq(ids)
+        expect(result.context).to end_with('[truncated]')
+        expect(counter.count(result.context)).to be <= 1200
+      end
+    end
+
+    it 'defaults budget_aware_packing? to false for legacy parity' do
+      expect(assembler.budget_aware_packing?).to be(false)
+      expect(packed_assembler.budget_aware_packing?).to be(true)
+    end
+
+    it 'skips oversized candidates past rank #1 to pack smaller complete units before truncating slack' do
+      small_a = 'a' * 4_000   # ~1000 tokens
+      huge_b  = 'b' * 20_000  # ~5000 tokens (overflows remaining ~2800)
+      small_c = 'c' * 4_000   # ~1000 tokens (fits completely!)
+      small_d = 'd' * 2_000   # ~500 tokens (fits completely!)
+
+      units = {
+        'SmallA' => unit_data(identifier: 'SmallA', source_code: small_a),
+        'HugeB' => unit_data(identifier: 'HugeB', source_code: huge_b),
+        'SmallC' => unit_data(identifier: 'SmallC', source_code: small_c),
+        'SmallD' => unit_data(identifier: 'SmallD', source_code: small_d)
+      }
+      allow(metadata_store).to receive(:find_batch) { |ids| ids.to_h { |id| [id, units[id]] } }
+
+      result = packed_assembler.assemble(
+        candidates: [
+          candidate(identifier: 'SmallA', score: 0.95),
+          candidate(identifier: 'HugeB', score: 0.90),
+          candidate(identifier: 'SmallC', score: 0.85),
+          candidate(identifier: 'SmallD', score: 0.80)
+        ],
+        classification: classification,
+        budget: 3800
+      )
+
+      complete_ids = result.sources.reject { |s| s[:truncated] }.map { |s| s[:identifier] }
+      truncated_ids = result.sources.select { |s| s[:truncated] }.map { |s| s[:identifier] }
+
+      expect(complete_ids).to eq(%w[SmallA SmallC SmallD])
+      expect(truncated_ids).to eq(['HugeB'])
+    end
+
+    it 'protects rank #1 and caps its truncation share on tight budgets so smaller followers still fit' do
+      huge_top = 'x' * 24_000 # ~6000 tokens
+      small_next = 'y' * 1_600 # ~400 tokens
+
+      units = {
+        'HugeTop' => unit_data(identifier: 'HugeTop', source_code: huge_top),
+        'SmallNext' => unit_data(identifier: 'SmallNext', source_code: small_next)
+      }
+      allow(metadata_store).to receive(:find_batch) { |ids| ids.to_h { |id| [id, units[id]] } }
+
+      result = packed_assembler.assemble(
+        candidates: [
+          candidate(identifier: 'HugeTop', score: 0.99),
+          candidate(identifier: 'SmallNext', score: 0.90)
+        ],
+        classification: classification,
+        budget: 3800
+      )
+
+      expect(result.sources.map { |s| s[:identifier] }).to eq(%w[HugeTop SmallNext])
+      expect(result.sources.first[:truncated]).to be(true)
+      expect(result.sources.last[:truncated]).to be_nil
+    end
+
+    it 'gives rank #1 the full remaining budget when it is the only candidate' do
+      huge_only = 'x' * 24_000
+      allow(metadata_store).to receive(:find_batch).and_return(
+        'HugeOnly' => unit_data(identifier: 'HugeOnly', source_code: huge_only)
+      )
+
+      result = packed_assembler.assemble(
+        candidates: [candidate(identifier: 'HugeOnly', score: 0.99)],
+        classification: classification,
+        budget: 3800
+      )
+
+      expect(result.sources.size).to eq(1)
+      expect(result.sources.first[:truncated]).to be(true)
+      expect(result.sources.first[:tokens]).to be > 2800
+    end
+
+    it 'reserves section and unit separator tokens so packed context never exceeds the budget' do
+      # Exact boundary units whose sum without "\n\n" separators would hit 3800
+      # tokens exactly; reserving separators keeps final tokens_used <= 3800.
+      unit_a = unit_data(identifier: 'UnitA', source_code: 'a' * 3_960)
+      unit_b = unit_data(identifier: 'UnitB', source_code: 'b' * 20_000)
+      unit_c = unit_data(identifier: 'UnitC', source_code: 'c' * 5_560)
+      unit_d = unit_data(identifier: 'UnitD', source_code: 'd' * 5_560)
+      units = { 'UnitA' => unit_a, 'UnitB' => unit_b, 'UnitC' => unit_c, 'UnitD' => unit_d }
+      allow(metadata_store).to receive(:find_batch) { |ids| ids.to_h { |id| [id, units[id]] } }
+
+      result = packed_assembler.assemble(
+        candidates: [
+          candidate(identifier: 'UnitA', score: 0.99),
+          candidate(identifier: 'UnitB', score: 0.95),
+          candidate(identifier: 'UnitC', score: 0.90),
+          candidate(identifier: 'UnitD', score: 0.85)
+        ],
+        classification: classification,
+        budget: 3800
+      )
+
+      expect(result.tokens_used).to be <= 3800
+
+      with_structural = packed_assembler.assemble(
+        candidates: [
+          candidate(identifier: 'UnitA', score: 0.99),
+          candidate(identifier: 'UnitC', score: 0.90),
+          candidate(identifier: 'UnitD', score: 0.85)
+        ],
+        classification: classification,
+        structural_context: 'Codebase: 4 units (4 models)',
+        budget: 3800
+      )
+
+      expect(with_structural.tokens_used).to be <= 3800
+    end
+  end
 end

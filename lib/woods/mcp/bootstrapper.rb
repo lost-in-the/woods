@@ -187,8 +187,8 @@ module Woods
       #   artifact under WOODS_REQUIRE_INDEX=1).
       def self.build_retriever(index_dir: nil, await_index: false)
         mode = ENV.fetch('WOODS_RETRIEVAL_MODE', Woods.configuration.retrieval_mode.to_s)
-        unless %w[semantic lexical].include?(mode)
-          raise BootstrapError, "WOODS_RETRIEVAL_MODE must be semantic or lexical, got #{mode.inspect}"
+        unless %w[semantic lexical hybrid_ltr].include?(mode)
+          raise BootstrapError, "WOODS_RETRIEVAL_MODE must be semantic, lexical, or hybrid_ltr, got #{mode.inspect}"
         end
         return build_lexical_retriever(index_dir, await_index: await_index) if mode == 'lexical'
 
@@ -228,12 +228,12 @@ module Woods
         # artifact to validate against.
         resolved = build_resolved_config(config)
         state.resolved_config = resolved
-        retriever = build_stores_or_fail(config, resolved, artifact, state)
+        retriever = build_stores_or_fail(config, resolved, artifact, state, retrieval_mode: mode.to_sym)
         probe_and_mark_state(config, state)
         derive_state_from_store_health(state)
         corpus = retriever.corpus_status(include_types: false) if retriever.respond_to?(:corpus_status)
         corpus_note = corpus ? "; corpus: #{corpus[:state]}" : ''
-        warn "[woods-mcp] semantic search: #{state.status} (#{config.embedding_provider})#{corpus_note}"
+        warn "[woods-mcp] #{mode} search: #{state.status} (#{config.embedding_provider})#{corpus_note}"
 
         [retriever, state]
       rescue Woods::IndexFile::Refused => e
@@ -859,8 +859,8 @@ module Woods
       # (pgvector schema setup against a database that refuses the
       # connection, a durable graph store) raises a {Woods::Error}, which gets
       # the same message.
-      def self.build_stores_or_fail(config, resolved, artifact, state)
-        build_retriever_from_config(config, resolved, artifact, state)
+      def self.build_stores_or_fail(config, resolved, artifact, state, retrieval_mode: nil)
+        build_retriever_from_config(config, resolved, artifact, state, retrieval_mode: retrieval_mode)
       rescue BootstrapError, Woods::ConfigurationError
         raise
       rescue Woods::Error => e
@@ -882,7 +882,7 @@ module Woods
       end
       private_class_method :build_stores_or_fail
 
-      def self.build_retriever_from_config(config, resolved, artifact, state = nil)
+      def self.build_retriever_from_config(config, resolved, artifact, state = nil, retrieval_mode: nil)
         builder = Woods::Builder.new(config)
         vector_store = hydrated_vector_store(config, resolved, artifact, state)
         metadata_store = hydrated_metadata_store(config, resolved, artifact, state)
@@ -902,7 +902,7 @@ module Woods
 
         builder.build_retriever(
           vector_store: vector_store, metadata_store: metadata_store,
-          graph_store: graph_store
+          graph_store: graph_store, mode: retrieval_mode
         )
       end
       private_class_method :build_retriever_from_config

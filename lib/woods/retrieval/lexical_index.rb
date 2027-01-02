@@ -13,6 +13,17 @@ module Woods
     # Immutable field-aware lexical snapshot. Only published unit values enter
     # the vocabulary; bookkeeping and arbitrary JSON keys cannot become hits.
     class LexicalIndex
+      # A record listed by the store disappeared before lookup. Other malformed
+      # records remain ordinary argument errors and must not trigger a retry.
+      class MissingRecord < ArgumentError
+        attr_reader :key
+
+        def initialize(key)
+          @key = key
+          super("missing unit metadata for #{key.inspect}")
+        end
+      end
+
       FIELD_WEIGHTS = { 'identifier' => 4.0, 'file_path' => 2.0, 'source_code' => 1.0, 'runtime' => 2.0 }.freeze
       RUNTIME_FIELDS = %w[callbacks associations validations scopes concerns included_modules
                           methods instance_methods class_methods actions routes columns table_name
@@ -229,6 +240,7 @@ module Woods
       def store_documents(metadata_store, cache_build)
         metadata_store.all_identifiers.sort.map do |key|
           unit = metadata_store.find(key)
+          raise MissingRecord, key if unit.nil?
           raise ArgumentError, "missing unit metadata for #{key.inspect}" unless unit.is_a?(Hash)
 
           document(key, JSON.parse(JSON.generate(unit), freeze: true), cache_build)

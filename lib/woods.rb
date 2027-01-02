@@ -143,6 +143,7 @@ module Woods
       @embedding_model = 'text-embedding-3-small'
       @embedding_model_explicit = false
       @max_context_tokens = 8000
+      @max_context_tokens_explicit = false
       @similarity_threshold = 0.7
       @include_framework_sources = true
       @gem_configs = {}
@@ -240,6 +241,10 @@ module Woods
       @embedding_model_explicit
     end
 
+    def max_context_tokens_explicit?
+      @max_context_tokens_explicit
+    end
+
     # @return [Pathname, String] Output directory, defaulting to Rails.root/tmp/woods
     def output_dir
       @output_dir ||= defined?(Rails) && Rails.root ? Rails.root.join('tmp/woods') : 'tmp/woods'
@@ -261,6 +266,7 @@ module Woods
       end
 
       @max_context_tokens = value
+      @max_context_tokens_explicit = true
     end
 
     # Deprecated compatibility setting; retrieval never applies this cutoff.
@@ -346,11 +352,11 @@ module Woods
       @pretty_json = value
     end
 
-    # @param value [Symbol, String] semantic (default) or lexical
+    # @param value [Symbol, String] semantic (default), lexical, or hybrid_ltr
     # @raise [ConfigurationError] if value is not a supported retrieval mode
     def retrieval_mode=(value)
-      unless %w[semantic lexical].include?(value.to_s)
-        raise ConfigurationError, "retrieval_mode must be semantic or lexical, got #{value.inspect}"
+      unless %w[semantic lexical hybrid_ltr].include?(value.to_s)
+        raise ConfigurationError, "retrieval_mode must be semantic, lexical, or hybrid_ltr, got #{value.inspect}"
       end
 
       @retrieval_mode = value.to_sym

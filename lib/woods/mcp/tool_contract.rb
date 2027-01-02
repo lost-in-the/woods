@@ -137,7 +137,7 @@ module Woods
           if request[:name] == 'codebase_retrieve' && (arguments.key?(:limit) || arguments.key?('limit'))
             return contract_error(
               request[:name],
-              'codebase_retrieve uses `budget` (token budget, default 8000), not `limit`.',
+              'codebase_retrieve uses `budget` (token budget, default 3800 in hybrid_ltr mode or 8000), not `limit`.',
               code: :unsupported_argument,
               argument: 'limit'
             )

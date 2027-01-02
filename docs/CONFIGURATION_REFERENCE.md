@@ -109,7 +109,7 @@ Columns:
 | `output_dir` | Pathname/String | `Rails.root.join('tmp/woods')` | user-settable | Directory where extracted data is written |
 | `extractors` | Array&lt;Symbol&gt; | `[:models, :controllers, :services, ...]` | deprecated, inert | Does not select which extractors run. Assigning it warns once; removed in Woods 3.0. See [Extractors](#extractors) below. |
 | `pretty_json` | Boolean | `true` | user-settable | Format extracted JSON with indentation |
-| `retrieval_mode` | Symbol | `:semantic` | user-settable | `:semantic` uses configured embeddings; explicit `:lexical` ranks published text without a provider/vector store. See [retrieval modes](RETRIEVAL_GUIDE.md#embedding-free-lexical-retrieval). |
+| `retrieval_mode` | Symbol | `:semantic` | user-settable | `:semantic` uses configured embeddings; `:hybrid_ltr` adds hybrid RRF + pure-Ruby linear reranking and budget-aware packing (defaults to `3800` tokens unless `max_context_tokens` is explicitly set); `:lexical` ranks published text without a provider/vector store. See [retrieval modes](RETRIEVAL_GUIDE.md#hybrid-ltr-retrieval). |
 | `max_context_tokens` | Integer | `8000` | user-settable | Default context-assembly token budget captured when a retriever is built; per-call budget overrides it |
 | `similarity_threshold` | Float | `0.7` | deprecated, inert | Accepted for compatibility; setting it warns. It does not filter or change retrieval ranking |
 | `context_format` | Symbol | `:markdown` | user-settable | Output format for retrieval: `:claude`, `:markdown`, `:plain`, `:json` |
@@ -1379,7 +1379,7 @@ These variables are read by the gem and its MCP servers at runtime. They complem
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `WOODS_RETRIEVAL_MODE` | `semantic` | Explicit packaged MCP retrieval mode: `semantic` or `lexical`. Lexical reads extraction unit JSON without provider autodetection, credentials or vector artifacts. |
+| `WOODS_RETRIEVAL_MODE` | `semantic` | Explicit packaged MCP retrieval mode: `semantic`, `hybrid_ltr`, or `lexical`. `hybrid_ltr` uses configured embeddings with hybrid RRF + pure-Ruby linear reranking and budget-aware packing (`3800`-token default unless overridden). Lexical reads extraction unit JSON without provider autodetection, credentials or vector artifacts. |
 | `WOODS_DIR` | unset | MCP extraction-index path, after a positional argument and before `WOODS_OUTPUT`. See precedence below. |
 | `WOODS_OUTPUT` | unset | MCP index-path fallback when neither a positional path nor `WOODS_DIR` is set; included in Woods `2.0.0`. |
 | `WOODS_REQUIRE_INDEX` | unset | Set to `"1"` to fail closed: the server refuses to boot (raises `MissingArtifact`) unless a real index (`woods.json`) is present, a static source map (`woods:self_map`) included. By default an extract-only host boots in pattern/structural mode without it and `woods_status` reports `bootstrap.status: not_configured` with a reason. Explicit lexical mode requires a valid published extraction index, not `woods.json`. |
