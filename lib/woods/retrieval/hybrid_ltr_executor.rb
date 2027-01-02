@@ -23,13 +23,16 @@ module Woods
     # store mutations. When backed by a versionless store (e.g., SQLite), a fresh
     # lexical index is read per request so newly written units are visible
     # without restarting the process.
+    # Check each store's version independently before fusion. These versions
+    # count changes to one store and are not shared publication IDs.
     class HybridLtrExecutor
       DEFAULT_POOL_K = 50
       MIN_POOL_K = 15
       CHUNK_OVERFETCH_MULTIPLIER = 3
       RRF_K = Ranker::RRF_K
+      MAX_FUSION_ATTEMPTS = 2
       CHUNK_SUFFIX_PATTERN = /#chunk_\d+\z/
-      private_constant :CHUNK_SUFFIX_PATTERN
+      private_constant :MAX_FUSION_ATTEMPTS, :CHUNK_SUFFIX_PATTERN
 
       # Candidate with per-source RRF provenance consumed by {LtrScorer}.
       # Duck-types {SearchExecutor::Candidate} for tracing and filtering.
@@ -48,22 +51,17 @@ module Woods
       # @param metadata_store [Object] Metadata store (typically wrapped in TranslatedStore)
       # @param embedding_provider [Embedding::Provider::Interface] Query embedder
       # @param lexical_index [LexicalIndex, nil] Optional pinned index (e.g. a scoped view)
-      # @param raw_vector_store [Object, nil] Optional unwrapped store for local chunk-count inspection
-      # @param raw_metadata_store [Object, nil] Optional unwrapped store for snapshot_version checks
+      # @param raw_metadata_store [Object, nil] Metadata version source (the parent store for a scoped view)
       def initialize(search_executor:, vector_store:, metadata_store:, embedding_provider:,
-                     lexical_index: nil, raw_vector_store: nil, raw_metadata_store: nil)
+                     lexical_index: nil, raw_metadata_store: nil)
         @search_executor = search_executor
         @vector_store = vector_store
         @metadata_store = metadata_store
         @embedding_provider = embedding_provider
-        @raw_vector_store = raw_vector_store
-        @raw_metadata_store = raw_metadata_store
-        @pinned_snapshot = build_snapshot(lexical_index, nil) if lexical_index
+        @raw_metadata_store = raw_metadata_store || metadata_store
+        @pinned_snapshot = build_snapshot(lexical_index, store_version(metadata_store)) if lexical_index
         @lexical_mutex = Mutex.new
         @cached_snapshot = nil
-        @chunk_counts_mutex = Mutex.new
-        @chunk_counts_cache = nil
-        @chunk_counts_version = nil
       end
 
       # Return the current {LexicalSnapshot} for this executor, refreshing
@@ -143,18 +141,53 @@ module Woods
       end
 
       def execute_hybrid_rrf(query:, type_filter:, exclude_types:)
+        query_vector = nil
+        changed_store = :metadata
+
+        MAX_FUSION_ATTEMPTS.times do
+          metadata_version = metadata_store_version
+          vector_version = store_version(@vector_store)
+          snapshot = lexical_snapshot_for(metadata_version)
+          changed_store = :metadata
+          next unless snapshot
+
+          query_vector ||= @embedding_provider.embed(query)
+          fusion_inputs = collect_fusion_inputs(query, query_vector, snapshot, type_filter, exclude_types)
+          next unless metadata_store_version == metadata_version
+
+          changed_store = :vector
+          next unless store_version(@vector_store) == vector_version
+
+          return SearchExecutor::ExecutionResult.new(
+            candidates: fuse_candidates(**fusion_inputs),
+            strategy: :hybrid_ltr,
+            query: query
+          )
+        end
+
+        raise Retriever::StoreError.new('Index changed during hybrid retrieval. Retry the query.', store: changed_store)
+      end
+
+      def lexical_snapshot_for(version)
         snapshot = lexical_snapshot
+        # A scope copied from a versionless store has only a local version.
+        snapshot if snapshot.version == version || (version.nil? && @pinned_snapshot)
+      rescue ArgumentError
+        # A concurrent deletion can remove a unit between listing IDs and reading its metadata.
+        raise if metadata_store_version == version
+      end
+
+      def collect_fusion_inputs(query, query_vector, snapshot, type_filter, exclude_types)
         pool_k = dynamic_pool_k(exclude_types, snapshot: snapshot)
-        excluded_set = normalize_type_set(exclude_types)
-        allowed_set = normalize_type_set(type_filter)
+        units = snapshot.index.units
 
         sem_ranked, hit_chunk_counts, hit_metadata = run_vector_search(
-          query: query,
+          query_vector,
           pool_k: pool_k,
           exclude_types: exclude_types,
-          allowed_set: allowed_set,
-          excluded_set: excluded_set,
-          units: snapshot.index.units
+          allowed_set: normalize_type_set(type_filter),
+          excluded_set: normalize_type_set(exclude_types),
+          units: units
         )
 
         lex_result = snapshot.index.execute(
@@ -164,24 +197,18 @@ module Woods
           exclude_types: exclude_types
         )
 
-        fused = fuse_candidates(
+        {
           sem_ranked: sem_ranked,
           lex_candidates: lex_result.candidates,
-          hit_chunk_counts: hit_chunk_counts,
+          # The feature counts eligible hits in the same bounded search on every adapter.
+          chunk_counts: hit_chunk_counts,
           hit_metadata: hit_metadata,
           pool_k: pool_k,
-          units: snapshot.index.units
-        )
-
-        SearchExecutor::ExecutionResult.new(
-          candidates: fused,
-          strategy: :hybrid_ltr,
-          query: query
-        )
+          units: units
+        }
       end
 
-      def run_vector_search(query:, pool_k:, exclude_types:, allowed_set:, excluded_set:, units:)
-        query_vector = @embedding_provider.embed(query)
+      def run_vector_search(query_vector, pool_k:, exclude_types:, allowed_set:, excluded_set:, units:)
         filters = allowed_set ? { type: allowed_set.to_a } : {}
         vec_limit = pool_k * CHUNK_OVERFETCH_MULTIPLIER
 
@@ -223,7 +250,7 @@ module Woods
         @vector_store.respond_to?(:supports_exclude_filter?) && @vector_store.supports_exclude_filter?
       end
 
-      def fuse_candidates(sem_ranked:, lex_candidates:, hit_chunk_counts:, hit_metadata:, pool_k:, units:)
+      def fuse_candidates(sem_ranked:, lex_candidates:, chunk_counts:, hit_metadata:, pool_k:, units:)
         sem_rank_map = {}
         sem_score_map = {}
         sem_ranked.each_with_index do |(id, score), idx|
@@ -245,14 +272,11 @@ module Woods
           lex_metadata[bid] = candidate.metadata if candidate.metadata && !candidate.metadata.empty?
         end
 
-        store_chunk_counts = local_vector_chunk_counts
-
         fused = (sem_rank_map.keys | lex_rank_map.keys).map do |bid|
           rrf = 0.0
           rrf += 1.0 / (RRF_K + sem_rank_map[bid]) if sem_rank_map[bid]
           rrf += 1.0 / (RRF_K + lex_rank_map[bid]) if lex_rank_map[bid]
           fields = lex_fields_map[bid]
-          chunks = store_chunk_counts ? store_chunk_counts[bid] : hit_chunk_counts[bid]
 
           FusedCandidate.new(
             identifier: bid,
@@ -265,35 +289,12 @@ module Woods
             vector_score: sem_score_map[bid],
             lexical_rank: lex_rank_map[bid],
             lexical_score: lex_score_map[bid],
-            chunk_count: chunks.to_i
+            chunk_count: chunk_counts[bid].to_i
           )
         end
 
         fused.sort_by! { |candidate| [-candidate.rrf_score, candidate.identifier.to_s] }
         fused.first(pool_k)
-      end
-
-      # Compute per-unit stored chunk counts for local in-memory vector stores
-      # without touching durable network/DB adapters. Keyed by monotonic
-      # `snapshot_version` so any store/delete/clear (even one leaving `count`
-      # unchanged) invalidates the cache immediately while steady-state queries
-      # do zero scanning.
-      def local_vector_chunk_counts
-        return nil unless @raw_vector_store.is_a?(Storage::VectorStore::InMemory)
-
-        @chunk_counts_mutex.synchronize do
-          current_version = @raw_vector_store.snapshot_version
-          return @chunk_counts_cache if @chunk_counts_cache && @chunk_counts_version == current_version
-
-          counts = Hash.new(0)
-          @raw_vector_store.each_id { |id| counts[base_identifier(id)] += 1 }
-          after_version = @raw_vector_store.snapshot_version
-          if current_version == after_version
-            @chunk_counts_cache = counts
-            @chunk_counts_version = after_version
-          end
-          counts
-        end
       end
 
       def dynamic_pool_k(exclude_types, snapshot: lexical_snapshot)
@@ -310,9 +311,13 @@ module Woods
       end
 
       def metadata_store_version
-        return nil unless @raw_metadata_store.respond_to?(:snapshot_version)
+        store_version(@raw_metadata_store)
+      end
 
-        @raw_metadata_store.snapshot_version
+      def store_version(store)
+        return nil unless store.respond_to?(:snapshot_version)
+
+        store.snapshot_version
       end
 
       def resolve_hit_type(base_id, metadata, units)

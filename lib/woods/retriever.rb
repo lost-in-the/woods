@@ -304,11 +304,11 @@ module Woods
     # they make raises the typed {StoreError} instead of a raw adapter error
     # (MCP-6); the struct keeps the raw adapters for identity and capability
     # checks.
-    def build_pipeline(vector_store:, metadata_store:, graph_store:, lexical_index: nil) # rubocop:disable Metrics/MethodLength
+    def build_pipeline(vector_store:, metadata_store:, graph_store:) # rubocop:disable Metrics/MethodLength
       return build_lexical_pipeline(metadata_store, graph_store) if @mode == :lexical
       if @mode == :hybrid_ltr
         return build_hybrid_ltr_pipeline(vector_store: vector_store, metadata_store: metadata_store,
-                                         graph_store: graph_store, lexical_index: lexical_index)
+                                         graph_store: graph_store)
       end
 
       translated_vector = translate_store(vector_store, :vector)
@@ -331,7 +331,8 @@ module Woods
       )
     end
 
-    def build_hybrid_ltr_pipeline(vector_store:, metadata_store:, graph_store:, lexical_index: nil) # rubocop:disable Metrics/MethodLength
+    def build_hybrid_ltr_pipeline(vector_store:, metadata_store:, graph_store:, lexical_index: nil,
+                                  metadata_version_store: metadata_store) # rubocop:disable Metrics/MethodLength
       translated_vector = translate_store(vector_store, :vector)
       translated_metadata = translate_store(metadata_store, :metadata)
       translated_graph = translate_store(graph_store, :graph)
@@ -345,9 +346,8 @@ module Woods
       executor = Retrieval::HybridLtrExecutor.new(
         search_executor: search_executor,
         vector_store: translated_vector,
-        raw_vector_store: vector_store,
         metadata_store: translated_metadata,
-        raw_metadata_store: metadata_store,
+        raw_metadata_store: metadata_version_store,
         lexical_index: lexical_index,
         embedding_provider: @embedding_provider
       )
@@ -593,9 +593,13 @@ module Woods
       return scoped_lexical_pipeline(pipeline, scope, graph) if @mode == :lexical
 
       vector = Retrieval::ScopedVectorStore.new(store: pipeline.vector_store, scope: scope)
-      restricted_lexical = scoped_hybrid_lexical_index(pipeline, scope) if @mode == :hybrid_ltr
-      build_pipeline(vector_store: vector, metadata_store: scope.metadata_store,
-                     graph_store: graph, lexical_index: restricted_lexical)
+      if @mode == :hybrid_ltr
+        return build_hybrid_ltr_pipeline(vector_store: vector, metadata_store: scope.metadata_store, graph_store: graph,
+                                         lexical_index: scoped_hybrid_lexical_index(pipeline, scope),
+                                         metadata_version_store: pipeline.metadata_store)
+      end
+
+      build_pipeline(vector_store: vector, metadata_store: scope.metadata_store, graph_store: graph)
     end
 
     # Reuse the cached versioned lexical index via `restricted_to` when the

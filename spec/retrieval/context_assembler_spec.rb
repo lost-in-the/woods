@@ -716,6 +716,25 @@ RSpec.describe Woods::Retrieval::ContextAssembler do
       described_class.new(metadata_store: metadata_store, budget: 3800, budget_aware_packing: true)
     end
 
+    [%w[Dense], %w[Small Dense]].each do |ids|
+      it "counts the truncation marker and dense text in the final context for #{ids.join(' then ')}" do
+        counter = instance_double(Woods::Embedding::TokenCounter, chars_per_token: 4.0)
+        allow(counter).to receive(:count, &:size)
+        packer = described_class.new(metadata_store: metadata_store, budget: 1200,
+                                     token_counter: counter, budget_aware_packing: true)
+        units = { 'Small' => unit_data(identifier: 'Small', source_code: 'a' * 50),
+                  'Dense' => unit_data(identifier: 'Dense', source_code: 'b' * 10_000) }
+        allow(metadata_store).to receive(:find_batch).and_return(units)
+        candidates = ids.each_with_index.map { |id, i| candidate(identifier: id, score: 1.0 - (i * 0.1)) }
+
+        result = packer.assemble(candidates: candidates, classification: classification)
+
+        expect(result.sources.map { |source| source[:identifier] }).to eq(ids)
+        expect(result.context).to end_with('[truncated]')
+        expect(counter.count(result.context)).to be <= 1200
+      end
+    end
+
     it 'defaults budget_aware_packing? to false for legacy parity' do
       expect(assembler.budget_aware_packing?).to be(false)
       expect(packed_assembler.budget_aware_packing?).to be(true)

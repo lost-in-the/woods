@@ -3,6 +3,7 @@
 require 'spec_helper'
 require 'woods'
 require 'woods/builder'
+require 'woods/storage/pgvector'
 require 'woods/cache/cache_middleware'
 require 'woods/extracted_unit'
 require 'woods/mcp/bootstrapper'
@@ -202,9 +203,128 @@ RSpec.describe 'Hybrid LTR retrieval mode' do
       expect(executor.send(:dynamic_pool_k, %w[test_mapping test_support])).to eq(15)
     end
 
-    it 'invalidates cached vector chunk counts when vector IDs change at the same count' do
-      executor = retriever.pipeline.executor
-      before_counts = executor.send(:local_vector_chunk_counts)
+    def billing_candidates
+      query = 'How does billing charge an invoice?'
+      retriever.pipeline.executor.execute(
+        query: query, classification: Woods::Retrieval::QueryClassifier.new.classify(query)
+      ).candidates
+    end
+
+    it 'fuses both ranks with one vector search and reuses the lexical cache when the stores stay stable' do
+      billing_candidates
+
+      expect(metadata_store).not_to receive(:all_identifiers)
+      expect(vector_store).not_to receive(:each_id)
+      expect(vector_store).to receive(:search).once.and_call_original
+
+      billing = billing_candidates.find { |candidate| candidate.identifier == 'BillingService' }
+      expect(billing).to have_attributes(lexical_rank: be_positive, vector_rank: be_positive, chunk_count: 2)
+    end
+
+    it 'retries both arms when both stores change after a cached lexical snapshot is selected' do
+      billing_candidates
+      searches = 0
+      allow(vector_store).to receive(:search).and_wrap_original do |search, *args, **kwargs|
+        searches += 1
+        if searches == 1
+          metadata_store.delete('BillingService')
+          vector_store.delete('BillingService#chunk_0')
+          vector_store.delete('BillingService#chunk_1')
+          add_unit(id: 'ChargingService', type: 'service', source: 'def charge_billing_invoice; end')
+        end
+        search.call(*args, **kwargs)
+      end
+
+      candidates = billing_candidates
+
+      expect(searches).to eq(2)
+      expect(candidates.map(&:identifier)).not_to include('BillingService')
+      charging = candidates.find { |candidate| candidate.identifier == 'ChargingService' }
+      expect(charging).to have_attributes(lexical_rank: be_positive, vector_rank: be_positive, chunk_count: 1)
+    end
+
+    it 'retries a metadata-only change after a lexical cache hit' do
+      billing_candidates
+      searches = 0
+      updated_source = 'class BillingService; def charge_billing_invoice; end; end'
+      record = metadata_store.find('BillingService').merge('source_code' => updated_source)
+      allow(vector_store).to receive(:search).and_wrap_original do |search, *args, **kwargs|
+        searches += 1
+        metadata_store.store('BillingService', record) if searches == 1
+        search.call(*args, **kwargs)
+      end
+
+      billing = billing_candidates.find { |candidate| candidate.identifier == 'BillingService' }
+
+      expect(searches).to eq(2)
+      expect(billing.metadata['source_code']).to eq(updated_source)
+    end
+
+    it 'retries a vector-only change after vector search' do
+      billing_candidates
+      searches = 0
+      allow(vector_store).to receive(:search).and_wrap_original do |search, *args, **kwargs|
+        hits = search.call(*args, **kwargs)
+        searches += 1
+        if searches == 1
+          vector_store.delete('BillingService#chunk_0')
+          vector_store.delete('BillingService#chunk_1')
+        end
+        hits
+      end
+
+      billing = billing_candidates.find { |candidate| candidate.identifier == 'BillingService' }
+
+      expect(searches).to eq(2)
+      expect(billing).to have_attributes(lexical_rank: be_positive, vector_rank: nil, chunk_count: 0)
+    end
+
+    it 'retries a cold lexical build when a listed unit is deleted before its metadata is read' do
+      expect(metadata_store).to receive(:find).with('BillingService').once.and_wrap_original do |find, id|
+        metadata_store.delete(id)
+        find.call(id)
+      end
+      allow(metadata_store).to receive(:find).and_call_original
+      expect(vector_store).to receive(:search).once.and_call_original
+
+      billing = billing_candidates.find { |candidate| candidate.identifier == 'BillingService' }
+
+      expect(billing).to have_attributes(lexical_rank: nil, vector_rank: be_positive)
+    end
+
+    it 'fails explicitly after one retry if the vector store keeps changing' do
+      embedding = provider.embed('invoice refund')
+      allow(vector_store).to receive(:search).and_wrap_original do |search, *args, **kwargs|
+        hits = search.call(*args, **kwargs)
+        vector_store.store('Invoice', embedding, { type: 'model', identifier: 'Invoice' })
+        hits
+      end
+
+      expect { billing_candidates }.to raise_error(Woods::Retriever::StoreError, /changed during hybrid retrieval/)
+      expect(vector_store).to have_received(:search).twice
+    end
+
+    it 'counts only returned chunks for lexical-only candidates across vector adapters and scopes' do
+      allow(vector_store).to receive(:search).and_return([])
+      scope = vector_store.each_id.to_set
+      scoped = Woods::Retrieval::ScopedVectorStore.new(store: vector_store, scope: scope)
+      durable = Woods::Storage::VectorStore::Pgvector.new(connection: double(execute: []), dimensions: 16)
+      query = 'How does billing charge an invoice?'
+      classification = Woods::Retrieval::QueryClassifier.new.classify(query)
+
+      [scoped, durable, vector_store].each do |store|
+        executor = Woods::Retriever.new(
+          vector_store: store, metadata_store: metadata_store, graph_store: graph_store,
+          embedding_provider: provider, mode: :hybrid_ltr
+        ).pipeline.executor
+        result = executor.execute(query: query, classification: classification)
+        billing = result.candidates.find { |candidate| candidate.identifier == 'BillingService' }
+        expect(billing).to have_attributes(lexical_rank: be_positive, vector_rank: nil, chunk_count: 0)
+      end
+    end
+
+    it 'updates returned chunk counts when vector IDs change at the same count' do
+      before_counts = billing_candidates.to_h { |candidate| [candidate.identifier, candidate.chunk_count] }
       expect(before_counts['BillingService']).to eq(2)
       expect(before_counts['Invoice']).to eq(1)
 
@@ -214,7 +334,7 @@ RSpec.describe 'Hybrid LTR retrieval mode' do
       vector_store.store('Invoice#chunk_1', provider.embed('Invoice refund'), { type: 'model', identifier: 'Invoice' })
       expect(vector_store.count).to eq(count_before)
 
-      after_counts = executor.send(:local_vector_chunk_counts)
+      after_counts = billing_candidates.to_h { |candidate| [candidate.identifier, candidate.chunk_count] }
       expect(after_counts['BillingService']).to eq(1)
       expect(after_counts['Invoice']).to eq(2)
     end
@@ -232,6 +352,39 @@ RSpec.describe 'Hybrid LTR retrieval mode' do
       expect(result.sources.map { |s| s[:identifier] }).to include('BillingService')
       expect(result.sources.map { |s| s[:identifier] }).not_to include('BillingRoute')
       expect(result.applied_scope).to include(outcome: :matched)
+    end
+
+    it 'rejects a pinned lexical scope after its original metadata store changes' do
+      searches = 0
+      allow(vector_store).to receive(:search).and_wrap_original do |search, *args, **kwargs|
+        searches += 1
+        metadata_store.delete('Invoice') if searches == 1
+        search.call(*args, **kwargs)
+      end
+      query = 'How does billing charge an invoice?'
+
+      expect { retriever.retrieve(query, packages: ['packs/billing']) }
+        .to raise_error(Woods::Retriever::StoreError, /changed during hybrid retrieval/)
+      expect(searches).to eq(1)
+
+      result = retriever.retrieve(query, packages: ['packs/billing'])
+      expect(result.strategy).to eq(:hybrid_ltr)
+      expect(result.sources.map { |source| source[:identifier] }).to eq(['BillingService'])
+    end
+
+    it 'retries a scoped vector search when the underlying vector store changes' do
+      searches = 0
+      allow(vector_store).to receive(:search).and_wrap_original do |search, *args, **kwargs|
+        hits = search.call(*args, **kwargs)
+        searches += 1
+        vector_store.delete('Invoice') if searches == 1
+        hits
+      end
+
+      result = retriever.retrieve('How does billing charge an invoice?', packages: ['packs/billing'])
+
+      expect(searches).to eq(2)
+      expect(result.strategy).to eq(:hybrid_ltr)
     end
 
     it 'preserves :hybrid_ltr mode across swap_stores! and reports corpus_status' do

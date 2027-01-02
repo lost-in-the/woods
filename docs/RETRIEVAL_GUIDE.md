@@ -216,6 +216,8 @@ What `:hybrid_ltr` changes for open-ended queries:
   plumbing without hard-banning any type). Automatically selects the `bge_m3`
   profile for `bge-m3` or `>= 1024`-dim providers and the `nomic` profile
   otherwise, without probing the provider over the network.
+  Chunk features count eligible vector hits returned for each unit. A lexical-only
+  match has zero hits, including in scoped searches and on durable stores.
 - **Budget-aware packing (`ContextAssembler`, `budget_aware_packing: true`)**:
   Skips oversized candidates past rank #1 so smaller complete units pack
   cleanly before truncating the first deferred candidate into remaining slack.

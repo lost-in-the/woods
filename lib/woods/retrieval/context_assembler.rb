@@ -403,6 +403,8 @@ module Woods
             has_followers = valid_candidates.size > 1
             cap = rank_one_truncation_budget(budget, remaining, has_followers)
             truncated = truncate_to_budget(text, cap)
+            break if truncated.empty?
+
             trunc_tokens = estimate_tokens(truncated)
             content_parts << truncated
             sources << build_source_attribution(candidate, unit, truncated: true, tokens: trunc_tokens)
@@ -419,8 +421,10 @@ module Woods
           if remaining > MIN_USEFUL_TOKENS
             candidate, unit, text = first_deferred
             truncated = truncate_to_budget(text, remaining)
-            content_parts << truncated
-            sources << build_source_attribution(candidate, unit, truncated: true, tokens: estimate_tokens(truncated))
+            unless truncated.empty?
+              content_parts << truncated
+              sources << build_source_attribution(candidate, unit, truncated: true, tokens: estimate_tokens(truncated))
+            end
           end
         end
 
@@ -579,7 +583,23 @@ module Woods
         # 10 % safety margin keeps us below the budget after the imprecise
         # tokenizer runs again on the truncated output.
         target_chars = (token_budget * effective_chars_per_token * 0.9).to_i
-        "#{text[0...target_chars]}\n... [truncated]"
+        marker = "\n... [truncated]"
+        initial = text[0...target_chars] + marker
+        return initial unless @budget_aware_packing && estimate_tokens(initial) > token_budget
+
+        # Token density can vary within a unit. Keep only a measured fit,
+        # including the marker, even if the tokenizer merges adjacent tokens.
+        low = 0
+        high = [target_chars, text.length].min
+        while low + 1 < high
+          mid = (low + high) / 2
+          if estimate_tokens(text[0...mid] + marker) <= token_budget
+            low = mid
+          else
+            high = mid
+          end
+        end
+        low.positive? ? text[0...low] + marker : ''
       end
 
       # Effective chars-per-token for chunk-size sizing. When an exact
