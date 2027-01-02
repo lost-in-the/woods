@@ -37,10 +37,12 @@ RSpec.describe 'MCP conformance dependencies' do
     lock = JSON.parse(File.read(File.join(root, 'package-lock.json')))
     inspector = lock.dig('packages', 'node_modules/@modelcontextprotocol/inspector')
 
-    expect(package.dig('devDependencies', '@modelcontextprotocol/inspector')).to eq('2.13.0')
+    expect(package.dig('devDependencies', '@modelcontextprotocol/inspector')).to eq('2.22.0')
+    expect(package.fetch('engines')).to eq(inspector.fetch('engines'))
+    expect(lock.dig('packages', '', 'engines')).to eq(package.fetch('engines'))
     expect(inspector).to include(
-      'version' => '2.13.0',
-      'integrity' => 'sha512-k+eCnlMFWTVRops5+vGljX74f+eb7XsvTCB3ODWuEKXhIwKL2cLcnwsO3vOfXIp0gczjc1kzl8lS5+cwvGPYdA=='
+      'version' => '2.22.0',
+      'integrity' => 'sha512-9/2QPlbtyBT56C087S8LSWgYYHAOBCbcH66iT1a7j4R8m0iUOmBdV8Wusf8anRQFT2ktBB/uOhXUDO+3SPquvQ=='
     )
   end
 
