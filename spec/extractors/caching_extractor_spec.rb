@@ -1126,6 +1126,49 @@ RSpec.describe Woods::Extractors::CachingExtractor do
       )
     end
 
+    it 'uses the selected conditional result for a local assignment' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        store = Primary.cache_store
+        store = true ? store : nil
+        store.read("hit")
+        store = false ? store : nil
+        store&.read("miss")
+      RUBY
+
+      expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq([['"hit"', 'Primary.cache_store']])
+    end
+
+    ['while false; store = nil; end', 'until true; store = nil; end', 'while ready?; store = nil; end',
+     'false && (store = nil)', 'true || (store = nil)', 'ready? && (store = nil)', 'ready? || (store = nil)',
+     '[].each { store = nil }'].each do |expression|
+      it "retains the incoming cache store when a write may be skipped in #{expression}" do
+        calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+          store = Primary.cache_store
+          #{expression}
+          store.read("hit")
+        RUBY
+
+        expect(calls.map { |c| c.values_at(:key_pattern, :store_origin) }).to eq([['"hit"', 'Primary.cache_store']])
+      end
+    end
+
+    it 'skips unreachable reads and applies mandatory writes' do
+      calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
+        store = Primary.cache_store
+        false && store.read("short")
+        store.read("loop") until true
+        true && (store = nil)
+        store&.read("cleared")
+        store = Secondary.cache_store
+        begin
+          store = nil
+        end while false
+        store&.read("post")
+      RUBY
+
+      expect(calls).to be_empty
+    end
+
     it 'starts sibling rescue clauses with the same incoming store' do
       calls = extract(<<~RUBY)&.metadata&.fetch(:cache_calls) || []
         def run

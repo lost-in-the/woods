@@ -1610,6 +1610,25 @@ RSpec.describe Woods::Extractors::GraphQLExtractor do
       expect(metadata.fetch(:arguments).map { |a| a[:name] }).to eq(%w[limit])
     end
 
+    it 'reads literal keyword splats in order without evaluating dynamic options' do
+      source = <<~RUBY
+        class Selected < BaseObject
+          field :id, ID, **{ null: false }
+          field :title, String, **{ null: false }, null: true
+          argument :limit, Integer, **{ required: true }
+          argument :offset, Integer, **options, **{ required: false, **{ required: true } }
+        end
+      RUBY
+      runtime_class = Class.new do
+        def self.fields = raise(StandardError, 'broken fields')
+        def self.arguments = raise(StandardError, 'broken arguments')
+      end
+
+      metadata = extractor.send(:build_metadata, source, 'Selected', :graphql_type, runtime_class)
+      expect(metadata.fetch(:fields).map { |field| field.fetch(:null) }).to eq([false, true])
+      expect(metadata.fetch(:arguments).map { |arg| arg.fetch(:required) }).to eq([true, true])
+    end
+
     it 'only uses enum values declared by the requested class when reflection fails' do
       source = <<~RUBY
         module Other

@@ -589,11 +589,17 @@ module Woods
         keywords = arguments.last
         return {} unless keywords.is_a?(Prism::KeywordHashNode)
 
-        keywords.elements.each_with_object({}) do |element, options|
-          next unless element.is_a?(Prism::AssocNode) && element.key.is_a?(Prism::SymbolNode)
-
-          options[element.key.unescaped] = element.value
+        options = {}
+        pending = keywords.elements.reverse
+        until pending.empty?
+          element = pending.pop
+          if element.is_a?(Prism::AssocSplatNode) && element.value.is_a?(Prism::HashNode)
+            pending.concat(element.value.elements.reverse)
+          elsif element.is_a?(Prism::AssocNode) && element.key.is_a?(Prism::SymbolNode)
+            options[element.key.unescaped] = element.value
+          end
         end
+        options
       end
 
       def recovery_string(node)

@@ -428,7 +428,7 @@ module Woods
       end
 
       def local_value(node, bound, scope)
-        node = unwrap(node)
+        node = selected_expression(node)
         return scope.value(node.name) if LOCAL_RESULTS.include?(node.class)
 
         value = literal_value(node) || store_origin(node) || receiver_origin(node, bound, scope) ||
@@ -437,6 +437,21 @@ module Woods
 
         key = bound[:call_keys][node]
         bound[:method][key] || scope.helper_reference(key)
+      end
+
+      def selected_expression(node)
+        node = unwrap(node)
+        while node.is_a?(Prism::IfNode) || node.is_a?(Prism::UnlessNode)
+          predicate = literal_value(unwrap(node.predicate))
+          break unless predicate
+
+          positive = node.is_a?(Prism::IfNode)
+          alternative = positive ? node.subsequent : node.else_clause
+          arm = truthy?(predicate) == positive ? node.statements : alternative
+          arm = arm.statements if arm.is_a?(Prism::ElseNode)
+          node = unwrap(last_expression(arm))
+        end
+        node
       end
 
       def literal_value(node)
@@ -507,6 +522,15 @@ module Woods
           stack << [:visit, node.value]
         when Prism::IfNode, Prism::UnlessNode
           push_conditional(stack, node)
+        when Prism::WhileNode, Prism::UntilNode
+          if node.begin_modifier?
+            stack << [:visit, node.predicate]
+            stack << [:visit, node.statements]
+          else
+            push_guarded(stack, node.predicate, node.statements, node.is_a?(Prism::WhileNode))
+          end
+        when Prism::AndNode, Prism::OrNode
+          push_guarded(stack, node.left, node.right, node.is_a?(Prism::AndNode))
         when Prism::BeginNode
           node.rescue_clause ? push_rescue(stack, node) : push_children(stack, node)
         when Prism::RescueNode
@@ -535,13 +559,17 @@ module Woods
       def push_conditional(stack, node)
         positive = node.is_a?(Prism::IfNode)
         alternative = positive ? node.subsequent : node.else_clause
-        predicate = literal_value(unwrap(node.predicate))
+        push_guarded(stack, node.predicate, node.statements, positive, alternative)
+      end
+
+      def push_guarded(stack, test, body, positive, alternative = nil)
+        predicate = literal_value(unwrap(test))
         if predicate
-          stack << [:visit, truthy?(predicate) == positive ? node.statements : alternative]
+          stack << [:visit, truthy?(predicate) == positive ? body : alternative]
         else
-          push_branches(stack, node.statements, alternative)
+          push_branches(stack, body, alternative)
         end
-        stack << [:visit, node.predicate]
+        stack << [:visit, test]
       end
 
       def push_branches(stack, first, second)
@@ -580,12 +608,12 @@ module Woods
       end
 
       def push_block_visit(stack, node, deferred:)
-        stack << [:pop_deferred] if deferred
+        stack << [deferred ? :pop_deferred : :join_branches]
         stack << [:pop_block]
         stack << [:visit, node.body]
         stack << [:visit, node.parameters]
         stack << [:push_block, node]
-        stack << [:push_deferred] if deferred
+        stack << [deferred ? :push_deferred : :push_branch]
       end
 
       def push_multi_write(stack, node)
@@ -951,7 +979,8 @@ module Woods
                            :clear_multi_write_locals, :capture_local_value,
                            :local_value, :literal_value, :constructor_truthiness,
                            :push_local_write, :push_compound_write, :push_write_rhs, :truthy?, :entry, :all_nodes,
-                           :push_conditional, :push_branches, :push_rescue, :block_receiver,
+                           :push_conditional, :push_guarded, :selected_expression, :push_branches, :push_rescue,
+                           :block_receiver,
                            :push_owned_children, :definition_owner, :singleton_owner, :bound_names, :propagate_methods,
                            :link_def, :link_local_def, :link_alias, :link_call,
                            :resolve_return, :resolve_value, :conditional_input,
