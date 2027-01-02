@@ -582,7 +582,7 @@ automatically.
 | `config/locales/**/*.yml` | i18n |
 | `config/initializers`, `config/environments`, `config/deploy`, `db/seeds`, and `Gemfile`, `Rakefile`, `config/boot.rb`, `config/environment.rb`, `config/importmap.rb`, `config/deploy.rb`, `db/seeds.rb` | configurations |
 | YAML under `config.config_file_paths` (default `config/**/*.yml`, `app/data/**/*.yml`; never `config/locales` or a secret-bearing file) | config_files |
-| `db/migrate/*.rb` (top level only) | migrations |
+| `db/migrate/*.rb`, `db/?*_migrate/*.rb` (top level only) | migrations |
 | `lib/**/*.rb` (outside `tasks/` and generator templates) | libs |
 | `spec/**/*_spec.rb`, `test/**/*_test.rb` | test_mappings (that file's unit; see the wholesale triggers below) |
 | `config.documentation_paths` (default `README.md`, `docs/**/*.md`, `doc/**/*.md`, `CLAUDE.md`, `AGENTS.md`, `.claude/rules/**/*.md`, `.claude/skills/**/*.md`, `.github/**/*.md`) | docs |
@@ -607,13 +607,13 @@ cheap, which is what makes wholesale replacement the right shape.
 | `config/recurring.yml`, `config/sidekiq_cron.yml`, `config/schedule.rb`, `config/schedule.yml`, `config/sidekiq.yml` | scheduled_jobs |
 | `app/jobs/**/*.rb`, `app/workers/**/*.rb`, `app/sidekiq/**/*.rb` | scheduled_jobs (a schedule entry's `job_class_resolved` follows whether its class is loaded) |
 | `app/models/**/*.rb` | state_machines |
-| `db/schema.rb`, `db/structure.sql`, `db/migrate/**/*.rb` | state_machines (a transition callback's columns written) |
+| `db/schema.rb`, `db/structure.sql`, `db/migrate/**/*.rb`, `db/?*_migrate/**/*.rb` | state_machines |
 | `<root>/**/*.rb` for each `event_paths` root (default `app`) | events |
 | `spec/factories/**`, `test/factories/**` | factories, test_support |
 | files under `config.test_support_paths` (default `spec/support/**`, `spec/*_helper.rb`, `spec/lib/**`, and the same under `test/`; never the test files `test_mappings` claims) | test_support, test_mappings |
 | `db/views/**/*.sql` | database_views |
 | `config.graphql_document_paths` (default `app/javascript/**/*.{graphql,gql}`, `app/frontend/**/*.{graphql,gql}`; never a path under `node_modules/`, root-level included), `app/graphql/**/*.rb` | graphql_operations |
-| `db/schema.rb`, `db/structure.sql`, `db/*_schema.rb`, `db/*_structure.sql`, `db/migrate/**/*.rb`, `app/models/**/*.rb` at the root or under a pack or engine (`**/app/models/**/*.rb`) | database_tables, **and** migrations, database_views, external_consumers (a schema dump or migration); for a model file, only when the live table catalog no longer matches the published table units |
+| `db/schema.rb`, `db/structure.sql`, `db/*_schema.rb`, `db/*_structure.sql`, `db/migrate/**/*.rb`, `db/?*_migrate/**/*.rb`, `app/models/**/*.rb` at the root or under a pack or engine (`**/app/models/**/*.rb`) | database_tables, **and** migrations, database_views, external_consumers (a schema dump or migration); for a model file, only when the live table catalog no longer matches the published table units |
 | the file named by `external_table_consumers_path` | external_consumers |
 | `app/views/**` templates, `app/controllers/**/*.rb`, `app/mailers/**/*.rb` | view_templates |
 | any `config.javascript_paths` module (default `app/javascript/**/*.{js,ts,jsx,tsx,mjs}`, `app/assets/javascripts/**/*.js`) | js_modules; **and** components, view components, view templates when the name map moved |
@@ -844,6 +844,10 @@ them for its **delta**:
 - **Untouched controllers' entries carry forward** from the previous
   generation, which payload seeding hardlinks into the run's payload
   directory.
+  Run one full `woods:extract` after upgrading Woods across changes to flow operations or step expansion.
+  Examples include `with_lock` preservation and per-method port expansion.
+  By default, `trace_flow` prefers precomputed files on disk.
+  Without a full extraction, untouched controllers can keep serving pre-upgrade flow documents.
 
 Re-assembly is scoped further, because a flow document only reaches
 `FlowPrecomputer::DEFAULT_MAX_DEPTH` units. The run walks the pre-change graph
@@ -938,7 +942,7 @@ same question as "what has to happen before re-reading it is worth anything".
 | `:reextract` | `config/locales/**`, `db/migrate/**`, `db/views/**`, `db/seeds.rb`, `db/seeds/**`, `config/deploy.rb`, `config/deploy/**`, `config/importmap.rb`, `lib/tasks/**`, every `config.rake_task_paths` file and the Ruby under its directories (`rake/**` by default), `lib/generators/**`, `spec/**`, `test/**`, `app/views/**` (non-Ruby), schedule files, `package.yml`, `packwerk.yml`, GraphQL operation documents under `config.graphql_document_paths`, YAML under `config.config_file_paths` that boot does not capture, JavaScript modules under `config.javascript_paths`, and Markdown under `config.documentation_paths` | Woods reads bytes. No constant involved. |
 | `:reload` | `app/**/*.rb`, `lib/**/*.rb` (outside `tasks/`, `generators/`), `config/routes.rb`, `config/routes/**` | An autoloaded constant changed; introspecting the old class would be a lie. |
 | `:reextract` (from configuration) | `.rb` files under `config.test_support_paths` outside `spec/` and `test/`, such as `features/support/**` | Test support is read as bytes. The defaults are already under `spec/` and `test/`. |
-| `:reload` (daemon, from the index) | `<declared root>/**/*.rb` for every `--source-root` the published manifest records | The classifier is root-blind so it runs without an index; the daemon, launcher, hook task and plugin predicate read the declared roots from the manifest (F15). |
+| `:reload` (daemon, from the index) | `<declared root>/**/*.rb` for each explicit or Rails-discovered source root in the published manifest | The classifier is root-blind so it runs without an index; the daemon, launcher, hook task and plugin predicate read the declared roots from the manifest (F15). |
 | `:restart` | `Gemfile`, `Gemfile.lock`, `.ruby-version`, `Rakefile`, `config.ru`, root gemspecs, `.env*`, application/boot/environment files, initializers/environments/credentials, database/schema files, `config/settings*.yml`, and boot-captured service YAML | Captured at boot. Rails' reloader re-runs none of it. See the exact list below. |
 | `:restart` (daemon, from its own boot) | Ruby under `config/` the watch daemon's process loaded at boot | Only the booted process knows which helpers it required; the classifier ignores generic `config/*.rb` so a fresh-process hook does not restart over files nothing loads (F3). |
 | `:ignore` | everything else | Not extraction input. |
@@ -1053,6 +1057,13 @@ failed runs. It is not another phase to sum. Compare it with phase durations
 to find unaccounted work; each line rounds to hundredths of a second. Rails
 boot, Bundler and watch reload work outside the call require separate wall
 measurements. Do not infer that all unaccounted time is boot.
+
+Set `WOODS_PROFILE_OUT=/path/to/profile.json` to write a structured JSON
+report at the end of `extract_all`, `extract_changed`, or `refresh`.
+Each report records per-phase and whole-run wall time, CPU time, object
+allocations, GC counts, and `extractor_timings`, and is exposed in-process
+through `Woods::Extractor#last_profile` (nil when profiling is disabled).
+Compare two raw JSON receipts with `ruby script/profile-compare BASE.json CAND.json`.
 
 Per-family extractor time needs no flag: every run records the wall seconds
 each extractor family spent (per file or wholesale, whichever the run reached)

@@ -54,7 +54,8 @@ module Woods
       # has nothing the shell can test. The daemon and `woods:incremental`
       # still reach it through the Ruby rules.
       def projectable?(rule)
-        rule.dirs.to_a.any? || rule.exact_paths.to_a.any? || rule.basenames.to_a.any?
+        rule.dirs.to_a.any? || rule.exact_paths.to_a.any? ||
+          rule.basenames.to_a.any? || rule.path_patterns.to_a.any?
       end
 
       def unprojectable_line(rule)
@@ -73,6 +74,7 @@ module Woods
 
       def condition_for(rule)
         alternatives = rule.exact_paths.to_a.map { |path| "[[ \"$path\" == #{quote(path)} ]]" }
+        alternatives += rule.path_patterns.to_a.map { |pattern| "[[ \"$path\" =~ #{pattern} ]]" }
         filters = rule.exclude.to_a.map { |part| "[[ \"$path\" != *#{quote(part)}* ]]" }
         filters += if rule.basenames
                      [either(rule.basenames.map { |name| "[[ \"${path##*/}\" == #{quote(name)} ]]" })]

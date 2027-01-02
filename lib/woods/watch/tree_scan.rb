@@ -29,6 +29,18 @@ module Woods
     # a directory name, and `[` shows up in generated worktree paths) makes an
     # interpolated glob pattern match nothing, silently watching an empty tree.
     module TreeScan
+      DEFAULT_IGNORED_DIRECTORIES = %w[
+        .git
+        node_modules
+        tmp
+        log
+        coverage
+        vendor/bundle
+        public/assets
+        public/packs
+        storage
+      ].freeze
+
       # Files that look like source but are editor or VCS bookkeeping. Dotfiles
       # are skipped wholesale except where Woods genuinely reads one.
       NOT_IGNORED_DOTFILES = ['.ruby-version'].freeze

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'woods'
+require_relative 'tree_scan'
 
 module Woods
   module Watch
@@ -30,20 +31,7 @@ module Woods
       # Seconds of sleep between polling scans.
       DEFAULT_POLL_INTERVAL = 1.0
 
-      # Directory names never worth watching. Scanning them is what makes a
-      # polling watcher expensive, and a change inside one is never extraction
-      # input.
-      DEFAULT_IGNORED_DIRECTORIES = %w[
-        .git
-        node_modules
-        tmp
-        log
-        coverage
-        vendor/bundle
-        public/assets
-        public/packs
-        storage
-      ].freeze
+      DEFAULT_IGNORED_DIRECTORIES = TreeScan::DEFAULT_IGNORED_DIRECTORIES
 
       module_function
 

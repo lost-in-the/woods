@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'English'
 require 'json'
 require 'securerandom'
 require 'digest'
@@ -95,6 +96,7 @@ require_relative 'doc_references'
 require_relative 'extraction/manifest_facts'
 require_relative 'extraction/git_capture'
 require_relative 'extraction/extractor_timings'
+require_relative 'extraction/profile_report'
 require_relative 'extraction/flow_reach'
 require_relative 'extraction/served_pools'
 
@@ -504,6 +506,12 @@ module Woods
     # @return [Integer, nil] nil before any incremental run
     attr_reader :last_blast_radius_size
 
+    # Structured profile report from the most recent profiled run, or nil when
+    # profiling was disabled.
+    #
+    # @return [Woods::Extraction::ProfileReport, nil]
+    attr_reader :last_profile
+
     # Units {#remove_stale_classes} pruned although this process still
     # resolves their constant: the runtime no longer discovers the class, so a
     # full extraction here would not produce the unit either, but a fresh
@@ -582,7 +590,8 @@ module Woods
     end
 
     def perform_extract_all
-      profile_started = Process.clock_gettime(Process::CLOCK_MONOTONIC) if profiling?
+      profile = start_profile_run('full')
+      completed = false
       reset_git_capture
       setup_output_directory
       @results = {}
@@ -743,9 +752,10 @@ module Woods
 
       profile_phase('summary') { log_summary }
 
+      completed = true
       @results
     ensure
-      log_profile_total('full', profile_started)
+      finish_profile_run('full', profile, error: completed ? @publication_error : ($ERROR_INFO || @publication_error))
     end
 
     # ══════════════════════════════════════════════════════════════════════
@@ -779,7 +789,8 @@ module Woods
     # @raise [Woods::ExtractionError] when boot-captured inputs require a fresh
     #   Rails process and full extraction instead of reusing this runtime
     def perform_extract_changed(changed_files)
-      profile_started = Process.clock_gettime(Process::CLOCK_MONOTONIC) if profiling?
+      profile = start_profile_run('incremental')
+      completed = false
       change_set = ChangeSet.new(paths: changed_files, root: Rails.root)
       require_relative 'input_rules'
       restart_paths = change_set.relative_paths.select { |path| InputRules.new.action(path) == :full }
@@ -821,38 +832,31 @@ module Woods
       end
 
       profile_phase('reconciliation') do
+        @reconcile_discovery_ran = false
         @hybrid_discovery_keys.each { |key| touched.merge(replace_type_wholesale(key, affected_types)) }
-        touched.merge(reconcile_class_based_types(affected_types))
-        touched.merge(reconcile_model_mixins(affected_types))
-        touched.merge(rerun_whole_app_extractors(change_set, affected_types))
+        first_reconciled = reconcile_class_based_types(affected_types)
+        touched.merge(first_reconciled)
+        mixin_touched = reconcile_model_mixins(affected_types)
+        touched.merge(mixin_touched)
+        whole_app_touched = rerun_whole_app_extractors(change_set, affected_types)
+        touched.merge(whole_app_touched)
         touched.merge(reannotate_packages(change_set, affected_types))
         pruned = prune_vanished_units(change_set, affected_types)
         touched.merge(pruned)
 
         # Reconcile once more, because pruning can un-know a class the first pass
-        # skipped. A class-based file moved between autoload directories with its
-        # constant unchanged is still registered under the old path when
-        # reconciliation runs, so it looks known and is not re-extracted; the
-        # prune that follows then removes it for its vanished path. This pass
-        # re-adds it in the same run (M1) instead of leaving the unit missing
-        # until some later run happens to notice. Idempotent when nothing was
-        # pruned: the discovery set is compared against the graph, so an
-        # already-registered class is skipped.
-        #
-        # But not everything pruning removed may come back. `except:` keeps the
-        # *deletion* shape pruned: without a reload, a constant outlives the file
-        # that defined it — so deleting `app/models/user.rb` prunes `User`, and
-        # this pass finds `User` still in `ActiveRecord::Base.descendants`.
-        # Re-registering it would pin the unit to a path that no longer exists,
-        # and nothing could ever remove it: the sweep excludes class-based units
-        # and no future change set names that path again. A resident daemon
-        # processing a batch before its reload hits this every time. What
-        # separates the two shapes is the filesystem — only pruned identifiers
-        # that a still-existing file in the change set actually declares are
-        # re-addable. See {#readdable_pruned_classes}.
-        touched.merge(reconcile_class_based_types(
-                        affected_types, except: pruned - readdable_pruned_classes(pruned, change_set)
-                      ))
+        # skipped (M1) and extracting newly discovered/reconciled classes can
+        # autoload additional descendants (e.g. association targets via
+        # `reflection.klass`), even when an extraction returns nil, rescues, or
+        # rewrites unchanged bytes. Skip only when nothing was pruned, no
+        # discovery-capable extraction ran, and no reconciliation step touched
+        # any unit.
+        unless pruned.empty? && !@reconcile_discovery_ran &&
+               first_reconciled.empty? && mixin_touched.empty? && whole_app_touched.empty?
+          touched.merge(reconcile_class_based_types(
+                          affected_types, except: pruned - readdable_pruned_classes(pruned, change_set)
+                        ))
+        end
         # Last: ownership is final only after every family reconciled.
         touched.merge(reconcile_owner_fallbacks(affected_types))
         touched.merge(prune_family_owned_poros(affected_types))
@@ -877,9 +881,11 @@ module Woods
 
       finalize_incremental_run(touched)
 
+      completed = true
       touched.to_a
     ensure
-      log_profile_total('incremental', profile_started)
+      finish_profile_run('incremental', profile,
+                         error: completed ? @publication_error : ($ERROR_INFO || @publication_error))
     end
 
     # ══════════════════════════════════════════════════════════════════════
@@ -914,7 +920,8 @@ module Woods
     #   extractor
     # @raise [ArgumentError] when no recognized key is given
     def refresh(*keys)
-      profile_started = Process.clock_gettime(Process::CLOCK_MONOTONIC) if profiling?
+      profile = start_profile_run('refresh')
+      completed = false
       keys = Array(keys).flatten.map(&:to_sym).uniq
       known, unknown = keys.partition { |key| EXTRACTORS.key?(key) }
       raise ArgumentError, "No known extractor in #{keys.inspect}" if known.empty?
@@ -942,11 +949,13 @@ module Woods
       profile_phase('type index') { affected_types.each { |type_key| regenerate_type_index(type_key) } }
       finalize_incremental_run(touched, reason: "refresh:#{known.sort.join(',')}")
 
+      completed = true
       { types: known, touched: touched.to_a, unknown: unknown }
     ensure
       @js_registry_snapshot&.release_sources
       discard_unpromoted_stage
-      log_profile_total('refresh', profile_started)
+      finish_profile_run('refresh', profile,
+                         error: completed ? @publication_error : ($ERROR_INFO || @publication_error))
     end
 
     # The whole-app families a refresh re-runs with the named ones (#1124): each
@@ -1021,16 +1030,41 @@ module Woods
       @timing_collector ||= Extraction::ExtractorTimings.new
     end
 
-    # Whole-run wall time, including unprofiled setup and failed runs. This
-    # separate log family must never be added to the individual phase times.
-    def log_profile_total(name, started)
-      return unless started
+    # Start structured run profiling when WOODS_PROFILE=1 or WOODS_PROFILE_OUT
+    # is set. Returns nil and touches no clocks when profiling is disabled.
+    def start_profile_run(operation)
+      @last_profile = nil
+      @active_profile = nil
+      @publication_error = nil
+      @timing_collector = Extraction::ExtractorTimings.new
+      return nil unless profiling?
 
-      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+      @active_profile = Extraction::ProfileReport.new(operation: operation).start
+    end
+
+    # Finish structured run profiling, log whole-run wall time, and write the
+    # JSON report when WOODS_PROFILE_OUT is configured.
+    def finish_profile_run(name, profile, error: nil)
+      return unless profile
+
+      elapsed = profile.finish(extractor_timings: extractor_timings, error: error)
+      @last_profile = profile
+      @active_profile = nil
+      write_profile_report(profile)
       Rails.logger.info "[Woods] [profile total] #{name} in #{elapsed.round(2)}s"
     end
 
-    # Time one phase of a run and log how long it took, when WOODS_PROFILE=1.
+    def write_profile_report(profile)
+      path = profile_output_path
+      return unless path
+
+      profile.write_json(path)
+    rescue StandardError => e
+      Rails.logger.warn "[Woods] Failed to write profile report: #{e.class}"
+    end
+
+    # Time one phase of a run and log how long it took, when WOODS_PROFILE=1
+    # or WOODS_PROFILE_OUT is set.
     #
     # The per-extractor lines (see {#extract_all_sequential}) already report
     # extraction itself. Everything after it (the graph load, the analysis,
@@ -1042,12 +1076,16 @@ module Woods
     #
     # @param name [String] phase name, as it appears in the log line
     # @return [Object] whatever the block returned
-    def profile_phase(name)
+    def profile_phase(name, &block)
       return yield unless profiling?
 
-      start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      result = yield
-      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
+      if @active_profile
+        result, elapsed = @active_profile.measure_phase(name, &block)
+      else
+        start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        result = yield
+        elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
+      end
       Rails.logger.info "[Woods] [profile] #{name} in #{elapsed.round(2)}s"
       result
     end
@@ -1121,7 +1159,16 @@ module Woods
 
     # @return [Boolean] whether phase timing is enabled for this process
     def profiling?
-      ENV.fetch('WOODS_PROFILE', nil) == '1'
+      ENV.fetch('WOODS_PROFILE', nil) == '1' || !profile_output_path.nil?
+    end
+
+    # @return [String, nil] destination path for structured JSON profile output
+    def profile_output_path
+      raw = ENV.fetch('WOODS_PROFILE_OUT', nil)
+      return nil if raw.nil?
+
+      stripped = raw.strip
+      stripped.empty? ? nil : stripped
     end
 
     # Load the persisted graph and reset the per-run bookkeeping that the
@@ -3790,6 +3837,8 @@ module Woods
       db_path = @output_dir.join('woods.sqlite3')
       db = SQLite3::Database.new(db_path.to_s)
       db.results_as_hash = true
+      db.busy_timeout = Db::Migrator::DEFAULT_BUSY_TIMEOUT_MS
+      db.extended_result_codes = true if db.respond_to?(:extended_result_codes=)
 
       Db::Migrator.new(connection: db).migrate!
       Temporal::SnapshotStore.new(connection: db)
@@ -4395,9 +4444,14 @@ module Woods
     def reconcile_class_based_types(affected_types, except: nil)
       touched = Set.new
       excluded = except&.to_set || Set.new
+      # Construct all class-based extractors before snapshotting any
+      # discoverable_classes: GraphQLExtractor#initialize runs runtime schema
+      # discovery and may autoload model constants after :models would otherwise
+      # have snapshotted its descendants.
+      extractors = CLASS_BASED_DISCOVERY.each_key.with_object({}) { |key, map| map[key] = extractor_for(key) }
 
       CLASS_BASED_DISCOVERY.each do |key, spec|
-        extractor = extractor_for(key)
+        extractor = extractors[key]
         next unless extractor.respond_to?(:discoverable_classes)
 
         discovered = extractor.discoverable_classes.reject { |k| k.name.nil? }
@@ -4433,6 +4487,7 @@ module Woods
         expected = extractor.runtime_unit_type(klass)
         next if previous.empty? || !expected || previous == [expected]
 
+        @reconcile_discovery_ran = true
         unit = extractor.extract_from_runtime_type(klass)
         source_consumer_failed?(:graphql, extractor)
         next unless unit
@@ -4515,6 +4570,7 @@ module Woods
       new_classes = discovered.reject { |k| known.include?(k.name) || excluded.include?(k.name) }
       return Set.new if new_classes.empty?
 
+      @reconcile_discovery_ran = true
       units = timing_collector.time(key) do
         new_classes.filter_map do |klass|
           extractor_for(key).public_send(spec[:method], klass)
@@ -4670,6 +4726,7 @@ module Woods
       # copy taken before them afterwards.
       @published_table_units = nil
 
+      @reconcile_discovery_ran = true unless keys.empty?
       touched = keys.each_with_object(Set.new) do |key, acc|
         acc.merge(replace_type_wholesale(key, affected_types))
       end
@@ -4798,6 +4855,7 @@ module Woods
         current = @dependency_graph.dependencies_of(identifier, via: :table, type: :model).sort
         next if current == Array(catalog.for_model(klass)&.identifier)
 
+        @reconcile_discovery_ran = true
         moved.add(identifier) if re_extract_unit_of_type(identifier, :model, affected_types)
       end
       Rails.logger.info "[Woods] Model table edges reconciled: #{touched.size} model(s) re-extracted"

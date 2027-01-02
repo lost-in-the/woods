@@ -190,6 +190,20 @@ RSpec.describe Woods::Watch::Daemon do
       expect(extractor).not_to have_received(:extract_changed)
     end
 
+    it 'restarts when Rails registers a custom source directory with the once loader' do
+      path = touch('domain/invoice.rb')
+      config = double('config', autoload_once_paths: [File.join(root, 'domain')])
+      stub_const('Rails', double('Rails', root: Pathname.new(root), application: double('app', config: config)))
+      allow(reloader).to receive(:once_owned?).with(File.join(root, path)).and_return(true)
+
+      result = build.process([path])
+
+      expect(result[:action]).to eq(:restart)
+      expect(result[:reason]).to include('autoload_once_paths', path)
+      expect(reloader).not_to have_received(:reload!)
+      expect(extractor).not_to have_received(:extract_changed)
+    end
+
     it 'names the changed paths when the restart comes from reloading being disabled' do
       allow(reloader).to receive(:enabled?).and_return(false)
 
@@ -2104,6 +2118,37 @@ RSpec.describe Woods::Watch::Daemon do
 
       expect(rails_reloader.once_owned?(owned)).to be(true)
       expect(rails_reloader.once_owned?(File.join(root, 'app/models/user.rb'))).to be(false)
+    end
+
+    it 'asks the once loader about the registered spelling of a resolved path' do
+      physical = File.join(root, 'components/domain')
+      FileUtils.mkdir_p(physical)
+      FileUtils.mkdir_p(File.dirname(once_root))
+      File.symlink(physical, once_root)
+      loader = double('once loader', dirs: [once_root])
+      allow(loader).to receive(:cpath_expected_at) { |path| path == owned ? 'Setting' : nil }
+      stub_rails(loader)
+
+      expect(rails_reloader.once_owned?(owned)).to be(true)
+      expect(rails_reloader.once_owned?(File.join(physical, 'setting.rb'))).to be(true)
+      expect(rails_reloader.once_owned?(File.join(physical, 'ignored.rb'))).to be(false)
+      expect(rails_reloader.once_owned?("#{physical}_other/setting.rb")).to be(false)
+
+      stub_rails(double('legacy loader'))
+      expect(rails_reloader.once_owned?(File.join(physical, 'deleted.rb'))).to be(true)
+    end
+
+    it 'uses loader registrations for deleted files outside the configured once paths' do
+      directory = File.join(root, 'domain')
+      loader = double('once loader', dirs: [directory])
+      allow(loader).to receive(:cpath_expected_at) do |path|
+        raise Errno::ENOENT, 'missing file' if path.end_with?('deleted.rb')
+      end
+      stub_rails(loader)
+
+      expect(rails_reloader.once_owned?(File.join(directory, 'deleted.rb'))).to be(true)
+      expect(rails_reloader.once_owned?(File.join(directory, 'ignored.rb'))).to be(false)
+      expect(rails_reloader.once_owned?(File.join(root, 'other/deleted.rb'))).to be(false)
     end
 
     it 'falls back to the configured once paths below Zeitwerk 2.6.2 or when the file is gone' do

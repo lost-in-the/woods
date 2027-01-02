@@ -240,7 +240,14 @@ module Woods
 
         def render_pagerank(data, **)
           lines = []
-          lines << "PageRank Scores (ranking #{fetch_key(data, :total_nodes)} graph nodes)"
+          total = fetch_key(data, :total_nodes)
+          filtered = fetch_key(data, :filtered_total)
+          heading = if filtered.nil?
+                      "PageRank Scores (ranking #{total} graph nodes)"
+                    else
+                      "PageRank Scores (ranking #{filtered} matching of #{total} graph nodes)"
+                    end
+          lines << heading
           lines << DIVIDER
 
           results = fetch_key(data, :results, [])

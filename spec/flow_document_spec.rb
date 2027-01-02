@@ -186,6 +186,28 @@ RSpec.describe Woods::FlowDocument do
       expect(md).to include('Post.create!')
     end
 
+    it 'renders with_lock transaction operations without relabeling them as transaction' do
+      lock_doc = described_class.new(
+        entry_point: 'FulfillmentService#call',
+        steps: [{
+          unit: 'FulfillmentService#call',
+          type: 'service',
+          file_path: 'app/services/fulfillment_service.rb',
+          operations: [{
+            type: :transaction,
+            receiver: '@request',
+            method: 'with_lock',
+            line: 5,
+            nested: [{ type: :call, target: 'Distribution', method: 'create!', line: 6 }]
+          }]
+        }]
+      )
+
+      md = lock_doc.to_markdown
+      expect(md).to include('| 1 | transaction | @request.with_lock | 5 |')
+      expect(md).not_to include('@request.transaction')
+    end
+
     it 'renders without route when route is nil' do
       doc = described_class.new(entry_point: 'SomeService#call', steps: [])
       md = doc.to_markdown

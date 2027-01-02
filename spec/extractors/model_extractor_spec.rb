@@ -2159,9 +2159,19 @@ RSpec.describe Woods::Extractors::ModelExtractor do
         expression = double('Index', name: 'index_invoices_on_lower_number', columns: 'lower(number)', unique: false)
         stub_pool_connection(model, double('Connection', indexes: [expression], foreign_keys: [foreign_key]))
 
-        comment_lines(model)
+        lines = comment_lines(model)
 
+        expect(lines).to include('#   index_invoices_on_lower_number: [lower(number)]')
         expect(Woods::SourceInputs::ConsumerErrors.failed?(extractor)).to be_falsey
+      end
+
+      it 'includes partial index WHERE and USING clauses in the schema header' do
+        partial = double('Index', name: 'index_invoices_on_number', columns: ['number'], unique: true,
+                                  using: :btree, where: 'archived_at IS NULL')
+        stub_pool_connection(model, double('Connection', indexes: [partial], foreign_keys: []))
+
+        expect(comment_lines(model))
+          .to include('#   index_invoices_on_number: [number] (unique) USING btree WHERE archived_at IS NULL')
       end
 
       it 'records nothing when both reads answer' do
@@ -2355,6 +2365,54 @@ RSpec.describe Woods::Extractors::ModelExtractor do
 
       expect(metadata[:database]).to eq('billing')
       expect(metadata[:foreign_keys]).to eq([{ from_table: 'invoices', to_table: 'accounts', column: 'account_id' }])
+    end
+
+    it 'captures virtual_attributes, stored_attributes, runtime attachment reflections, and FK actions' do
+      model = stub_bare_model('Invoice')
+      allow(model).to receive_messages(
+        table_name: 'invoices',
+        table_exists?: true,
+        columns: [],
+        column_names: %w[id settings],
+        attribute_names: %w[id settings transient_flag display_label],
+        attribute_aliases: {},
+        stored_attributes: { settings: %i[locale theme] },
+        attachment_reflections: {
+          'receipt' => double('Reflection', macro: :has_one_attached),
+          'documents' => double('Reflection', macro: :has_many_attached)
+        }
+      )
+      connection = double('Connection')
+      stub_pool_connection(model, connection)
+      allow(connection).to receive(:foreign_keys).with('invoices').and_return(
+        [
+          double('FK', from_table: 'invoices', column: 'account_id', to_table: 'accounts',
+                       primary_key: 'uuid', on_delete: :cascade, on_update: nil, deferrable: :deferred),
+          double('FK', from_table: 'invoices', column: 'region_id', to_table: 'regions',
+                       primary_key: 'id', on_delete: nil, on_update: nil, deferrable: false)
+        ]
+      )
+      allow(extractor).to receive_messages(extract_included_modules: [], extract_extended_modules: [])
+
+      source = "class Invoice < ApplicationRecord\n  has_one_attached :receipt\n  has_one_attached :cover\nend\n"
+      metadata = extractor.send(:extract_metadata, model, source)
+
+      expect(metadata[:virtual_attributes]).to eq(%w[display_label transient_flag])
+      expect(metadata[:stored_attributes]).to eq('settings' => %w[locale theme])
+      expect(metadata[:active_storage_attachments]).to eq(
+        [
+          { name: 'documents', type: :has_many_attached },
+          { name: 'receipt', type: :has_one_attached },
+          { name: 'cover', type: :has_one_attached }
+        ]
+      )
+      expect(metadata[:foreign_keys]).to eq(
+        [
+          { from_table: 'invoices', to_table: 'accounts', column: 'account_id',
+            primary_key: 'uuid', on_delete: 'cascade', deferrable: 'deferred' },
+          { from_table: 'invoices', to_table: 'regions', column: 'region_id' }
+        ]
+      )
     end
 
     # A framework model whose table the application never installed (an

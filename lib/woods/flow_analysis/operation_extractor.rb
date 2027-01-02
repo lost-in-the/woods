@@ -159,12 +159,14 @@ module Woods
           # Walk block body (children after the send node)
           node.children&.drop(1)&.each { |child| walk(child, nested) }
 
-          operations << {
+          operation = {
             type: :transaction,
             receiver: send_child.receiver,
             **call_lines(send_child),
             nested: nested
           }
+          operation[:method] = send_child.method_name if send_child.method_name == 'with_lock'
+          operations << operation
         elsif super_call?(send_child)
           # The parser gem wraps `super do ... end` the way it wraps a call.
           handle_super(send_child, node.children.drop(1), operations)

@@ -1,0 +1,1 @@
+- Include application directories registered with Rails autoloaders in incremental source tracking.

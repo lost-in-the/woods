@@ -605,7 +605,7 @@ module Woods
       def embed_batches(units, checkpoint, stats, incremental:)
         batch_count = 0
         units.each_slice(@batch_size) do |batch|
-          metadata_transaction { process_batch(batch, checkpoint, stats, incremental: incremental) }
+          process_batch(batch, checkpoint, stats, incremental: incremental)
           batch_count += 1
           save_checkpoint(checkpoint) if interval_checkpoints? && (batch_count % @checkpoint_interval).zero?
         end
@@ -613,8 +613,11 @@ module Woods
 
       # One metadata-store transaction per batch (N-ip-3): SQLite then pays
       # one journal commit per batch rather than one autocommit per record,
-      # and a batch whose embedding fails after its records were stored rolls
-      # them back instead of leaving partial rows. `respond_to?` is safe here,
+      # and a mid-batch metadata failure rolls the batch back atomically.
+      # Provider embedding runs before opening SQLite so network I/O never
+      # holds a write lock; metadata is then written before durable vector
+      # replacement/pruning inside the batch transaction so a metadata failure
+      # cannot leave mutated vectors behind. `respond_to?` is safe here,
       # unlike for the Interface's raising stubs (B-108): the Interface's
       # +transaction+ is a real, yielding default.
       def metadata_transaction(&block)
@@ -647,7 +650,6 @@ module Woods
           # Every unit passes through here, embedded or skipped, so this is the
           # authoritative "what the index holds this run" set.
           @current_identifiers << storage_id(unit_data)
-          persist_unit_metadata(unit_data)
           if incremental && checkpoint_satisfied?(unit_data, checkpoint)
             stats[:skipped] += 1
             next
@@ -655,7 +657,19 @@ module Woods
           collect_embed_items(unit_data, items)
         end
 
-        embed_and_store(to_embed, checkpoint, stats)
+        vectors = embed_batch_items(to_embed, stats)
+        persist_batch(batch, to_embed, vectors, checkpoint, stats)
+      end
+
+      def persist_batch(batch, to_embed, vectors, checkpoint, stats)
+        if @metadata_store
+          metadata_transaction do
+            batch.each { |unit_data| persist_unit_metadata(unit_data) }
+            store_embedded_vectors(to_embed, vectors, checkpoint, stats)
+          end
+        else
+          store_embedded_vectors(to_embed, vectors, checkpoint, stats)
+        end
       end
 
       # May this unit's embedding be skipped?
@@ -925,16 +939,32 @@ module Woods
       private_constant :PREFIX_CHAR_ALLOWANCE
 
       def embed_and_store(items, checkpoint, stats)
-        return if items.empty?
+        vectors = embed_batch_items(items, stats)
+        store_embedded_vectors(items, vectors, checkpoint, stats)
+      end
+
+      def embed_batch_items(items, stats)
+        return [] if items.empty?
 
         warn_unreconciled_adapter
-        vectors = @provider.embed_batch(items.map { |item| item[:text] })
+        @provider.embed_batch(items.map { |item| item[:text] })
+      rescue StandardError => e
+        handle_embedding_error(e, items, stats)
+      end
+
+      def store_embedded_vectors(items, vectors, checkpoint, stats)
+        return if items.empty?
+
         store_vectors(items, vectors, checkpoint, stats)
       rescue StandardError => e
-        stats[:errors] += items.size
-        raise if e.is_a?(InputLimitError)
+        handle_embedding_error(e, items, stats)
+      end
 
-        raise Woods::Error, embedding_failure(e, items), cause: nil
+      def handle_embedding_error(error, items, stats)
+        stats[:errors] += items.size
+        raise if error.is_a?(InputLimitError)
+
+        raise Woods::Error, embedding_failure(error, items), cause: nil
       end
 
       def warn_unreconciled_adapter

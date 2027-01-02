@@ -144,8 +144,9 @@ module Woods
         case op_type_str
         when 'transaction'
           receiver = op[:receiver]
+          tx_method = op[:method] || 'transaction'
           line = location(op, file)
-          lines << "| #{num} | transaction | #{receiver}.transaction | #{line} |"
+          lines << "| #{num} | transaction | #{receiver}.#{tx_method} | #{line} |"
           nested = op[:nested] || []
           format_operations(nested, lines, file: file, prefix: "#{num}.")
         when 'conditional'

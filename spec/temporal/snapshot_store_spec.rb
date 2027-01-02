@@ -208,6 +208,22 @@ RSpec.describe Woods::Temporal::SnapshotStore do
       expect { store.capture(manifest_v1, units_v1) }.to raise_error(SQLite3::BusyException)
     end
 
+    it 'does not retry in place when a transaction is already active on the connection' do
+      expect(store).not_to receive(:sleep)
+      attempts = 0
+
+      expect do
+        db.transaction(:deferred) do
+          store.with_lock_retry do
+            attempts += 1
+            raise SQLite3::BusyException, 'database is locked'
+          end
+        end
+      end.to raise_error(SQLite3::BusyException)
+
+      expect(attempts).to eq(1)
+    end
+
     it 'keeps concurrent captures complete across separate SQLite connections' do
       Dir.mktmpdir('woods-temporal-concurrency') do |dir|
         database = File.join(dir, 'temporal.sqlite3')

@@ -191,6 +191,10 @@ module Woods
       db/seeds.rb
     ].freeze
 
+    # Per-database migration directories (`db/billing_migrate`, `db/queue_migrate`),
+    # read as bytes just like `db/migrate`.
+    REEXTRACT_PATH_PATTERNS = [%r{\Adb/[^/]+_migrate/}].freeze
+
     # Packwerk boundary files, read as bytes by PackageExtractor (#280).
     REEXTRACT_BASENAMES = %w[package.yml packwerk.yml].freeze
 
@@ -253,8 +257,8 @@ module Woods
     end
 
     def reextract?(path)
-      REEXTRACT_PATHS.include?(path) || under?(path, REEXTRACT_DIRECTORIES) ||
-        REEXTRACT_BASENAMES.include?(File.basename(path)) || configured_bytes_input?(path)
+      REEXTRACT_PATHS.include?(path) || under?(path, REEXTRACT_DIRECTORIES) || configured_bytes_input?(path) ||
+        REEXTRACT_BASENAMES.include?(File.basename(path)) || REEXTRACT_PATH_PATTERNS.any? { |p| p.match?(path) }
     end
 
     # Inputs whose location comes from configuration, read as bytes.

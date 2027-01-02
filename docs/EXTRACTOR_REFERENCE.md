@@ -443,7 +443,35 @@ or as `empty` when it holds no tables.
   So is a dead declaration when a concern defines a live scope of the same name.
 - Chunks every model into semantic sections: `:summary`, `:associations`, `:callbacks`, `:validations`, `:scopes`, `:methods`
 - **Runtime-generated method detection:** Because extraction runs inside a booted Rails process, `instance_methods(false)` captures every method Rails generates dynamically, enum predicates (`status_active?`, `status_pending?`), association builders (`build_profile`, `create_line_item!`), attribute accessors, and dynamically registered scopes. Static analysis tools cannot see these methods because they only exist after Rails processes the DSL declarations at boot time
-- **Database partition (multi-DB apps).** `metadata[:database]` is `klass.connection_db_config.name` (Rails 6.1+; `nil` on 6.0). Because reflection climbs to the abstract class that declared `connects_to`, a concrete model that only inherits its connection still reports the right database. Each association entry carries `from_db`, `to_db`, `through_db` (the has_many :through join model's database, guarded the same way and nil for a plain association), and `disable_joins`; `metadata[:foreign_keys]` lists `{ from_table, to_table, column }`, the target table's owning database is resolved separately by the graph-level `cross_database_edges` report (see [Internals](INTERNALS.md#graphanalyzer-structural-metrics)), not stored per model. That report never picks an owner living in the foreign key's own source database, even when another database also claims the table; only when every owner sits elsewhere, across more than one database, does it come back ambiguous rather than guessing. The graph node carries `database`, `table`, and `foreign_key_tables`, and association edges carry `through`, `through_db`, and `disable_joins`. `consolidate_dependencies` keeps the first edge per `[type, target]`, so a model with two associations to the same target keeps only the first edge's `through`/`through_db`/`disable_joins`.
+- `metadata[:virtual_attributes]` lists sorted Active Record attribute names that are not table columns.
+  It is empty when there is no table or Woods cannot read the attribute names or columns.
+- `metadata[:stored_attributes]` maps store names to sorted, unique accessor names from Rails'
+  `store` and `store_accessor` declarations.
+  Both store and accessor names are strings; the map is empty when there are no reported mappings.
+- `metadata[:active_storage_attachments]` combines Rails' attachment reflections with a source scan for
+  `has_one_attached` and `has_many_attached` declarations.
+  Reflection can capture attachments inherited from a parent class or defined in an included concern.
+  Each entry has `name` and `type`, and a matching name and type appear only once.
+  A source-only match does not prove Rails registered the attachment.
+- `metadata[:foreign_keys]` entries always include `from_table`, `to_table`, and `column`.
+  The optional fields are strings when emitted:
+  - `primary_key` is omitted when the reader is unavailable or returns `nil`, an empty string, or the default `id`.
+  - `on_delete`, `on_update`, and `deferrable` are omitted when their reader is unavailable or returns `nil` or `false`.
+- **Database partition (multi-DB apps).** `metadata[:database]` is `klass.connection_db_config.name`
+  (Rails 6.1+; `nil` on 6.0).
+  Because reflection climbs to the abstract class that declared `connects_to`, a concrete model that only inherits
+  its connection still reports the right database.
+  Each association entry carries `from_db`, `to_db`, `through_db` (the `has_many :through` join model's database,
+  guarded the same way and `nil` for a plain association), and `disable_joins`.
+  The target table's owning database is resolved by the graph-level `cross_database_edges` report
+  (see [Internals](INTERNALS.md#graphanalyzer-structural-metrics)), not stored per model.
+  That report never picks an owner living in the foreign key's own source database, even when another database also
+  claims the table; only when every owner sits elsewhere, across more than one database, does it come back
+  ambiguous rather than guessing.
+  The graph node carries `database`, `table`, and `foreign_key_tables`, and association edges carry `through`,
+  `through_db`, and `disable_joins`.
+  `consolidate_dependencies` keeps the first edge per `[type, target]`, so a model with two associations to the same
+  target keeps only the first edge's `through`/`through_db`/`disable_joins`.
 
 **Multi-database configuration Woods reads.** Woods needs nothing beyond the Rails configuration the app already has. Both shapes below produce `metadata[:database]` values of `primary` and `analytics`.
 
@@ -636,6 +664,13 @@ class PageView < AnalyticsRecord; end   # metadata[:database] => "analytics"
 - Extracts public entry points (`call`, `perform`, `execute`, `run`), custom error classes, and dependency references
 - File-based discovery (not class introspection), so it catches services with non-standard superclasses
 - `initialize_params` describes declared names, default presence and keyword status from Ruby syntax. Nested/comma-bearing defaults are not evaluated or treated as parameters; named rest, keyword-rest and block parameters retain their names. Anonymous forwarding has no name to report; malformed source produces an empty parameter list.
+- `state_access` (present only when non-empty) captures syntactic `initialize_ivars` plus static method-name
+  candidates (`initialize_read_candidates`, `transaction_candidates`, `lock_candidates`, `reload_candidates`,
+  `read_shape_candidates` split into `point_lookup` vs `scan_or_aggregate`, and
+  `callback_bypassing_write_candidates` such as `update_all`, `delete_all`, `insert_all`, `upsert_all`, and
+  `update_column`, excluding `update_attribute` which runs callbacks). Because receivers are not type-resolved,
+  `*_candidates` entries are static sightings rather than proof of a database query or lock (for example,
+  plain-Ruby `items.count` appears under `read_shape_candidates`).
 
 **Example output (abbreviated):**
 
@@ -665,6 +700,8 @@ class PageView < AnalyticsRecord; end   # metadata[:database] => "analytics"
 - `perform_params` uses the same syntax-aware signature parsing as service initializers and preserves its `name`, `splat` (`single`/`double`/null), and `has_default` fields. Keyword defaults do not invent additional argument names.
 - Records what triggers this job (reverse lookup via dependency graph after extraction)
 - Supports both ActiveJob and Sidekiq native workers
+- Records `state_access` (when non-empty) with the same syntactic `initialize_ivars` and static method-name
+  candidates (`*_candidates`) as `ServiceExtractor`.
 - **Generated job classes (included in Woods 2.2).** A class macro can build a job with `Class.new` and bind it with `const_set`, so `Widget::SyncNowWorker` exists at runtime with no declaration in any file. Such a class becomes a job unit when its generator is application code:
 
   | Field | Value |
@@ -1508,10 +1545,15 @@ expanded mailer and schedule identities in an existing index.
 
 ### MigrationExtractor
 
-**What it captures:** ActiveRecord migration files from `db/migrate`. Extracts DDL metadata, affected tables, risk indicators, and reversibility.
+**What it captures:** ActiveRecord migration files from `db/migrate` and multi-DB `db/?*_migrate` directories.
+Extracts DDL metadata, affected tables, risk indicators, and reversibility.
 
 **Key details:**
-- Scans `db/migrate/*.rb`
+- Scans `db/migrate/*.rb` and `db/?*_migrate/*.rb`, which requires a nonempty database name for secondary directories.
+  Primary migrations in `db/migrate` keep their bare class-name identifier, such as `CreateEvents`.
+  Secondary migrations in `db/<name>_migrate` get a stable `<name>:<ClassName>` ID, such as `billing:CreateEvents`.
+  They also record the database name in `metadata[:database]`.
+  The prefix keeps same-named migrations across databases distinct without relaxing the collision guard.
 - Extracts: tables created/dropped/modified, columns added/removed, indexes, references
 - Risk indicators: data migrations (manual SQL or bulk updates), irreversible operations (`remove_column` without type), `execute` calls with raw SQL
 - **Table edges resolve against the live schema.** Every table a migration creates, alters, drops or references gets a `via: :migrates` edge to that table's `database_table` unit. A model edge (`via: :table_name` for a changed table, `via: :reference` for a referenced one) is kept only when a model owns the table today, and it names that owner. No class name is derived from a table name, so a migration for a renamed or removed model no longer carries a dangling model edge.
@@ -1582,14 +1624,26 @@ namespace.
 
 **Key details:**
 - Identifier: `table:<name>`. With more than one connected database it is `table:<database>.<name>`
-- `metadata`: `columns` (name, type, SQL type, null, `has_default`, and `default_digest`: 16 hex characters of SHA-256 over the default and its function, `null` without one, so a moved default shows in a range report's `column_changes` while default values are still not recorded, #824), `indexes`, `foreign_keys`, `primary_key`, `database`, `model`, `models`, `model_less`
-- Each `foreign_keys` entry is `{ from_table, to_table, column, primary_key, name }` plus `on_delete` and `on_update` when the connection reports them: a lowercase string (`cascade`, `nullify`, `restrict`) or `null` when none was declared. An adapter or Rails version whose foreign key definitions lack the readers leaves both keys out; an absent key means unknown, never a default action
+- `metadata`: `columns` (name, type, SQL type, null, `has_default`, `default_digest`, plus optional `auto_increment`
+  and `virtual` flags when reported), `indexes` (with optional `expression`, `where`, `using`, `type`, `include`,
+  `orders`, `opclasses`, and `comment` when reported), `foreign_keys`, `check_constraints`, `primary_key`, `database`,
+  `model`, `models`, `model_less`
+- Each `foreign_keys` entry includes `{ from_table, to_table, column, primary_key, name }`.
+  Unlike model foreign keys, table foreign keys include each of `on_delete` and `on_update` when its reader exists.
+  Each action is a string such as `cascade`, `nullify`, or `restrict`, or `null` when no action was declared.
+  A missing action reader leaves the key out; that means the action is unknown, not that it has a default value.
+  `deferrable` is a string such as `deferred` or `immediate` when reported.
+  It is omitted, never `null`, when its reader is unavailable or returns `false` or `nil`.
 - `model` is the Active Record class that owns the table, or nil. Inheritance roots own a table; subclasses share it. `model_less: true` marks a table no model owns: a legacy table, another application's table, a join or backup table
 - `schema_migrations` and `ar_internal_metadata` are skipped. Views are not tables and get no unit here
 - Edges: table → table for each foreign key (`via: :foreign_key`). Inbound: model → table (`via: :table`), migration → table (`via: :migrates`), view → table (`via: :view_source`), external consumer → table (`via: :reads_table`, `via: :writes_table`)
 - The unit has no `file_path`. The live schema is its source
 - Table units score zero in PageRank and are left out of the hub, orphan, dead-end and cross-database lists. `graph_analysis.json` lists tables no model reads under `unmodelled_tables`
-- Incremental runs re-run the extractor wholesale, together with migrations, database views and external consumers, when a schema dump, a file under `db/migrate`, or a file under `app/models` changes. A model whose `table` edge then disagrees with the live schema is re-extracted; other models are left alone. **A schema change applied with no file change needs a full extraction**
+- Incremental runs refresh the entire extractor on changes to schema dumps or files in `db/migrate` or `db/?*_migrate`.
+  Changes to files under `app/models` can also trigger this refresh.
+  The same refresh re-runs migrations, database views and external consumers.
+  A model whose `table` edge then disagrees with the live schema is re-extracted; other models are left alone.
+  **A schema change applied with no file change needs a full extraction**
 - On Rails 6.0 there is no `connection_db_config`; the database name comes from the pool's connection specification matched against the configured databases. That path is untested in CI
 
 ---
@@ -1623,7 +1677,10 @@ namespace.
   A class that is not loaded gives `unanalysed: class not loaded`; no definition is read by name.
   Same-name definitions on one line are told apart as model callbacks' are.
   When nothing tells them apart, the reason is also `not defined in the model or its concerns`.
-- Returns an array from the file method (like `ScheduledJobExtractor`), cannot be used in the incremental file-based dispatch map; incremental re-extraction re-runs it wholesale on any `.rb` change under the model directories it scans, and on a schema change (`db/schema.rb`, `db/structure.sql`, `db/migrate/**`), since a callback's columns written depend on the columns
+- The file method returns an array, like `ScheduledJobExtractor`, so it cannot use incremental file-based dispatch.
+  Any `.rb` change under the scanned model directories triggers a wholesale refresh.
+  Changes to `db/schema.rb`, `db/structure.sql`, `db/migrate/**` or `db/?*_migrate/**` also trigger a wholesale refresh.
+  This keeps the recorded columns written by callbacks aligned with the schema.
 
 ---
 

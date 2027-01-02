@@ -314,8 +314,10 @@ module Woods
         return nil if raw_indexes.nil?
 
         raw_indexes.map do |idx|
-          unique = idx.unique ? ' (unique)' : ''
-          "#   #{idx.name}: [#{idx.columns.join(', ')}]#{unique}"
+          parts = ["#   #{idx.name}: [#{Array(idx.columns).join(', ')}]#{' (unique)' if idx.unique}"]
+          parts << "USING #{idx.using}" if idx.respond_to?(:using) && !idx.using.nil? && !idx.using.to_s.empty?
+          parts << "WHERE #{idx.where}" if idx.respond_to?(:where) && !idx.where.nil? && !idx.where.to_s.empty?
+          parts.join(' ')
         end
       rescue StandardError
         nil
@@ -688,6 +690,8 @@ module Woods
           columns: resolved_columns.map do |col|
             { 'name' => col.name, 'type' => col.sql_type, 'null' => col.null, 'default' => col.default }
           end,
+          virtual_attributes: is_abstract ? [] : extract_virtual_attributes(model, table_exists: exists),
+          stored_attributes: is_abstract ? {} : extract_stored_attributes(model),
 
           # Schema loading can define methods (including Rails' optimized
           # constructor). Reflect only after the schema reads above so a cold
@@ -702,7 +706,7 @@ module Woods
           foreign_keys: is_abstract ? [] : extract_foreign_keys(model, resolved_fks),
 
           # ActiveStorage / ActionText
-          active_storage_attachments: extract_active_storage_attachments(source),
+          active_storage_attachments: extract_active_storage_attachments(source, model: model),
           action_text_fields: extract_action_text_fields(source),
           variant_definitions: extract_variant_definitions(source),
 
@@ -714,19 +718,76 @@ module Woods
         meta
       end
 
-      # Extract ActiveStorage attachment declarations from source.
-      #
-      # Scans for +has_one_attached+ and +has_many_attached+ declarations.
+      # Extract ActiveStorage attachment declarations from runtime reflections
+      # (catching attachments declared in included concerns and parent classes),
+      # merged with source scans when runtime reflections are unavailable.
       #
       # @param source [String, nil] The model source code
+      # @param model [Class, nil] The ActiveRecord model class
       # @return [Array<Hash>] Attachment declarations with :name and :type
-      def extract_active_storage_attachments(source)
-        return [] unless source
+      def extract_active_storage_attachments(source, model: nil)
+        attachments = runtime_active_storage_attachments(model)
+        seen = attachments.to_set { |entry| [entry[:name], entry[:type]] }
 
-        attachments = []
-        source.scan(/has_one_attached\s+:(\w+)/) { |m| attachments << { name: m.first, type: :has_one_attached } }
-        source.scan(/has_many_attached\s+:(\w+)/) { |m| attachments << { name: m.first, type: :has_many_attached } }
+        if source
+          source.scan(/has_one_attached\s+:(\w+)/) do |m|
+            entry = { name: m.first, type: :has_one_attached }
+            attachments << entry if seen.add?([entry[:name], entry[:type]])
+          end
+          source.scan(/has_many_attached\s+:(\w+)/) do |m|
+            entry = { name: m.first, type: :has_many_attached }
+            attachments << entry if seen.add?([entry[:name], entry[:type]])
+          end
+        end
+
         attachments
+      end
+
+      def runtime_active_storage_attachments(model)
+        return [] unless model.respond_to?(:attachment_reflections)
+
+        reflections = model.attachment_reflections
+        return [] unless reflections.is_a?(Hash)
+
+        reflections.sort_by { |name, _| name.to_s }.filter_map do |name, reflection|
+          macro = reflection.respond_to?(:macro) ? reflection.macro.to_sym : nil
+          next unless %i[has_one_attached has_many_attached].include?(macro)
+
+          { name: name.to_s, type: macro }
+        end
+      rescue StandardError
+        []
+      end
+
+      # Declared Active Record attributes that are not backed by database
+      # columns (`attribute :foo, :string` on the model or an included concern).
+      #
+      # @param model [Class]
+      # @param table_exists [Boolean]
+      # @return [Array<String>]
+      def extract_virtual_attributes(model, table_exists: false)
+        return [] unless table_exists && model.respond_to?(:attribute_names) && model.respond_to?(:column_names)
+
+        (model.attribute_names.map(&:to_s) - model.column_names.map(&:to_s)).sort
+      rescue StandardError
+        []
+      end
+
+      # Serialized `store` / `store_accessor` mappings from Active Record runtime.
+      #
+      # @param model [Class]
+      # @return [Hash{String => Array<String>}]
+      def extract_stored_attributes(model)
+        return {} unless model.respond_to?(:stored_attributes)
+
+        raw = model.stored_attributes
+        return {} unless raw.is_a?(Hash)
+
+        raw.sort_by { |store_name, _| store_name.to_s }.to_h do |store_name, accessors|
+          [store_name.to_s, Array(accessors).map(&:to_s).uniq.sort]
+        end
+      rescue StandardError
+        {}
       end
 
       # Extract ActionText rich text field declarations from source.
@@ -1348,7 +1409,15 @@ module Woods
       # @return [Array<Hash>] `{ from_table:, to_table:, column: }`
       def extract_foreign_keys(model, foreign_keys = table_foreign_keys(model))
         Array(foreign_keys).map do |fk|
-          { from_table: fk.from_table.to_s, to_table: fk.to_table.to_s, column: fk.column.to_s }
+          entry = { from_table: fk.from_table.to_s, to_table: fk.to_table.to_s, column: fk.column.to_s }
+          pk = fk.respond_to?(:primary_key) ? fk.primary_key&.to_s : nil
+          entry[:primary_key] = pk if pk && !pk.empty? && pk != 'id'
+          %i[on_delete on_update].each do |action|
+            value = fk.respond_to?(action) ? fk.public_send(action) : nil
+            entry[action] = value.to_s if value
+          end
+          entry[:deferrable] = fk.deferrable.to_s if fk.respond_to?(:deferrable) && fk.deferrable
+          entry
         end
       rescue StandardError
         []

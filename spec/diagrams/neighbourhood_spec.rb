@@ -86,4 +86,14 @@ RSpec.describe Woods::Diagrams::Neighbourhood do
     expect(result.refusal).to eq('5 units is over the flowchart budget of 4; narrow the types or mechanisms to draw it')
     expect(build(identifier: 'Post', via: ['belongs_to'])).to be_drawn
   end
+
+  it 'filters types and via per hop at depth >= 2 instead of routing through excluded hops into islands' do
+    via_filtered = build(identifier: 'AuditJob', depth: 2, via: ['belongs_to'])
+    expect(via_filtered.details['edges']).to eq(0)
+    expect(via_filtered.text).not_to include('-->')
+
+    type_filtered = build(identifier: 'Post', depth: 2, types: ['job'])
+    expect(type_filtered.text).not_to include('User (model)')
+    expect(type_filtered.text).to include('NotifyJob (job)', 'AuditJob (job)')
+  end
 end
